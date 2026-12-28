@@ -974,6 +974,18 @@ bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
   return finite(command) && peak(command) <= config_.limits.range_d - margin_d;
 }
 
+Vec2 Lane::toEdge(Target &target) const {
+  if (target.kind == Target::Kind::Track)
+    return {};
+  const Vec2 asked = commanded(target, 0);
+  const double edge = config_.edge();
+  if (!finite(asked) || peak(asked) <= edge)
+    return {};
+  const Vec2 flown{std::clamp(asked.x, -edge, edge), std::clamp(asked.y, -edge, edge)};
+  target = Target::code(flown);
+  return asked - flown;
+}
+
 Vec2 Lane::reach(const Track &track, const Shape &shape, double t_us) const {
   Vec2 out;
   if (shape.kind == Shape::Kind::None || shape.period() == 0)
@@ -1065,7 +1077,8 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
 // none for a track, which moves.
 std::optional<std::vector<double>> drawnKey(const Reference &ref) {
   const Target &t = ref.target;
-  if (t.kind == Target::Kind::Track)
+  // One that is not finite has no order among the keys.
+  if (t.kind == Target::Kind::Track || !finite(t.value))
     return std::nullopt;
   std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm};
   ref.shape.appendKey(k);

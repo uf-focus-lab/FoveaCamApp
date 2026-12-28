@@ -2259,6 +2259,52 @@ void toTheEdge(Rig &rig, Report &report) {
   report.expect(slowest < 120 && off < 0.05 && rig.faults.empty(), "slow, off it, or a fault");
 }
 
+// A still target inside, at and past the edge, on one axis and on both, is flown
+// as far as the edge, the answer says how far short, and the program keeps it:
+// asked under a narrower calibration, it goes on to the wider one's edge.
+void pastTheEdge(Rig &rig, Report &report) {
+  const double edge = rig.stream().probe().lanes[0].edgeVolts;
+  const auto rests = [&](Vec2 asked, double at) {
+    rig.world.run(500 * MS);
+    const Vec2 to{std::clamp(asked.x, -at, at), std::clamp(asked.y, -at, at)};
+    double off = 0;
+    for (const auto &eye : rig.stream().poseAt(rig.now())->eyes)
+      off = std::max(off, peak(eye.d / Protocol::Limits::D_PER_VOLT - to));
+    report.say("asked %.1f, %.1f V: rests %.3f V off", asked.x, asked.y, off);
+    report.expect(off < 0.05, "not at the target or its edge");
+  };
+  const Vec2 targets[] = {{40, -40}, {edge, -edge}, {edge + 30, 10}, {-10, -edge - 30}, {edge + 5, edge + 60}};
+  for (const Vec2 asked : targets) {
+    Aim aims[2];
+    aims[0].target = aims[1].target = Target::volts(asked);
+    const Followed answer = rig.stream().follow(LEFT | RIGHT, aims);
+    const Vec2 past = asked - Vec2{std::clamp(asked.x, -edge, edge), std::clamp(asked.y, -edge, edge)};
+    report.expect(answer.fault == Fault::None, "the follow is refused");
+    report.expect(std::max(peak(answer.shortVolts[0] - past), peak(answer.shortVolts[1] - past)) < 1e-3, "a wrong shortfall");
+    rests(asked, edge);
+  }
+  rig.home();
+  rig.world.run(500 * MS);
+  // As a mirror record of 60 V makes it.
+  CalibrationInput narrow = rig.calibration;
+  for (int e = 0; e < 2; e++) {
+    narrow.controllerRange[e] = int16_t(60 * Protocol::Limits::D_PER_VOLT);
+    for (auto &profile : narrow.limits)
+      profile[e].range_d = narrow.controllerRange[e];
+  }
+  rig.stream().setCalibration(narrow);
+  rig.world.run(500 * MS);
+  Aim aims[2];
+  aims[0].target = aims[1].target = Target::volts(targets[4]);
+  report.expect(rig.stream().follow(LEFT | RIGHT, aims).fault == Fault::None, "the follow is refused");
+  const double nearer = rig.stream().probe().lanes[0].edgeVolts;
+  report.expect(nearer < 60, "the edge is not the narrower one's");
+  rests(targets[4], nearer);
+  rig.stream().setCalibration(rig.calibration);
+  rests(targets[4], edge);
+  report.expect(rig.faults.empty(), "%zu faults", rig.faults.size());
+}
+
 // Both eyes, away from the centre, follow a track whose every sample is stamped
 // a day ahead of the host clock, so none is taken; then one on time.
 void followsNothing(Rig &rig, Report &report) {
@@ -2331,6 +2377,8 @@ std::vector<Scenario> scenarios() {
     out.push_back({std::string("109/") + name, {.eyes = MIRROR_LINK_EYES},
                    [ampDeg = ampDeg](Rig &rig, Report &report) { settledEdit(rig, report, ampDeg); }});
   out.push_back({"edge/170", {.rangeVolts = 170}, toTheEdge});
+  out.push_back({"edge/past", {.rangeVolts = 170}, pastTheEdge});
+  out.push_back({"edge/past-baseline", {.profile = Profile::Baseline, .rangeVolts = 170}, pastTheEdge});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);

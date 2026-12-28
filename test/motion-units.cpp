@@ -418,6 +418,51 @@ static void edgeInsideTheRange() {
     }
 }
 
+// A still target past the edge is flown at the edge; the result says how far
+// short.
+static void stillTargetsPastTheEdge() {
+  for (const bool lifted : {false, true})
+    for (const bool raw : {false, true}) {
+      LaneConfig c = Rig::rigConfig(0, lifted);
+      if (raw)
+        c.model = {};
+      const Lane lane(c);
+      const double edge = c.edge();
+      const auto near = [](Vec2 a, Vec2 b) { return peak(a - b) < 1e-6; };
+      const auto flown = [&](Vec2 asked, Vec2 at) {
+        Target t = Target::volts(asked / D_PER_VOLT);
+        const Vec2 off = lane.toEdge(t);
+        EXPECT(near(off, asked - at));
+        EXPECT(near(lane.reference({t}, 0), at) && !lane.leavesRange({t}));
+      };
+      flown({edge - 1, 1 - edge}, {edge - 1, 1 - edge});
+      flown({edge + 1000, 50}, {edge, 50});
+      flown({50, -edge - 1000}, {50, -edge});
+      flown({-edge - 300, edge + 7000}, {-edge, edge});
+
+      // Inside, and exactly at the edge, the target stays what it was.
+      for (Target t : {Target::volts({10, -20}), Target::code({edge, -edge}), Target::angle({0.01, 0.02}), Target::direction({0.01, 0.02}, 1000)}) {
+        const Target::Kind kind = t.kind;
+        const Vec2 off = lane.toEdge(t);
+        EXPECT(off.x == 0 && off.y == 0 && t.kind == kind);
+      }
+      // An angle past the edge is cut in the volts of its calibration.
+      Target wide = Target::angle(raw ? Vec2{300, 0} : Vec2{0.45, 0});
+      const Vec2 asked = lane.reference({wide}, 0), off = lane.toEdge(wide);
+      EXPECT(asked.x > edge && near(off, asked - lane.reference({wide}, 0)) && near({lane.reference({wide}, 0).x, 0}, {edge, 0}));
+
+      // Neither a target that is not finite nor a track is moved: both are refused.
+      Target broken = Target::volts({std::nan(""), 1000});
+      const Vec2 none = lane.toEdge(broken);
+      EXPECT(none.x == 0 && none.y == 0 && lane.leavesRange({broken}));
+      Track far;
+      far.direction = raw ? Vec2{300, 0} : Vec2{0.45, 0};
+      Target track = Target::tracked(far);
+      lane.toEdge(track);
+      EXPECT(track.kind == Target::Kind::Track && lane.leavesRange({track}));
+    }
+}
+
 static void depth() {
   // A quarter of the depth between top-ups.
   const Depth shallow{40'000, 5000};
@@ -1479,6 +1524,7 @@ int main() {
   scanTurns();
   moveToTheEdge();
   edgeInsideTheRange();
+  stillTargetsPastTheEdge();
   depth();
   laneQueue();
   laps();

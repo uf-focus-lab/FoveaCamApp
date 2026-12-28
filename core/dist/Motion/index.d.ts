@@ -13,6 +13,8 @@ declare module "core/Motion" {
   export type Eye = "L" | "R" | "both";
   export type CameraName = "C" | "L" | "R";
   export type Profile = "baseline" | "lifted";
+  /** How far short of its still target each eye is flown, command volts asked less flown per axis; zero inside the edge. */
+  export type Shortfall = Record<"L" | "R", Vec2>;
   /** Kernel refusals, the `code` of the Error thrown by follow, scan and visits: "Range" for a path leaving the lane's range, "Shape" for a malformed one. What the caps cannot follow is flown as near as they allow and reported (ScanTiming, ExposureEye). "Slew" only where a lane without a mirror record never catches up with a shape; the rest name internal faults. */
   export type PlannerFault = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
 
@@ -463,7 +465,7 @@ declare module "core/Motion" {
         /** Largest |command| per axis along the segments planned for this revision so far, volts: what the drive is asked for. Without a mirror record it stays within the targets and shapes, transfer overshoot aside; with one, the plant inverse may exceed them. */
         commandPeakVolts: Vec2;
       };
-      /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). `edgeVolts`: the farthest target on either axis the lane moves to as fast as to any other; past it, up to the range, a move takes 2 s. */
+      /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). `edgeVolts`: the farthest target on either axis the lane moves to as fast as to any other; a follow of a still target past it is flown there. */
       limits: { rangeVolts: number; slewVoltsPerMs: number; edgeVolts: number };
     }[];
     replans: number;
@@ -589,14 +591,18 @@ declare module "core/Motion" {
     dropTrack(id: number): void;
     /**
      * Continuous setpoint until replaced; ends a tour, whose queued visit
-     * triggers past the replacement are dropped. Throws an Error with code
-     * "Range" and the `lane` for a target outside the lane's limits (probe
-     * lanes[].limits). A request the planner refuses from the lane's current
+     * triggers past the replacement are dropped. A still target past the edge
+     * is flown at the edge (probe lanes[].limits.edgeVolts), and kept: another
+     * range takes it to its own edge. Throws an Error with code "Range" and
+     * the `lane` for a target that is not finite, or a track outside the
+     * lane's range. A request the planner refuses from the lane's current
      * motion is reported through onFault (kind "plan", `detail` the
      * PlannerFault) and the accepted program, a tour included, goes on
      * untouched.
      */
     follow(eye: Eye, target: Target): void;
+    /** Of the target each eye was last given, by follow or a linked setpoint, against the edge of now: another profile or calibration changes it without a command. Zero without a still target: on a track, a scan or visits, after a halt or a hold. */
+    shortfall(): Shortfall;
     /** Periodic until replaced, refused like follow: rejects with an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn.
      *  What prepareScan() found starts within the call; anything else is searched for off the calling thread, up to a second, and starts then. A newer scan, visits, follow, hold, halt or close of its eyes meanwhile drops it: it rejects with `code` "Superseded". An exposure waits for no search. */
     scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;

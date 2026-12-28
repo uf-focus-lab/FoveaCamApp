@@ -27,6 +27,7 @@ import type {
   ScanPhase,
   ScanResult,
   ScanTiming,
+  Shortfall,
   Target,
   Track,
   TrackSource,
@@ -137,9 +138,18 @@ export interface MotionLease {
    *  reconnects until the last lease is released. */
   setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
   /** Sends the target to the eyes that do not stand, and returns them; a direction goes to both or to none.
-   *  Throws with a PlannerFault `code` and `lane` for a target out of range;
-   *  a refused request leaves the running program and the drivers as they were. */
+   *  A still target past an eye's edge is flown at the edge (`shortfall`).
+   *  Throws with a PlannerFault `code` and `lane` for a target that is not finite
+   *  or a track out of range; a refused request leaves the running program and
+   *  the drivers as they were. */
   follow(eye: Eye, target: Target): readonly Lane[];
+  /** How far short of its still target each eye is flown now, command volts asked less flown per axis: **another profile
+   *  or calibration changes it without a command.** Zero inside the edge, without such a target, and for an eye that stands. */
+  readonly shortfall: Shortfall;
+  /** Gets `shortfall` at each command, halt, profile or calibration that changes it, from zero on; zero at the release. */
+  onShortfall(cb: (volts: Shortfall) => void): () => void;
+  /** For whoever hears that a stream took a driving node's setpoint: only the stream sees one, so nothing else tells `onShortfall`. */
+  judge(): void;
   /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt (**also when an eye stands**) or a release
    *  came while it was searched for; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
@@ -292,7 +302,10 @@ export class MotionNode {
     motion.setProfile(profileOf(c.grant));
     motion.setCalibration(this.calibration);
     motion.setReadout(this.readout);
-    this.unsubscribeGrant = c.onGrant(grant => this.motion?.setProfile(profileOf(grant)));
+    this.unsubscribeGrant = c.onGrant(grant => {
+      this.motion?.setProfile(profileOf(grant));
+      this.judge();
+    });
     for (const lease of this.leases) lease.linkSources(motion);
     for (const sink of this.recordSinks.keys()) this.recordSinks.set(sink, motion.linkRecords(sink));
   }
@@ -534,6 +547,11 @@ export class MotionNode {
     this.remember(calibration);
     this.motion?.setCalibration(calibration);
     this.calibration = calibration;
+    this.judge();
+  }
+
+  private judge(): void {
+    for (const lease of this.leases) lease.judge();
   }
 
   private remember(calibration: Calibration): void {
@@ -595,6 +613,7 @@ export class MotionNode {
 
   private refuse(kind: ActuationRefusal["kind"], detail: string): void {
     for (const eye of LANES) this.standing.add(eye);
+    this.judge();
     const refusal: ActuationRefusal = { source: "actuation", kind, detail };
     this.faultListeners.forEach(cb => cb(refusal));
   }
@@ -608,6 +627,8 @@ export class MotionNode {
 }
 
 class MotionLeaseImpl implements MotionLease {
+  private readonly shortfallListeners = new Set<(volts: Shortfall) => void>();
+  private told: Shortfall = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   private released = false;
   private energizing: Promise<void> | null = null;
   private energized = false;
@@ -711,8 +732,28 @@ class MotionLeaseImpl implements MotionLease {
     const sent = !moving.length ? null : only ? partOf(target, only) : target;
     if (!sent) return [];
     motion.follow(only ?? eye, sent);
+    this.judge();
     this.engage();
     return moving;
+  }
+
+  get shortfall(): Shortfall {
+    const motion = this.released ? null : this.node.liveMotion, now = motion?.shortfall();
+    const of = (eye: Lane) => now && this.moving(eye).length ? now[eye] : { x: 0, y: 0 };
+    return { L: of("L"), R: of("R") };
+  }
+
+  onShortfall(cb: (volts: Shortfall) => void): () => void {
+    this.shortfallListeners.add(cb);
+    return () => this.shortfallListeners.delete(cb);
+  }
+
+  judge(): void {
+    if (!this.shortfallListeners.size) return;
+    const now = this.shortfall, was = this.told;
+    if (LANES.every(eye => now[eye].x === was[eye].x && now[eye].y === was[eye].y)) return;
+    this.told = now;
+    this.shortfallListeners.forEach(cb => cb(now));
   }
 
   /** A program is no command: it would lie in the stream of a standing eye until the drivers go on. */
@@ -726,6 +767,7 @@ class MotionLeaseImpl implements MotionLease {
     const motion = this.live();
     this.flies(eyesOf(eye));
     const drawn = await motion.scan(eye, program, options);
+    this.judge();
     this.engage();
     return drawn;
   }
@@ -738,6 +780,7 @@ class MotionLeaseImpl implements MotionLease {
     const motion = this.live();
     for (const visit of list) this.flies(eyesOf(visit.eye ?? "both"));
     await motion.visits(list, options);
+    this.judge();
     this.engage();
   }
 
@@ -878,12 +921,14 @@ class MotionLeaseImpl implements MotionLease {
     const eyes = eye === undefined ? this.eyes : eyesOf(eye);
     this.own(eyes);
     this.node.rest(this, eyes);
+    this.judge();
   }
 
   hold(eye: Eye): void {
     const motion = this.live();
     this.own(eyesOf(eye));
     motion.hold(eye);
+    this.judge();
   }
 
   poseAt(hostNs: bigint | number): Pose | null {
@@ -910,6 +955,8 @@ class MotionLeaseImpl implements MotionLease {
       for (const link of this.nodeLinks) this.unlinkNode(link);
       this.nodeLinks.clear();
       this.attempt("park", () => this.node.park(this));
+      this.attempt("shortfall", () => this.judge());
+      this.shortfallListeners.clear();
       this.unsubscribe.forEach(unsubscribe => unsubscribe());
       this.exposureListeners.clear();
       this.faultListeners.clear();

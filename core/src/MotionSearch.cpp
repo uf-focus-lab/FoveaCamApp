@@ -199,16 +199,22 @@ std::optional<Fault> Stream::timed(Find find, int e, const Reference &ref, const
   return Fault::None;
 }
 
-Fault Stream::reach(int e, const Target &target) const {
+Lane Stream::laneNow(int e) const {
   CalibrationInput calibration;
   Profile profile;
   {
     std::scoped_lock lk(configMtx_);
     calibration = calibration_;
-    profile = profile_;
+    profile = askedProfile_;
   }
-  return Lane(laneConfig(calibration, profile, e)).leavesRange({target}) ? Fault::Range
-                                                                         : Fault::None;
+  return Lane(laneConfig(calibration, profile, e));
+}
+
+Fault Stream::reach(int e, Target target, Vec2 *shortVolts) const {
+  const Lane lane = laneNow(e);
+  if (shortVolts)
+    *shortVolts = dToVolts(lane.toEdge(target));
+  return lane.leavesRange({target}) ? Fault::Range : Fault::None;
 }
 
 std::optional<Refusal> Stream::draw(Find find, const Claim &claim, Program (&programs)[2]) const {
@@ -330,6 +336,7 @@ std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], 
             p.phaseAnchorNs = carried(p, nowNs);
             p.carry.reset();
           }
+        stand(eyes);
         post([eyes, of = claim.of, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
           if (const uint8_t moving = p.halts.movable(eyes, of))
@@ -344,6 +351,7 @@ std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitReque
   return request(
       claim, claim.eyes, [&] { return draw(find, claim, list, jumps.quality); },
       [&](uint8_t) {
+        stand(LEFT | RIGHT);
         post([list, repeat, jumps, of = claim.of](Planner &p) mutable {
           if (p.halts.movable(LEFT | RIGHT, of) == (LEFT | RIGHT))
             p.setVisits(std::move(list), repeat, jumps);

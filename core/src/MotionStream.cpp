@@ -261,6 +261,10 @@ void Stream::setCalibration(CalibrationInput calibration) {
 
 void Stream::setProfile(Profile profile) {
   const int64_t at = hostNow();
+  {
+    std::scoped_lock lk(configMtx_);
+    askedProfile_ = profile;
+  }
   post([profile, at](Planner &p) {
     p.grantedNs = at;
     p.setProfile(profile);
@@ -319,13 +323,13 @@ bool finite(const Target &target) {
 
 } // namespace
 
-Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2]) const {
+Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts) const {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e)) {
       const Target target = resolve(aim[e], tracks());
       if (!finite(target))
         return {Fault::Range, e};
-      if (const Fault f = reach(e, target); f != Fault::None)
+      if (const Fault f = reach(e, target, shortVolts ? shortVolts + e : nullptr); f != Fault::None)
         return {f, e};
     }
   return {};
@@ -337,11 +341,12 @@ void Stream::revokeSetpoints(uint8_t eyes) {
       ++revoked_[e];
 }
 
-Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
-  if (const auto refused = unreachable(eyes, aim); refused.fault != Fault::None)
-    return refused;
-  submitFollow(claim(eyes), aim, Source::Call);
-  return {};
+Followed Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
+  Followed out;
+  static_cast<Refusal &>(out) = unreachable(eyes, aim, out.shortVolts);
+  if (out.fault == Fault::None)
+    submitFollow(claim(eyes), aim, Source::Call);
+  return out;
 }
 
 Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {
@@ -351,7 +356,26 @@ Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {
   return {};
 }
 
+void Stream::stand(uint8_t eyes, const Aim *aim) {
+  std::scoped_lock lk(configMtx_);
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      standing_[e] = aim ? std::optional<Aim>(aim[e]) : std::nullopt;
+}
+
+Vec2 Stream::shortfall(int e) const {
+  std::optional<Aim> aim;
+  {
+    std::scoped_lock lk(configMtx_);
+    aim = standing_[e];
+  }
+  if (!aim || aim->track)
+    return {};
+  return dToVolts(laneNow(e).toEdge(aim->target));
+}
+
 void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
+  stand(claim.eyes, aim);
   std::array<Program, 2> programs;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
@@ -378,6 +402,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
+  stand(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
     p.halts.halt(eyes, of);
     if (eyes == (LEFT | RIGHT)) {
@@ -392,6 +417,7 @@ void Stream::halt(uint8_t eyes) {
 
 void Stream::hold(uint8_t eyes) {
   revokeSetpoints(eyes);
+  stand(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
     if (const uint8_t held = p.halts.movable(eyes, of)) {
       p.halts.halt(held, of);

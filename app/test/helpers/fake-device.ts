@@ -115,6 +115,7 @@ export function makeFakeMotion() {
     setTrack: vi.fn((id: number) => id * 100),
     dropTrack: vi.fn(),
     follow: vi.fn(),
+    shortfall: vi.fn(() => ({ L: { x: 0, y: 0 }, R: { x: 0, y: 0 } })),
     prepareScan: vi.fn(async () => true),
     scan: vi.fn((): { left: unknown; right: unknown } => ({ left: null, right: null })),
     visits: vi.fn(),

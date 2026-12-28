@@ -10,7 +10,7 @@
 // spec: docs/spec/orchestration/controller.md#motion-session
 
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
-import type { Calibration, Eye as EyeOrBoth, Target } from "core/Motion";
+import type { Calibration, Eye as EyeOrBoth, Shortfall, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
@@ -136,6 +136,8 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   poseLinks?: Partial<Record<Eye, string | null>>;
   /** Publishes the refused eyes on every change; cleared on release. */
   refused?: (refused: EyeRefusals) => void;
+  /** Gets `lease.shortfall` whenever it changes, by a command or by another range, and zero at the release. */
+  shortfall?: (volts: Shortfall) => void;
   /** True when the output is off, false once a steering step restarts motion. */
   halted?: (on: boolean) => void;
   /** Whether the output is off, for what the app shows: it ends when the output comes on again,
@@ -188,6 +190,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
 /** Puts what `release` must undo on `undo` as it takes it. */
 function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (() => void)[], release: () => Promise<void>): MotionSession {
   const follower = followWithRefusals(opts.owner, opts.refused);
+  if (opts.shortfall) lease.onShortfall(opts.shortfall);
   undo.push(() => follower.reset());
   for (const eye of EYES) {
     const pipe = opts.poseLinks?.[eye];
@@ -279,7 +282,10 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
     },
     answered(eye, fault) {
       if (fault) follower.refuse(eye, { code: fault });
-      else follower.accept(eye);
+      else {
+        follower.accept(eye);
+        if (opts.shortfall) lease.judge();
+      }
     },
     async ready(waitMs) {
       for (const deadline = performance.now() + waitMs; !calibration.ready && performance.now() < deadline;)
