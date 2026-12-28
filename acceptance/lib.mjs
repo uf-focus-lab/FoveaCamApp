@@ -34,16 +34,22 @@ export function hold() {
 /** Starts the build on a throwaway profile: a copy of the owner's calibration and the rig, or, without
  *  the rig, an empty one that may not touch any device. */
 export async function start(out, { rig = true } = {}) {
-  const others = !rig ? [] : execFileSync("/bin/ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((line) => /^\S*(FoveaCam\.app|electron\/dist\/Electron\.app)\/Contents\/MacOS/.test(line));
+  const running = () => execFileSync("/bin/ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((line) => /^\S*(FoveaCam\.app|electron\/dist\/Electron\.app)\/Contents\/MacOS/.test(line));
+  let others = rig ? running() : [];
+  for (let k = 0; others.length && k < 40; k++) { await sleep(250); others = running(); } // the janitor of a run just ended
   if (others.length) throw new Error(`Another FoveaCam may hold the cameras: ${others[0]}`);
   const profile = mkdtempSync("/private/tmp/fovea-acceptance-");
   let child;
+  const alive = () => child && attempt(() => process.kill(-child.pid, 0));
+  /** Quits the app as its menu does; false when it had to be stopped. */
+  const quit = async () => {
+    if (!alive()) return true;
+    await main("setTimeout(() => api.app.quit(), 100)").catch(() => {});
+    for (let k = 0; k < 60 && alive(); k++) await sleep(250);
+    return !attempt(() => process.kill(-child.pid, "SIGTERM")); // our own process group only
+  };
   const end = async () => {
-    if (child && attempt(() => process.kill(-child.pid, 0))) {
-      await main("setTimeout(() => api.app.quit(), 100)").catch(() => {});
-      for (let k = 0; k < 60 && attempt(() => process.kill(-child.pid, 0)); k++) await sleep(250);
-      attempt(() => process.kill(-child.pid, "SIGTERM")); // our own process group only
-    }
+    await quit();
     rmSync(profile, { recursive: true, force: true });
   };
   try {
@@ -66,7 +72,7 @@ export async function start(out, { rig = true } = {}) {
     for (let k = 0; !existsSync(file); k++) { if (k > 240) throw new Error("No agent connection in 60 s: see the app's log"); await sleep(250); }
     connect(file);
     await sleep(4000); // the Welcome window's camera probe
-    return { profile, end };
+    return { profile, quit, end };
   } catch (error) { await end(); throw error; }
 }
 
@@ -81,14 +87,38 @@ export async function request(method, path, body) {
 export const live = async () => (await request("GET", "/instances")).filter(({ phase }) => phase === "live");
 /** Code in the main process: only for what the API has no route for (README, "Missing"). */
 export const main = (code) => request("POST", "/execute/main", { code });
+/** `act` on the window `w` of an app, or of a file such as "projection". */
+export const page = (id, act) => main(`const { BrowserWindow } = await import("electron");
+  const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("${id}.html"));
+  if (!w) throw new Error("no window of ${id}");
+  ${act}`);
+export const gone = async (instance, ms = 10_000) => {
+  for (const t0 = performance.now(); (await live()).some(({ id }) => id === instance); await sleep(25)) if (performance.now() - t0 > ms) return false;
+  return true;
+};
+/** How a process ended, by the main process's own record; with `swept`, once the janitor has reported too. */
+export async function exitOf(instance, { swept = false } = {}) {
+  for (let k = 0; ; k++) {
+    const exit = (await main("return api.instanceExits()")).recent.findLast((past) => past.instance === instance);
+    if (k > 100 || exit && (!swept || exit.swept !== undefined)) return exit;
+    await sleep(100);
+  }
+}
+/** The connector hub of the app under test, for a peer. */
+export const hub = () => new URL("/connect", base.replace(/^http/, "ws")).href;
+/** The largest difference between two poses, in volts. */
+export const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
-/** One app, open and ready; one that waits for a choice is ready only after it (`chooses`). */
-export async function open(id, { session = id, chooses = false } = {}) {
-  await close();
+/** One app, open and ready; one that waits for a choice is ready only after it (`chooses`). `direct`:
+ *  the app before it is not closed, the launch switches. */
+export async function open(id, { session = id, chooses = false, direct = false } = {}) {
+  if (!direct) await close();
   const from = performance.now();
-  const { instance } = await request("POST", `/apps/${id}/launch`, {});
+  const { instance, ready, reason } = await request("POST", `/apps/${id}/launch`, {});
+  if (!ready && reason && reason !== "It is still opening.") throw new Error(`${id} did not open: ${reason}`);
   const at = (name) => `/instances/${instance}/sessions/${name}`;
   const app = {
+    instance,
     openMs: performance.now() - from,
     since: () => performance.now() - from,
     snapshot: (name = session) => request("GET", at(name)),
@@ -98,10 +128,10 @@ export async function open(id, { session = id, chooses = false } = {}) {
       for (const t0 = performance.now(); ; await sleep(50))
         try { return await request("POST", `${at(of)}/commands/${name}`, { argument, doneMs: 60_000 }); } catch (error) { if (error.status !== 409 || performance.now() - t0 > 1000) throw error; }
     },
+    patchOnce: async (patch) => request("PATCH", `${at(session)}/state`, { revision: (await app.snapshot()).revision, patch }),
     async patch(patch) {
       for (let k = 0; ; k++) {
-        const { revision } = await app.snapshot();
-        try { return await request("PATCH", `${at(session)}/state`, { revision, patch }); } catch (error) { if (error.status !== 409 || k > 4) throw error; }
+        try { return await app.patchOnce(patch); } catch (error) { if (error.status !== 409 || k > 4) throw error; }
       }
     },
     /** The milliseconds until `path` of a session's snapshot passes `test`, or null. */
@@ -110,6 +140,19 @@ export async function open(id, { session = id, chooses = false } = {}) {
         if (test(path.split(".").reduce((value, key) => value?.[key], await app.snapshot(name)))) return Math.round(performance.now() - t0);
       return null;
     },
+    /** Code in the app's own process: only for what the API has no route for (README, "Missing"). */
+    execute: (code) => request("POST", `/instances/${instance}/request`, { kind: "execute", code }),
+    /** The modelled mirror volts: left x and y, right x and y. */
+    volts: async () => { const { L, R } = (await app.telemetry()).volt; return [L.x, L.y, R.x, R.y]; },
+    /** The farthest any axis was from `from` while `work` ran, in volts. */
+    async moved(from, work) {
+      let done = false, most = 0;
+      const working = Promise.resolve(work()).finally(() => { done = true; });
+      working.catch(() => {});
+      while (!done) { most = Math.max(most, apart(from, await app.volts())); await sleep(10); }
+      await working;
+      return +Math.max(most, apart(from, await app.volts())).toFixed(3);
+    },
     output: (on) => app.command(on ? "enable" : "disable", undefined, "controller"),
     motion: async () => (await app.telemetry("controller")).motion,
     /** The cameras whose pictures some node of the app has taken in. */
@@ -117,7 +160,9 @@ export async function open(id, { session = id, chooses = false } = {}) {
       .filter(([node, { inputs }]) => /^camera\/[^/]+\/./.test(node) && Object.values(inputs ?? {}).some(({ count }) => count > 0)).map(([node]) => node.split("/")[1]))],
   };
   for (let seen; !(seen = await app.snapshot()).active || seen.status?.progress || (!chooses && !seen.telemetry.ready); await sleep(25)) if (app.since() > 15_000) throw new Error(`${id} is not ready after 15 s: ${JSON.stringify(seen.status)}`);
+  app.readyMs = app.since();
   await app.until("telemetry.connected", Boolean, 5000, "controller");
+  app.connectedAt = Date.now();
   return app;
 }
 /** Closes the open app, output off first, and waits until it is gone. */
