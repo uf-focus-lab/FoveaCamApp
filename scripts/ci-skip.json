@@ -9,6 +9,9 @@
     ],
     "Wants the compressor to fall behind, or a camera thread to be made to wait: neither is certain on a shared runner.": [
       "core/test/113-record-taps.ts"
+    ],
+    "Draws with WebGL2 on a graphics processor, and the runner has none.": [
+      "app/test/surface-gl.test.ts"
     ]
   }
 }
