@@ -387,11 +387,10 @@ export class ServerSession<C extends Contract> {
     if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
 
     const { rev, paths: changed, keys } = this.take(by, next, paths);
-    try {
-      for (const key of keys) for (const fn of this.stateWatchers) fn(key, this.state[key], by);
-    } catch (error) {
-      throw new AgentError("failed", `${paths.join(", ")}: ${errorLine(error)}`, 500);
-    }
+    const failed: string[] = [];
+    for (const key of keys)
+      for (const fn of this.stateWatchers) try { fn(key, this.state[key], by); } catch (error) { failed.push(`${key}: ${errorLine(error)}`); }
+    if (failed.length) throw new AgentError("failed", failed.join("; "), 500);
     // A watcher may have set one of them again.
     return { rev: Math.max(rev, ...changed.map(path => this.setBy.get(path)!.rev)), set: Object.fromEntries(changed.map(path => [path, valueAt(this.state, path)])) };
   }

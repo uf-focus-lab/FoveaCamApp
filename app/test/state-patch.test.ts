@@ -124,12 +124,13 @@ describe("a patch", () => {
     await expect(agentPatch(set as never)).rejects.toMatchObject({ code: "invalid" });
   });
 
-  it("whose watcher threw is in force, says so, and runs no later watcher", async () => {
+  it("whose watchers threw is in force, runs the others too, and names each that threw", async () => {
     const before = vi.fn(), after = vi.fn();
-    session.onState(before).onState(() => { throw new Error("no servo"); }).onState(after);
-    await expect(patch({ "gains.kp": 1 })).rejects.toMatchObject({ code: "failed", message: "gains.kp: no servo" });
-    expect([session.state.gains.kp, before.mock.calls.length, after.mock.calls.length]).toEqual([1, 1, 0]);
-    expect(seen).toEqual([{ key: "gains", value: { kp: 1, ki: 0, kd: 0 } }]);
+    session.onState(before).onState((key) => { throw new Error(`no ${key}`); }).onState(after);
+    await expect(patch({ "gains.kp": 1, tracker_type: "kcf" })).rejects.toMatchObject({ code: "failed", message: "gains: no gains; tracker_type: no tracker_type" });
+    expect([session.state.gains.kp, session.state.tracker_type]).toEqual([1, "kcf"]);
+    for (const fn of [before, after]) expect(fn.mock.calls.map(([key]) => key)).toEqual(["gains", "tracker_type"]);
+    expect(seen.map(({ key }) => key)).toEqual(["gains", "tracker_type"]);
     expect(session.lastSet("gains.kp")).toBe(now());
   });
 

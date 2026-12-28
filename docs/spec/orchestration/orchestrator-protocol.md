@@ -109,7 +109,7 @@ go through `write`. A peer's or the Agent's patch without a revision, a whole nu
    ends no [halt](controller.md#motion-session). The answer's `set` holds what is in force: the paths asked
    for and those changed with them.
 5. Then it is in force, numbered, and windows are told; then the session's watchers run with the caller.
-   One that throws ends the run: the value stays, and the answer is `failed`.
+   One that throws stops none of the others: the value stays, and the answer is `failed`.
 
 | Answer | |
 |---|---|
@@ -117,7 +117,7 @@ go through `write`. A peer's or the Agent's patch without a revision, a whole nu
 | `invalid` | A path that names no single value of the state, or a value not of its type (NaN too) |
 | `stale` | Names the path, who set it and when |
 | `refused` | A limit's reason, or who [claimed](#claims) the path |
-| `failed` | In force, but a watcher threw: its reason. The watchers after it did not run |
+| `failed` | In force, but watchers threw: each key and reason |
 
 A control on patched values uses `usePatched` ([continuous input](../application/shared-ui.md#continuous-input)).
 
