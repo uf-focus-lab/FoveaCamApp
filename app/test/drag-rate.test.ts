@@ -166,3 +166,24 @@ it("UiPosView adds up fine arrow steps while the mirror's reading is unchanged",
   expect(xs).toEqual([0.5, 1, 1.5]);
   app.unmount();
 });
+
+it("UiPosView without a keyboard takes no focus and no keys, and still a drag", async () => {
+  const { default: Pad } = await import("@src/ui/UiPosView.vue");
+  for (const keyboard of [true, false]) {
+    const xs: number[] = [], focus = vi.fn(), prevented = vi.fn();
+    const { app, find } = await mount(Pad, () => ({ pos: { x: 0, y: 0 }, lim: 100, interactive: true, keyboard,
+      onMove: ({ x }: { x: number }) => { xs.push(x); } }));
+    const pad = Object.assign(find("onKeydown"), { focus });
+    expect(pad.props.tabindex).toBe(keyboard ? 0 : undefined);
+    pad.props.onKeydown({ key: "ArrowRight", shiftKey: true, preventDefault: prevented, target: pad });
+    runFrame();
+    await nextTick();
+    expect([xs.length, prevented.mock.calls.length]).toEqual(keyboard ? [1, 1] : [0, 0]);
+    pad.props.onPointerdown(pointer(1000));
+    await nextTick();
+    runFrame();
+    expect(focus).toHaveBeenCalledTimes(keyboard ? 1 : 0);
+    expect(xs.length).toBeGreaterThan(keyboard ? 1 : 0);
+    app.unmount();
+  }
+});

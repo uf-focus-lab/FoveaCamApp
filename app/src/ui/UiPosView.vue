@@ -21,13 +21,15 @@ const props = withDefaults(defineProps<{
   tone?: string;
   color?: string;
   interactive?: boolean;
+  /** Off: the pad takes no focus and no keys. */
+  keyboard?: boolean;
   disabled?: boolean;
   step?: number;
   fineStep?: number;
   yDirection?: 'down' | 'up';
   guardband?: number;
   relativeFineRatio?: number;
-}>(), { lim: 200, unit: 'V', digits: 1, label: 'Mirror position', step: 5, yDirection: 'down', relativeFineRatio: .25 });
+}>(), { lim: 200, unit: 'V', digits: 1, label: 'Mirror position', step: 5, yDirection: 'down', relativeFineRatio: .25, keyboard: true });
 
 const emit = defineEmits<{ move: [Position, input?: 'keyboard']; end: [reason: 'release' | 'cancel'] }>();
 const pad = ref<HTMLElement>();
@@ -49,6 +51,7 @@ const guardband = computed(() => {
 const fineRatio = computed(() => props.relativeFineRatio > 0 && props.relativeFineRatio <= 1 ? props.relativeFineRatio : .25);
 const precision = computed(() => Number.isFinite(props.digits) ? clamp(Math.trunc(props.digits), 0, 6) : 1);
 const enabled = computed(() => props.interactive && !props.disabled);
+const keyed = computed(() => enabled.value && props.keyboard);
 const ySign = computed(() => props.yDirection === 'up' ? -1 : 1);
 type Demand = Position & { input?: 'keyboard' };
 const steer = frameLatest(({ x, y, input }: Demand) => emit('move', { x, y }, input));
@@ -170,7 +173,7 @@ function start(event: PointerEvent) {
   announcement.value = '';
   pointerFocused.value = true;
   keyboardActive.value = false;
-  pad.value.focus({ preventScroll: true });
+  if (keyed.value) pad.value.focus({ preventScroll: true });
   pointerId.value = event.pointerId;
   if (event.isTrusted) pad.value.setPointerCapture(event.pointerId);
   window.addEventListener('pointermove', move);
@@ -257,7 +260,7 @@ function blur() {
 }
 
 function keydown(event: KeyboardEvent) {
-  if (!enabled.value || event.target !== pad.value || pointerId.value !== undefined) return;
+  if (!keyed.value || event.target !== pad.value || pointerId.value !== undefined) return;
   const step = Number.isFinite(props.step) && props.step > 0 ? props.step : 5;
   const fine = props.fineStep && Number.isFinite(props.fineStep) && props.fineStep > 0 ? props.fineStep : step / 10;
   const delta = arrowDelta(event, step, fine);
@@ -280,9 +283,9 @@ function keydown(event: KeyboardEvent) {
       'is-disabled': disabled, 'at-limit': limitReached }">
     <div class="pos-layout">
       <div ref="pad" class="pos-pad" :class="{ 'pointer-focused': pointerFocused, 'keyboard-active': keyboardActive }"
-        :role="interactive ? 'group' : 'img'" :tabindex="enabled ? 0 : undefined"
+        :role="interactive ? 'group' : 'img'" :tabindex="keyed ? 0 : undefined"
         :aria-label="label" :aria-describedby="descriptionId" :aria-disabled="disabled || undefined"
-        :aria-keyshortcuts="enabled ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
+        :aria-keyshortcuts="keyed ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
         @pointerenter="hover" @pointermove="hover" @pointerleave="leave"
         @pointerdown="start" @lostpointercapture="cancel" @contextmenu="contextMenu" @keydown="keydown" @blur="blur">
         <svg class="pos-graphic pos-grid" :viewBox="gridBox" aria-hidden="true">
@@ -326,7 +329,7 @@ function keydown(event: KeyboardEvent) {
         </svg>
       </div>
     </div>
-    <span :id="descriptionId" class="pos-sr">{{ description(value) }}.<template v-if="enabled"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments. Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
+    <span :id="descriptionId" class="pos-sr">{{ description(value) }}.<template v-if="keyed"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments.</template><template v-if="enabled"> Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
     <span v-if="interactive" class="pos-sr" role="status">{{ announcement }}</span>
   </div>
 </template>

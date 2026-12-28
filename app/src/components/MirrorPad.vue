@@ -29,7 +29,7 @@ const title = computed(() => refusalTitle(props.refused ?? null)
   color: var(--warn); background: color-mix(in srgb, black 75%, transparent);
   font: .8em var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none;
 }
-@container mirror-pad (max-width: 160px) {
+@container mirror-pad (max-width: 200px) {
   .short { padding: 0; font-size: .7em; }
   .word { display: none; }
 }
