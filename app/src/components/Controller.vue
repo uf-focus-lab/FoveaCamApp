@@ -22,14 +22,6 @@ const telemetry = session.telemetry;
 const unknown = computed(() => orchestratorDown.value !== null);
 const connected = computed(() => telemetry.connected && !unknown.value);
 const pending = computed(() => telemetry.pending && !unknown.value);
-const vendorId = computed({
-  get: () => session.state.vendorId,
-  set: (v: string) => (session.state.vendorId = v),
-});
-const productId = computed({
-  get: () => session.state.productId,
-  set: (v: string) => (session.state.productId = v),
-});
 const connect = () => session.call("connect", undefined);
 const disconnect = () => session.call("disconnect", undefined);
 
@@ -58,7 +50,7 @@ const tooltip = computed(() => {
 });
 
 const idTitle = computed(() =>
-  unknown.value ? tooltip.value : pending.value ? "Connecting" : connected.value ? "Connected — disconnect to edit" : undefined);
+  unknown.value ? tooltip.value : pending.value ? "Connecting" : connected.value ? "Connected" : undefined);
 
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
@@ -112,7 +104,8 @@ onMounted(connect);
                 <div class="config">
                     <span>Vendor ID:</span
                     ><input
-                        v-model="vendorId"
+                        readonly
+                        :value="session.state.vendorId"
                         :disabled="connected || pending || unknown"
                         :title="idTitle"
                     />
@@ -120,7 +113,8 @@ onMounted(connect);
                 <div class="config">
                     <span>Product ID:</span
                     ><input
-                        v-model="productId"
+                        readonly
+                        :value="session.state.productId"
                         :disabled="connected || pending || unknown"
                         :title="idTitle"
                     />
@@ -230,10 +224,6 @@ div.indicator {
 
             & > * {
                 text-wrap: nowrap;
-            }
-
-            &:focus-within {
-                border-bottom: 2px solid var(--border-muted);
             }
 
             margin: 0.4em 0;

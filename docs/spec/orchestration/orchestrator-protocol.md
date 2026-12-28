@@ -131,6 +131,8 @@ A control on patched values uses `usePatched` ([continuous input](../application
 Named limits:
 
 - What a watcher leaves to run later never answers `failed`.
+- A patch checks the whole field's schema, so one bad stored leaf blocks every edit of that object.
+- A peer whose patch meets another call gets `busy` and retries.
 - A patch taken while a rig app opens is answered before the visit's `watch` ran.
 - The older `set:` message, a whole field without an answer, is still taken from windows. No page sends it.
 
