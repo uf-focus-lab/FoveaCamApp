@@ -48,7 +48,7 @@ const STAGES = [
   { name: "unit", tier: "commit", ...vitest("--exclude", SHADERS) },
   { name: "shaders", tier: "commit", ...vitest(SHADERS), needs: graphics },
   { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: python("pytest", "mcap", "numpy") },
-  { name: "scripts", tier: "nightly", run: ["python3", "-m", "unittest", "discover", "-s", "scripts"], needs: python("cv2", "numpy") },
+  { name: "scripts", tier: "nightly", run: ["python3", "-m", "unittest", "discover", "-s", "scripts"], env: { NODE: process.execPath }, needs: python("cv2", "numpy") },
   { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
   ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
   ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
