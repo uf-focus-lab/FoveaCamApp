@@ -497,8 +497,7 @@ is free; the frames that passed meanwhile are its `superseded` drops in the prof
 a frame with it, and the session holds only the newest of each eye until then, so
 switching the decoder off clears the overlay on the next frame. The cells cross
 threads as one array (`lib/checker-transport.ts`), taken apart only for hover and
-inspection, and are drawn as one path. `node test/checker-page.mjs` measures a page
-with both eyes at the rig's cell count.
+inspection, and are drawn as one path.
 
 ### Frozen decoder inspectors {#checker-inspection}
 
