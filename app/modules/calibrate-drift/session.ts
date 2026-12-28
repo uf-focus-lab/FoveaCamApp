@@ -8,14 +8,9 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, followBlock, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { slotOf } from "@lib/calibration-codec";
 import { rawSteering } from "@lib/motion-calibration";
-import { driftBetween, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
-import { update } from "@orchestrator/store-hub";
-import { activeRecord } from "@orchestrator/record-store";
-import { useCoordinateConversions, type ExtrinsicConversions } from "@lib/coordinate-conversions";
-import { boundRecordsFor, saveToController, type ControllerResult } from "@orchestrator/controller-calibration";
-import type { SteeringFitInput } from "@lib/controller-calibration";
+import type { EyeDrifts } from "@lib/pointing-drift";
+import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { report } from "@orchestrator/diagnostics";
 import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -43,42 +38,7 @@ import { calibrateDrift } from "./contract";
 import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate";
 import { createTileMatcher } from "./tile-matcher";
 import { gateOnLock } from "./drift-gate";
-
-function steeringFit(c: ExtrinsicConversions): SteeringFitInput | null {
-  const coefficients = (m: object) => "expansions" in m && "parameters" in m;
-  return coefficients(c.A2V) && coefficients(c.V2A) && coefficients(c.A2H) ? (c as unknown as SteeringFitInput) : null;
-}
-
-/** The steering records the drift was measured on. `hosts`: they are the ones the host keeps. */
-async function steeringInForce({ leases: { L, C, R } }: CalibratedTriple): Promise<{ ids: Record<Eye, string | undefined>; hosts: boolean }> {
-  const bound = await boundRecordsFor({ L: L.camera.serial, C: C.camera.serial, R: R.camera.serial }).catch(() => null);
-  const [l, r] = await Promise.all([L, R].map(async ({ camera }) => (await activeRecord("extrinsic", camera))?.id));
-  const ids = { L: bound?.get(slotOf("steering", "L"))?.header.id ?? l, R: bound?.get(slotOf("steering", "R"))?.header.id ?? r };
-  return { ids, hosts: (!l || l === ids.L) && (!r || r === ids.R) };
-}
-
-/** Stores both eyes' steering with the saved drift on the controller; the
- *  triple config stays the local copy. */
-async function saveDriftToController(triple: CalibratedTriple, ids: Record<Eye, string | undefined>, drift: EyeDrifts): Promise<void> {
-  const results: ControllerResult[] = [];
-  for (const role of ["L", "R"] as const) {
-    const camera = triple.leases[role].camera;
-    const conversions = role === "L" ? triple.inputs.LE : triple.inputs.RE;
-    const fit = steeringFit(conversions);
-    const id = ids[role];
-    if (!fit || !id) throw new Error(`no extrinsic record for ${role}`);
-    results.push({
-      kind: "steering",
-      role,
-      camera: camera.serial,
-      id,
-      fit,
-      drift: drift[role] ?? undefined,
-      magnification: conversions.magnification ?? null,
-    });
-  }
-  await saveToController(results);
-}
+import { markerDrift, storeDrift, updatedDrifts } from "./drift-store";
 
 /** The measured magnification of each eye, for this session and the next steering record it stores. */
 function setMagnification(triple: CalibratedTriple, measured: Record<Eye, number | null>): void {
@@ -149,11 +109,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       return left && right ? { left, right } : null;
     }
 
-    /** One marker says nothing about the roll: the saved one stands. */
-    function deriveDrift(eye: Eye, rawAngle: Point2d | null): PointingDrift | null {
-      const r = angularFromCenter();
-      return r && rawAngle ? driftBetween(r, rawAngle, saved[eye]?.roll) : null;
-    }
+    const deriveDrift = (eye: Eye, rawAngle: Point2d | null) => markerDrift(angularFromCenter(), rawAngle, saved[eye]);
 
     function publishDetections(): void {
       if (!trackers) return;
@@ -191,15 +147,8 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       servo = null;
     }
 
-    async function storeDrift(t: CalibratedTriple, next: EyeDrifts, applied = false): Promise<void> {
-      const { ids, hosts } = await steeringInForce(t);
-      // The host's drift goes with the host's steering; measured on another, it goes to the controller alone.
-      if (hosts) await update(t.configPath, { drift_l: next.L, drift_r: next.R });
-      await saveDriftToController(t, ids, next).catch((error) => {
-        const { message } = error as Error;
-        if (!hosts) throw new ConnectorError("not_saved", `The controller did not take the drift: ${message}`);
-        report("calibrate-drift", `Saved locally; controller copy not written: ${message}`, "warning");
-      });
+    async function store(t: CalibratedTriple, next: EyeDrifts, applied = false): Promise<void> {
+      await storeDrift(t, next, text => report("calibrate-drift", text, "warning"));
       saved = next;
       servo?.refresh();
       s.telemetry({ saved });
@@ -393,17 +342,13 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
           const c = mirrorPos();
           if (!c) return;
           // Commit only an eye whose tracker is locked; else keep the saved value.
-          const canL = !!trackers?.L.target;
-          const canR = !!trackers?.R.target;
-          await storeDrift(triple, {
-            L: role !== "R" && canL ? deriveDrift("L", c.left) : saved.L,
-            R: role !== "L" && canR ? deriveDrift("R", c.right) : saved.R,
-          });
+          const locked = { L: !!trackers?.L.target, R: !!trackers?.R.target };
+          await store(triple, updatedDrifts(role, locked, { L: deriveDrift("L", c.left), R: deriveDrift("R", c.right) }, saved));
         },
         async clearDrift({ role }) {
           if (!triple) return;
           if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
-          await storeDrift(triple, { L: role !== "R" ? null : saved.L, R: role !== "L" ? null : saved.R });
+          await store(triple, { L: role !== "R" ? null : saved.L, R: role !== "L" ? null : saved.R });
         },
         async selfCalibrate(options, ctx) {
           try {
@@ -419,7 +364,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
           if (!triple) throw new ConnectorError("not_ready", "The app is not ready.");
           const next = selfCalibration.result(saved);
           setMagnification(triple, selfCalibration.magnification);
-          await storeDrift(triple, next, true);
+          await store(triple, next, true);
           return next;
         },
         async getDrift() {
