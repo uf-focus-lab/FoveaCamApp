@@ -64,6 +64,8 @@ import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude, ver
 import { scanLimit } from "@lib/scan-limit";
 import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
+import { VergenceDeadline } from "./vergence-deadline";
+import { startRefusal, validateTiming } from "./scan-checks";
 import {
   appliedScan,
   keepWindows,
@@ -876,32 +878,17 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       eye.requests = [];
     }
 
-    /** A scan faster than the camera never starts; a Snake, whose rows are
-     *  its data, and a Ring that cannot expose one orbit never start either.
-     *  Any other reason runs with a warning. */
-    function validateTiming(side: Eye, scan: AppliedScan, timing: TriggeredTiming): void {
-      const mode = scan.plan.mode;
-      const refused = exposureFeasibility(scan.windows, scan.periodUs, timing, limitsOf(side))
-        .find(r => r.kind === "cameraRate" || mode === "zigzag" || mode === "ellipse" && r.kind === "exposure");
-      if (refused) throw new MotionStatusError({ ...refused, eye: side });
-    }
-
     async function startScanNow(asked: number, signal?: AbortSignal): Promise<boolean> {
       if (scanActive) return true;
       const t = triple;
-      if (!scanAllowed || !t || !motion) {
-        publishScanBlocked({ kind: "noCameras" });
-        return false;
-      }
-      if (!motionNode().bound?.connected) {
-        publishScanBlocked({ kind: "noController" });
-        return false;
-      }
-      if (!motion.steerable()) return false;
-      if (!calibrated()) {
-        publishScanBlocked({ kind: "uncalibrated", detail: "mirror" });
-        return false;
-      }
+      const refusal = startRefusal({
+        cameras: () => scanAllowed && !!t && !!motion,
+        controller: () => !!motionNode().bound?.connected,
+        steerable: () => motion!.steerable(),
+        calibrated,
+      });
+      if (refusal?.status) publishScanBlocked(refusal.status);
+      if (refusal || !t || !motion) return false;
       const plans = { L: planFor("L"), R: planFor("R") };
       const { verge, shift } = vergenceFlown();
       tell("verge", verge);
@@ -944,7 +931,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         motion.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
         for (const side of EYES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
-          validateTiming(side, drawn[side].applied, timings[side]);
+          validateTiming(side, drawn[side].applied, timings[side], limitsOf(side));
         }
         const eyes = {} as Record<Eye, EyeRun>;
         for (const side of EYES) {
@@ -1058,7 +1045,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
               motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
               applied = appliedScan(plan, applied.timing, readoutUs(side));
             }
-            validateTiming(side, applied, timing);
+            validateTiming(side, applied, timing, limitsOf(side));
           } catch (e) {
             return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
           }
@@ -2077,59 +2064,22 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let vergenceStatus = "off";
     const NOT_FOLLOWING = "hold: mirrors not following";
     let vergenceOwner: "manual" | "automatic" | null = null;
-    type AutomaticVergenceRun = {
-      targetEpoch: number;
-      expired: boolean;
-      timer: ReturnType<typeof setTimeout> | null;
-    };
-    let automaticVergenceRun: AutomaticVergenceRun | null = null;
-
-    function clearAutomaticVergenceDeadline(): void {
-      if (
-        automaticVergenceRun?.timer !== null &&
-        automaticVergenceRun?.timer !== undefined
-      )
-        clearTimeout(automaticVergenceRun.timer);
-      automaticVergenceRun = null;
-    }
-
-    /** Start the clock only after engagement succeeds. A new target gets a
-     *  fresh budget; duplicate releases for the same target keep its deadline. */
-    function armAutomaticVergenceDeadline(targetEpoch: number): void {
-      if (
-        vergenceOwner !== "automatic" ||
-        automaticVergenceRun?.targetEpoch === targetEpoch
-      )
-        return;
-      clearAutomaticVergenceDeadline();
-      const run: AutomaticVergenceRun = {
-        targetEpoch,
-        expired: false,
-        timer: null,
-      };
-      automaticVergenceRun = run;
-      run.timer = setTimeout(
-        () => {
-          if (automaticVergenceRun !== run) return;
-          run.timer = null;
-          // Freeze control immediately even if a camera operation holds the FIFO.
-          // Normal stop then flushes the held pose and retires workers/pipes.
-          run.expired = true;
-          syncVergence();
-          void queueScanOp(async () => {
-            if (automaticVergenceRun !== run || vergenceOwner !== "automatic")
-              return;
-            stopVergenceNow();
-          });
-        },
-        clampAutoVergenceTimeout(s.state.auto_vergence_timeout_s) * 1000,
-      );
-    }
+    const vergenceDeadline = new VergenceDeadline(
+      () => clampAutoVergenceTimeout(s.state.auto_vergence_timeout_s) * 1000,
+      (due) => {
+        // Freeze control immediately even if a camera operation holds the FIFO.
+        // Normal stop then flushes the held pose and retires workers/pipes.
+        syncVergence();
+        void queueScanOp(async () => {
+          if (due() && vergenceOwner === "automatic") stopVergenceNow();
+        });
+      },
+    );
 
     /** Manual intent supersedes a deadline, including an already queued expiry. */
     function requestManualVergence(): void {
       targetingEpoch++;
-      clearAutomaticVergenceDeadline();
+      vergenceDeadline.clear();
       if (vergenceEngaged) vergenceOwner = "manual";
     }
 
@@ -2158,7 +2108,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     /** When a pair last found the mirrors elsewhere. */
     let notFollowingAt = -Infinity;
 
-    const superseded = () => vergenceOwner === "automatic" && (automaticVergenceRun?.expired || startsPending > 0);
+    const superseded = () => vergenceOwner === "automatic" && (vergenceDeadline.expired || startsPending > 0);
 
     function vergenceParams(): VergenceParams {
       const { undistort } = triple!, { pan, depth, v_shift, min_score } = s.state.tuning;
@@ -2297,7 +2247,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const t = triple;
       if (vergenceEngaged) {
         if (owner === "manual") {
-          clearAutomaticVergenceDeadline();
+          vergenceDeadline.clear();
           vergenceOwner = "manual";
         }
         return true;
@@ -2357,7 +2307,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     }
 
     function stopVergenceNow(): void {
-      clearAutomaticVergenceDeadline();
+      vergenceDeadline.clear();
       vergenceOwner = null;
       if (!vergenceEngaged && !vergenceNode) return;
       // FLUSH before disengaging: `heldDof` falls back to the sliders, which
@@ -2680,7 +2630,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           inspectionIds[side] = null;
         }
         s.telemetry({ decoder_inspection: { ...inspectionIds } });
-        clearAutomaticVergenceDeadline();
+        vergenceDeadline.clear();
         gainAllowed = false;
         rectifyAllowed = false;
         await queueScanOp(async () => {
@@ -3020,7 +2970,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             )
               return;
             ok = startVergenceNow("automatic");
-            if (ok) armAutomaticVergenceDeadline(epoch);
+            if (ok && vergenceOwner === "automatic") vergenceDeadline.arm(epoch);
           });
           return ok;
         },
@@ -3043,7 +2993,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         },
         async stopVergence() {
           targetingEpoch++;
-          clearAutomaticVergenceDeadline();
+          vergenceDeadline.clear();
           await queueScanOp(async () => stopVergenceNow());
         },
         async holdDof(held) {
@@ -3051,7 +3001,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         },
         async startScan(_arg, ctx) {
           targetingEpoch++;
-          clearAutomaticVergenceDeadline();
+          vergenceDeadline.clear();
           if (scanActive) return true;
           const signal = ctx?.signal, asked = halts;
           startsPending++;

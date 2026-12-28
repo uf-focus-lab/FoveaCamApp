@@ -10,6 +10,14 @@ along it IS the decoded signal. Manual-control's steering bench minus set-points
 capture, split fovea, and the center-tile views. Distinct from the user manual. Code
 carries tight one-line pointers to these anchors.
 
+## Parts {#parts}
+
+`session.ts` opens, orders and publishes. It holds the one queue (`queueScanOp`) that scan,
+gain, rectification and vergence share. What it uses, in `app/modules/mirror-link/`:
+
+- **`scan-checks.ts`**: A scan starts only with every part it needs, and on cameras that can take it.
+- **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
+
 ## Targeting {#targeting}
 
 A completed center target drag calls `finishSteer`, which engages vergence only while idle.
