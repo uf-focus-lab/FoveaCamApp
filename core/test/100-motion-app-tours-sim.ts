@@ -316,6 +316,8 @@ for (const profile of PROFILES) {
   } finally {
     const worst = rig.worst();
     await rig.close();
+    // The controller takes no ENABLE within half a second of the last.
+    await sleep(500);
     console.log(`${profile}: worst command or mirror ${worst.toFixed(1)} V`);
   }
 }
