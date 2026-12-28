@@ -27,7 +27,7 @@ void Stream::Planner::sendHalt() {
 }
 
 void Stream::Planner::pollState(int64_t host) {
-  if (stateInFlight || hostStale)
+  if (stateInFlight || hostProbes.stale())
     return;
   const bool due = host - lastStateSentNs >= STATE_PERIOD_NS ||
                    (stateWanted && host - lastStateSentNs >= STATE_RETRY_NS);

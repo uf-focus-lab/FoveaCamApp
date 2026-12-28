@@ -17,7 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,7 +27,9 @@
 
 #include "ControllerLink.h"
 #include "HostClock.h"
+#include "MotionClaims.h"
 #include "MotionClock.h"
+#include "MotionLimits.h"
 #include "MotionPorts.h"
 #include "MotionPose.h"
 #include "ThreadMeter.h"
@@ -497,7 +498,7 @@ public:
   // spec: docs/spec/orchestration/motion-stream.md#searches
   struct Claim {
     uint8_t eyes;
-    std::array<uint64_t, 2> of;
+    ClaimCounts of;
     // The tracks as they were then: what a search is judged on, however far
     // they move while it lasts.
     std::map<uint32_t, TrackInput> tracks;
@@ -660,13 +661,13 @@ private:
   mutable std::map<std::vector<double>, Shape> turns_;
 
   mutable std::mutex claimMtx_;
-  std::array<uint64_t, 2> claims_ = {0, 0};
+  Claims claims_;
 
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
   std::map<uint32_t, TrackInput> tracks_;
-  std::set<uint32_t> aheadTracks_; // whose last sample was refused for its stamp
+  StampGate trackStamps_{POSE_MATCH_NS};
 
   const std::unique_ptr<Journal> journal_;
 

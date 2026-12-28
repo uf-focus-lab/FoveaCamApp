@@ -19,15 +19,13 @@ import {
   Device,
   Protocol,
 } from "core/Controller";
+import { ScriptedController, ack, writeAll } from "./support/scripted-controller.ts";
 import { Method, Prop, type Packet, cobs, crc16, frame, split, state, uncobs } from "./support/wire.ts";
 
 if (process.platform === "win32") {
   console.log("57-serial-lifecycle: skipped (requires openpty)");
   process.exit(0);
 }
-
-const ack = (prop: number, seq: number, payload: Uint8Array | number[] = []) =>
-  frame(Method.ACK, prop, seq, Buffer.from(payload));
 
 // The requests the Device wrote to the controller side of a pty, in order.
 // Sequence numbers start at a random point, so replies echo what was read.
@@ -61,16 +59,6 @@ const corrupted = (method: number, prop: number, seq: number, payload: Uint8Arra
 };
 
 const lost = (e: ControllerError) => e.failure === "lost";
-
-const writeAll = (fd: number, bytes: Buffer) => {
-  for (let at = 0; at < bytes.length; ) {
-    try {
-      at += writeSync(fd, bytes, at);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
-    }
-  }
-};
 
 const pty = __serialTestPty();
 const device = new Device(pty.path);
@@ -270,36 +258,13 @@ try {
 // request late: the link drops by name. A lone lost or corrupted reply and a
 // long STORE do not count.
 {
-  const pty = __serialTestPty();
+  const pty = new ScriptedController();
   const device = new Device(pty.path);
   const closed = new Promise<string>((resolve) => device.onClosed(resolve));
-  const inbox: Packet[] = [];
-  let stream = Buffer.alloc(0);
-  let held = 0;
-  let answers = (_: Packet) => true;
-  const chunk = Buffer.alloc(4096);
-  const controller = setInterval(() => {
-    for (;;) {
-      try {
-        const n = readSync(pty.fd, chunk);
-        if (n <= 0) break;
-        stream = Buffer.concat([stream, chunk.subarray(0, n)]);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
-        break;
-      }
-    }
-    const ready = Math.max(0, stream.length - held);
-    const { packets, rest } = split(stream.subarray(0, ready));
-    stream = Buffer.concat([rest, stream.subarray(ready)]);
-    for (const p of packets) {
-      inbox.push(p);
-      if (p.seq && answers(p)) writeSync(pty.fd, ack(p.prop, p.seq, p.prop === Prop.STATE ? state({}) : p.payload));
-    }
-  }, 1);
+  const { inbox } = pty;
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   try {
-    answers = (p) => p.prop !== Prop.TRIGGERS;
+    pty.answers = (p) => p.prop !== Prop.TRIGGERS;
     const native = await __linkSelfTest(device);
     assert.equal(native.triggers.error?.failure, "lost");
     await sleep(1500);
@@ -307,7 +272,7 @@ try {
 
     // Drivers off, nothing else asked: the reply to one STATE is corrupted.
     let spoiled = 0;
-    answers = (p) => {
+    pty.answers = (p) => {
       if (p.prop !== Prop.STATE || spoiled++) return true;
       writeSync(pty.fd, corrupted(Method.ACK, p.prop, p.seq, state({})));
       return false;
@@ -318,7 +283,7 @@ try {
     assert.equal(spoiled, 2, "one probe answers");
 
     let store: Packet | null = null;
-    answers = (p) => (p.prop === Prop.STORE ? ((store = p), false) : !store);
+    pty.answers = (p) => (p.prop === Prop.STORE ? ((store = p), false) : !store);
     const listed = device.store("list", Buffer.from([0])).catch((e: Error) => e);
     const behind = device.state();
     await sleep(1800);
@@ -326,14 +291,14 @@ try {
     writeSync(pty.fd, frame(Method.REJ, Prop.STORE, store!.seq, Buffer.from([17])));
     for (const p of inbox.slice(inbox.indexOf(store!) + 1)) writeSync(pty.fd, ack(p.prop, p.seq, state({})));
     store = null;
-    answers = () => true;
+    pty.answers = () => true;
     await listed;
     await behind;
     await sleep(1500);
     assert(device.connected, "the link stays after a long STORE");
 
-    answers = () => true;
-    held = 90;
+    pty.answers = () => true;
+    pty.held = 90;
     const t0 = performance.now();
     const disable = device.disable();
     const read = device.state();
@@ -343,15 +308,47 @@ try {
     assert(ms > 1000 && ms < 2000, `dropped after ${ms.toFixed(0)} ms`);
     assert.match(await closed, /answers late/);
     assert(!device.connected);
-    held = 0;
+    pty.held = 0;
     await sleep(20);
     const last = inbox.at(-1)!;
     assert(last.prop === Prop.ENABLE && last.seq === 0 && last.payload[0] === 0, "the drop disables the controller");
     await assert.rejects(device.state(), /closed/);
   } finally {
-    clearInterval(controller);
     device.close();
-    closeSync(pty.fd);
+    pty.close();
+  }
+}
+
+// Requests issued back to back are all in flight at once and settle in the order
+// they were issued. A burst past the kernel's queue waits in the link and goes
+// out by itself once the controller reads again.
+{
+  const pty = new ScriptedController();
+  const device = new Device(pty.path);
+  const settled: number[] = [];
+  const issue = (i: number) => device.state().then(() => settled.push(i));
+  try {
+    pty.reads = false;
+    const N = 128;
+    const few = Array.from({ length: N }, (_, i) => issue(i));
+    assert.equal(device.stats.inFlight, N, "all in flight at once");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(settled.length, 0);
+    pty.reads = true;
+    await Promise.all(few);
+    assert.deepEqual(settled.splice(0), [...Array(N).keys()]);
+
+    pty.reads = false;
+    const many: Promise<unknown>[] = [];
+    while (!device.stats.txQueuedBytes) many.push(issue(many.length));
+    assert.equal(device.stats.inFlight, many.length);
+    pty.reads = true;
+    await Promise.all(many);
+    assert.deepEqual(settled, [...many.keys()]);
+    assert.deepEqual([device.stats.txQueuedBytes, device.stats.inFlight, device.stats.lostReplies], [0, 0, 0]);
+  } finally {
+    device.close();
+    pty.close();
   }
 }
 

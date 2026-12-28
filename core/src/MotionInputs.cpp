@@ -290,7 +290,7 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
 bool Stream::Planner::flies(uint32_t id, uint64_t update, Vec2 direction) const {
   const auto t = tracks.find(id);
   if (t == tracks.end() || t->second.update != update || t->second.input.direction.x != direction.x ||
-      t->second.input.direction.y != direction.y || !enabled || haltInFlight || hostStale)
+      t->second.input.direction.y != direction.y || !enabled || haltInFlight || hostProbes.stale())
     return false;
   return std::any_of(std::begin(lanes), std::end(lanes), [&](const LaneCtl &l) {
     return l.program.kind != Program::Kind::Idle && l.program.aim.track == id && !l.resync && !l.faulted;
@@ -315,10 +315,8 @@ void Stream::Planner::setVisits(std::vector<VisitRequest> list, bool repeatTour,
   job->right = std::make_unique<Lane>(*lanes[1].lane);
   job->left->isolate();
   job->right->isolate();
-  for (Lane *lane : {job->left.get(), job->right.get()}) {
-    lane->setQuality(tourJumps.quality);
-    lane->setScanTurns(false);
-  }
+  for (Lane *lane : {job->left.get(), job->right.get()})
+    draws(*lane, true, tourJumps.quality);
   job->jumps = tourJumps;
   job->visits = visitsOf(list, 0, repeatTour);
   job->repeat = repeatTour;
@@ -367,10 +365,8 @@ void Stream::Planner::acceptVisits(std::vector<VisitRequest> list, bool repeatTo
   if (tour)
     tour->setJumps(jumps);
   for (auto &l : lanes)
-    if (l.lane) {
-      l.lane->setQuality(jumps.quality);
-      l.lane->setScanTurns(visitTable.empty());
-    }
+    if (l.lane)
+      draws(*l.lane, !visitTable.empty(), jumps.quality);
   resumable = false;
   visitGen++;
   rotation = 0;

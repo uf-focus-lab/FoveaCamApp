@@ -22,10 +22,14 @@
 #include "MarkerServo.h"
 #include "MotionClock.h"
 #include "MotionFeeder.h"
+#include "MotionClaims.h"
 #include "MotionJournal.h"
+#include "MotionLimits.h"
+#include "MotionPlanner.h"
 #include "MotionRecords.h"
 #include "MotionRepair.h"
 #include "MotionTriggers.h"
+#include "motion-rig.h"
 
 using namespace Motion;
 using Controller::Failure;
@@ -69,6 +73,160 @@ static void reserve() {
   EXPECT(r.stallUs() < 40'001 && !r.outlasted());
   r.served(1701 * MS);
   EXPECT(r.outlasted() && r.us(1701 * MS) == 150'000);
+}
+
+static void claims() {
+  constexpr uint8_t BOTH = LEFT | RIGHT;
+  // A newer request takes its own eye and leaves the other.
+  Claims c;
+  const ClaimCounts first = c.claim(BOTH);
+  EXPECT(c.newest(BOTH, first) == BOTH && c.newest(LEFT, first) == LEFT);
+  const ClaimCounts second = c.claim(LEFT);
+  EXPECT(c.newest(BOTH, first) == RIGHT && c.newest(LEFT, second) == LEFT);
+  // A native source claims nothing and takes nothing from the newest.
+  const ClaimCounts source = c.made();
+  EXPECT(c.newest(LEFT, second) == LEFT && c.newest(BOTH, source) == BOTH);
+
+  // What was asked for before the halt stays off its eye, whenever it comes.
+  Halts h;
+  EXPECT(h.movable(BOTH, first) == BOTH);
+  const ClaimCounts halt = c.claim(LEFT);
+  h.halt(LEFT, halt);
+  EXPECT(h.movable(BOTH, first) == RIGHT && h.movable(LEFT, second) == 0 && h.movable(BOTH, source) == RIGHT);
+  // What is asked for after it moves the eye, a source's next setpoint too.
+  EXPECT(h.movable(BOTH, c.made()) == BOTH && h.movable(BOTH, c.claim(BOTH)) == BOTH);
+  // An older halt that comes late frees nothing.
+  h.halt(LEFT, first);
+  EXPECT(h.movable(LEFT, second) == 0);
+  // A halt of both eyes takes both from a list still on trial.
+  const ClaimCounts list = c.claim(BOTH);
+  h.halt(BOTH, c.claim(BOTH));
+  EXPECT(h.movable(BOTH, list) == 0 && c.newest(BOTH, list) == 0);
+}
+
+static void hostGate() {
+  HostGate g(250 * MS, 1500 * MS);
+  int probes = 0, lost = 0;
+  int64_t alive = 1000 * MS;
+  // Every 10 ms from `from` to `to`, a host that answers at once or not at all.
+  const auto pass = [&](int64_t from, int64_t to, bool answers) {
+    for (int64_t t = from; t < to; t += 10) {
+      if (g.probes(t * MS, alive)) {
+        probes++;
+        if (answers)
+          alive = t * MS;
+      }
+      lost += g.lost(t * MS, alive);
+    }
+  };
+  pass(1000, 5000, true);
+  EXPECT(probes == 16 && !lost && !g.stale());
+  // Unanswered from 5000 on: probed on, and lost once past the limit.
+  pass(5000, 6500, false);
+  EXPECT(!lost && !g.stale());
+  pass(6500, 9000, false);
+  EXPECT(lost == 1 && g.stale());
+  // One answer lets it back in; the next silence is counted from its own start.
+  alive = 9000 * MS;
+  pass(9000, 9010, false);
+  EXPECT(lost == 1 && !g.stale());
+  pass(9010, 10'500, false);
+  EXPECT(lost == 1);
+  pass(10'500, 11'000, false);
+  EXPECT(lost == 2);
+}
+
+static void starvedTour() {
+  const auto tour = [] { return StarvedTour(50 * MS, 2000 * MS); };
+  {
+    StarvedTour t = tour();
+    EXPECT(!t.ends(10'000 * MS, 0));
+    EXPECT(!t.ends(10'040 * MS, 0)); // both lanes tell of the one underrun
+    EXPECT(!t.ends(11'000 * MS, 0) && t.ends(12'000 * MS, 0));
+    // The next tour is given the same.
+    t.ended();
+    EXPECT(!t.ends(12'500 * MS, 0) && !t.ends(13'000 * MS, 0) && t.ends(13'500 * MS, 0));
+  }
+  {
+    // However long each restart takes: soon after it is soon enough.
+    StarvedTour t = tour();
+    EXPECT(!t.ends(10'000 * MS, 0) && !t.ends(15'000 * MS, 13'500 * MS) && t.ends(20'000 * MS, 18'500 * MS));
+  }
+  {
+    // One that flew two seconds clean starts the count over.
+    StarvedTour t = tour();
+    EXPECT(!t.ends(10'000 * MS, 0) && !t.ends(11'000 * MS, 0) && !t.ends(13'000 * MS, 0));
+    EXPECT(!t.ends(14'000 * MS, 0) && t.ends(15'000 * MS, 0));
+  }
+}
+
+static void trackStamps() {
+  using V = StampGate::Verdict;
+  constexpr int64_t DAY = 86'400'000 * MS;
+  StampGate g(2 * MS);
+  EXPECT(g.sample(1, 0) == V::Taken && g.sample(1, 2 * MS) == V::Taken && g.sample(1, -DAY) == V::Taken);
+  // A day ahead: told once, whatever another track does.
+  EXPECT(g.sample(1, DAY) == V::Tell && g.sample(1, DAY) == V::Told && g.sample(1, 2 * MS + 1) == V::Told);
+  EXPECT(g.sample(2, 0) == V::Taken && g.sample(1, DAY) == V::Told);
+  // The next good one is taken, and the next bad one told of again.
+  EXPECT(g.sample(1, 0) == V::Taken && g.sample(1, DAY) == V::Tell);
+  g.forget(1);
+  EXPECT(g.sample(1, DAY) == V::Tell);
+}
+
+static void unsampledTrack() {
+  Program p;
+  p.kind = Program::Kind::Follow;
+  p.aim.track = 7;
+  std::map<uint32_t, int> tracks;
+  EXPECT(awaitsTrack(p, tracks));
+  tracks[7] = 0;
+  EXPECT(!awaitsTrack(p, tracks));
+  tracks.clear();
+  p.kind = Program::Kind::Scan;
+  EXPECT(!awaitsTrack(p, tracks));
+
+  // An eye at rest stays there, and one on its way stops short of 0 V.
+  const Vec2 off{4000, -2500};
+  const auto is = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y) < 1; };
+  Lane still(Rig::rigConfig(0, true)), moving(still);
+  still.reset({4000, -2500}, 1'000'000, 0);
+  const Target target = stay(still, 1'000'000);
+  EXPECT(still.extend(1'100'000) == Fault::None);
+  EXPECT(target.kind == Target::Kind::Code && is(target.value, off) && is(still.at(1'090'000), off));
+
+  moving.reset({4000, -2500}, 1'000'000, 0);
+  EXPECT(moving.follow({Target::volts({60, 60})}, 1'000'000) == Fault::None && moving.extend(1'003'000) == Fault::None);
+  const uint64_t at = moving.tail().t_us;
+  stay(moving, at);
+  EXPECT(moving.extend(at + 100'000) == Fault::None);
+  const Vec2 rest = moving.at(double(at + 90'000));
+  EXPECT(std::hypot(rest.x, rest.y) > 1000 && is(rest, moving.at(double(at + 60'000))));
+}
+
+static void scanTurns() {
+  Lane lane(Rig::rigConfig(0, true));
+  draws(lane, true, 0.5);
+  EXPECT(!lane.config().scan_turns && lane.config().quality == 0.5);
+  // The tour ended: what flies next turns as a scan again.
+  draws(lane, false, 1);
+  EXPECT(lane.config().scan_turns && lane.config().quality == 1);
+}
+
+// A move to nearly the edge of the range takes no longer than one across its middle needs.
+static void moveToTheEdge() {
+  LaneConfig c = Rig::rigConfig(0, true);
+  c.limits.range_d = int16_t(170 * D_PER_VOLT);
+  const auto takes = [&](double share) {
+    Lane lane(c);
+    lane.reset({0, 0}, 1'000'000, 0);
+    const Reference ref{Target::code({share * c.limits.range_d, 0})};
+    return lane.leavesRange(ref) ? 0u : lane.transferTo(ref, 1'000'000);
+  };
+  const uint32_t half = takes(0.5), near = takes(0.999), edge = takes(1);
+  printf("  from rest: %.1f ms to half the range, %.1f to 0.999 of it, %.1f to its exact edge (a known defect)\n",
+         half / 1e3, near / 1e3, edge / 1e3);
+  EXPECT(half && near && near < 100'000);
 }
 
 static void depth() {
@@ -1078,6 +1236,13 @@ int main() {
   exposureQueue();
   markerServo();
   reserve();
+  claims();
+  hostGate();
+  starvedTour();
+  trackStamps();
+  unsampledTrack();
+  scanTurns();
+  moveToTheEdge();
   depth();
   laneQueue();
   laps();

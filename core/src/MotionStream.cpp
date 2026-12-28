@@ -90,7 +90,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
-      p.supersede(LEFT | RIGHT, p.s.claim(LEFT | RIGHT).of);
+      p.halts.halt(LEFT | RIGHT, p.s.claim(LEFT | RIGHT).of);
       p.fault("closed", -1, reason);
       for (auto &l : p.lanes)
         l.program = {};
@@ -274,19 +274,15 @@ uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
 uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source, std::function<void(bool)> answer) {
   const uint64_t update = nextTrackUpdate_++;
   const int64_t aheadNs = track.atNs - hostNow();
-  const bool ahead = aheadNs > POSE_MATCH_NS;
-  bool told = false;
+  StampGate::Verdict verdict;
   {
     std::scoped_lock lk(configMtx_);
-    if (ahead)
-      told = !aheadTracks_.insert(id).second;
-    else {
-      aheadTracks_.erase(id);
+    verdict = trackStamps_.sample(id, aheadNs);
+    if (verdict == StampGate::Verdict::Taken)
       tracks_[id] = track;
-    }
   }
-  if (ahead) {
-    if (!told) {
+  if (verdict != StampGate::Verdict::Taken) {
+    if (verdict == StampGate::Verdict::Tell) {
       const auto ms = int32_t(std::min<int64_t>(aheadNs / 1'000'000, INT32_MAX));
       post([id, ms](Planner &p) { p.fault("trackAhead", -1, "", ms, id); }, source);
     }
@@ -308,7 +304,7 @@ void Stream::dropTrack(uint32_t id) {
   {
     std::scoped_lock lk(configMtx_);
     tracks_.erase(id);
-    aheadTracks_.erase(id);
+    trackStamps_.forget(id);
   }
   post([id](Planner &p) { p.tracks.erase(id); });
 }
@@ -366,7 +362,7 @@ void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source
   post(
       [eyes = claim.eyes, of = claim.of, programs](Planner &p) {
         const Program both[2] = {programs[0], programs[1]};
-        if (const uint8_t moving = p.unhalted(eyes, of))
+        if (const uint8_t moving = p.halts.movable(eyes, of))
           p.setPrograms(moving, both);
       },
       source);
@@ -385,7 +381,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
-    p.supersede(eyes, of);
+    p.halts.halt(eyes, of);
     if (eyes == (LEFT | RIGHT)) {
       p.giveUpWaiting(true);
       p.halt();
@@ -399,8 +395,8 @@ void Stream::halt(uint8_t eyes) {
 void Stream::hold(uint8_t eyes) {
   revokeSetpoints(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
-    if (const uint8_t held = p.unhalted(eyes, of)) {
-      p.supersede(held, of);
+    if (const uint8_t held = p.halts.movable(eyes, of)) {
+      p.halts.halt(held, of);
       p.hold(held);
     }
   });

@@ -63,7 +63,7 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
 Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) {
   {
     std::scoped_lock lk(configMtx_);
-    aheadTracks_.erase(id);
+    trackStamps_.forget(id);
   }
   return link<TrackSample::Ptr>(
       source, TRACK_TAG, "track/" + std::to_string(id),

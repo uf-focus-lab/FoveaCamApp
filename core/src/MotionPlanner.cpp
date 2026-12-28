@@ -26,8 +26,6 @@ constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
 constexpr uint64_t REST_US = 5000;
 // A flat segment that ends a queue at rest.
 constexpr uint64_t REST_SEGMENT_US = 1000;
-// Underruns of a starved tour before it stops (Planner::starvedTour).
-constexpr int STARVED_TOURS = 3;
 // Restarts in a row, each within RESTART_CLEAN_NS of the last, before a
 // tour stops: it would only fault the same way again.
 constexpr int RESTARTED_TOURS = 5;
@@ -407,7 +405,7 @@ void Stream::Planner::service() {
       triggers.expose(request, id);
   hostGate(host);
   pollState(host);
-  if (haltInFlight || hostStale)
+  if (haltInFlight || hostProbes.stale())
     return;
   const double n = now();
   reportSilentStops(n);
@@ -450,7 +448,7 @@ void Stream::Planner::service() {
   }
 }
 
-void Stream::Planner::hostGate(int64_t host) {
+void Stream::Planner::hostGate(int64_t nowNs) {
   std::function<void()> probe;
   {
     std::scoped_lock lk(s.probeMtx_);
@@ -458,23 +456,15 @@ void Stream::Planner::hostGate(int64_t host) {
   }
   if (!probe)
     return;
-  if (host - lastProbeNs >= HOST_PROBE_NS) {
-    lastProbeNs = host;
-    if (s.hostAliveNs_.load() >= unansweredNs)
-      unansweredNs = host;
+  if (hostProbes.probes(nowNs, s.hostAliveNs_.load()))
     probe();
-  }
-  const bool stale = s.hostAliveNs_.load() < unansweredNs && host - unansweredNs > HOST_STALE_NS;
-  if (stale && !hostStale) {
-    hostStale = true;
+  if (hostProbes.lost(nowNs, s.hostAliveNs_.load())) {
     fault("hostStale", -1, "host unresponsive; motion halted");
-    supersede(LEFT | RIGHT, s.claim(LEFT | RIGHT).of);
+    halts.halt(LEFT | RIGHT, s.claim(LEFT | RIGHT).of);
     halt();
-  } else if (!stale && hostStale) {
-    hostStale = false;
   }
   std::scoped_lock lk(s.metricsMtx_);
-  s.metrics_.hostAlive = !hostStale;
+  s.metrics_.hostAlive = !hostProbes.stale();
 }
 
 void Stream::Planner::timeDue() {
@@ -631,9 +621,8 @@ bool Stream::Planner::apply(int e, uint64_t at) {
   Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
   l.prepared.reset();
   l.preparedFault = Fault::None;
-  if (waits(l.program)) {
-    l.lane->hold(at);
-    ref.target = Target::code(l.lane->at(double(l.lane->landing(double(at)))));
+  if (awaitsTrack(l.program, tracks)) {
+    ref.target = stay(*l.lane, at);
   } else if (l.program.kind == Program::Kind::Idle) {
     l.lane->hold(at);
   } else if (f == Fault::None) {
@@ -865,15 +854,11 @@ void Stream::Planner::cannotMeetLead(double costUs) {
   fault("lead", -1, "planning outlasts the lead and reserve", int32_t(costUs));
   endTour(0);
   spliceLeadUs = s.options_.leadUs;
-  starvedTours = 0;
+  starved.ended();
 }
 
 void Stream::Planner::starvedTour(int64_t host) {
-  if (!touring || !reserve.outlasted() || host - starvedNs < RESTART_FIRST_NS)
-    return;
-  starvedTours = host - std::max(starvedNs, restartedNs) < RESTART_CLEAN_NS ? starvedTours + 1 : 1;
-  starvedNs = host;
-  if (starvedTours >= STARVED_TOURS)
+  if (touring && reserve.outlasted() && starved.ends(host, restartedNs))
     cannotMeetLead(reserve.stallUs());
 }
 

@@ -78,6 +78,23 @@ inline Target unsampled(uint32_t id) {
   return Target::tracked(t);
 }
 
+// Whether `p` follows a track that has no sample yet.
+template <class Tracks> bool awaitsTrack(const Program &p, const Tracks &tracks) {
+  return p.kind == Program::Kind::Follow && p.aim.track && !tracks.count(*p.aim.track);
+}
+
+// The lane stops from `at` on and stays where it lands: the target it then has.
+inline Target stay(Lane &lane, uint64_t at) {
+  lane.hold(at);
+  return Target::code(lane.at(double(lane.landing(double(at)))));
+}
+
+// A lane turns as a visit does while a tour flies, and as a scan does without one.
+inline void draws(Lane &lane, bool tour, double quality) {
+  lane.setQuality(quality);
+  lane.setScanTurns(!tour);
+}
+
 inline uint64_t anchorFrom(int64_t hostNs, const ClockModel &clock, uint32_t leadUs = 0) {
   if (!hostNs || !clock.valid())
     return 0;
@@ -284,10 +301,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   TriggerSchedule triggers;
   PerCamera readout{};
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
-  // Underruns of a tour whose services lag past the deepest reserve, each
-  // within RESTART_CLEAN_NS of the one before or of the restart after it.
-  int starvedTours = 0, restartsInRow = 0;
-  int64_t starvedNs = 0;
+  int restartsInRow = 0;
+  // Of a tour whose services lag past the deepest reserve.
+  StarvedTour starved{RESTART_FIRST_NS, RESTART_CLEAN_NS};
   // The opening halt was answered; it starts once the clock pair is tight.
   bool answered = false;
   // Exposure requests that wait for the pair, and since when anything does.
@@ -296,22 +312,11 @@ struct Stream::Planner : TriggerSchedule::Host {
   bool settling = false; // for longer than CLOCK_WAIT_NS
   bool started = false, haltInFlight = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
-  int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
-  // The first probe of the host since its last answer.
-  int64_t unansweredNs = 0;
+  int64_t lastStateNs = 0, lastStateSentNs = 0;
   std::optional<Packet::State> state;
-  bool hostStale = false;
-  // Per eye, the claims made by its last halt or hold, and which of `eyes` a
-  // request that made the claims `of` was made for since.
-  std::array<uint64_t, 2> haltedAt = {0, 0};
-  void supersede(uint8_t eyes, const std::array<uint64_t, 2> &of) {
-    for (int e = 0; e < 2; e++)
-      if (eyes & (1 << e))
-        haltedAt[e] = std::max(haltedAt[e], of[e]);
-  }
-  uint8_t unhalted(uint8_t eyes, const std::array<uint64_t, 2> &of) const {
-    return eyes & uint8_t((of[0] >= haltedAt[0] ? LEFT : 0) | (of[1] >= haltedAt[1] ? RIGHT : 0));
-  }
+  HostGate hostProbes{HOST_PROBE_NS, HOST_STALE_NS};
+  // By a halt, a hold, a stale host or a closed link.
+  Halts halts;
 
   explicit Planner(Stream &stream)
       : s(stream), spliceLeadUs(stream.options_.leadUs),
@@ -418,11 +423,6 @@ struct Stream::Planner : TriggerSchedule::Host {
   // it stands. A Stop does not wait for that.
   bool aboutToStand(double n) const;
   Target targetOf(const Aim &aim) const;
-  // Whether `p` follows a track that has no sample yet: its lane holds until
-  // the first one.
-  bool waits(const Program &p) const {
-    return p.kind == Program::Kind::Follow && p.aim.track && !tracks.count(*p.aim.track);
-  }
   uint64_t updateOf(const Aim &aim) const;
 
   Track track(uint32_t id, const TrackEntry &entry) const {
@@ -711,7 +711,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   void publish(const FaultRecord &rec);
   void count(uint64_t Metrics::*field) { metricsAdd(field, 1); }
   void metricsAdd(uint64_t Metrics::*field, uint64_t n);
-  void hostGate(int64_t host);
+  void hostGate(int64_t nowNs);
 };
 
 } // namespace Motion
