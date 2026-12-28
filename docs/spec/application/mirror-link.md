@@ -283,6 +283,11 @@ per tick.
 Start requires a calibrated, leased camera triple, a bound controller and the
 session's motion lease (§actuation). A refused Start touches no camera.
 
+**A running scan keeps its eyes' cameras acquiring, viewed or not.** A camera that nobody
+reads stops and answers no trigger, so a reloaded or closed window would leave exposures
+missing. The session holds both foveas' pictures at no rate from before the first camera
+is armed until the cameras are restored; frames nobody wants are not converted.
+
 Start snapshots and arms each camera (§exposure-windows). It then sets
 `referenceNs = hostNow + 30 ms` and issues each eye's `lease.scan(eye, program,
 {phaseAnchorNs})` and that eye's repeating exposures. Both eyes share the reference,

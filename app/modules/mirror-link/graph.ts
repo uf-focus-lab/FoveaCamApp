@@ -41,6 +41,8 @@ export interface LinkGraph {
   /** The foveas warped by the scan center's pose. */
   rectified: ReadonlySet<Eye>;
   scan: Partial<Record<Eye, { pipeId: string; node: ScanNode }>>;
+  /** Both foveas' cameras acquire, viewed or not. */
+  acquiring: boolean;
   /** Null while the vergence loop is off. */
   vergence: { strip: Rect; scales: MatchScales; params: VergenceParams } | null;
   readers: ReadonlyMap<string, EyeReader>;
@@ -52,7 +54,7 @@ export const foveaPipe = ({ leases }: Triple, rectified: ReadonlySet<Eye>, eye: 
   return rectified.has(eye) ? nodeId.undistort(serial) : nodeId.convert(serial);
 };
 
-export function mirrorLinkGraph(triple: Triple, { rectified, scan, vergence, readers }: LinkGraph): Description {
+export function mirrorLinkGraph(triple: Triple, { rectified, scan, acquiring, vergence, readers }: LinkGraph): Description {
   const { leases } = triple, { nodes, labels, pictures } = tripleNodes(triple, false);
   // A shot then allocates no ring on the loop that carries the scan.
   Object.assign(nodes, rawNodes({ L: leases.L.camera, R: leases.R.camera }).nodes);
@@ -63,6 +65,8 @@ export function mirrorLinkGraph(triple: Triple, { rectified, scan, vergence, rea
       nodes[added.pipeId] = { ...added.node, inputs: [foveaPipe(triple, rectified, eye)], ...outputOf(cameraPipeSpec(camera)) } as Node;
   }
   const services: Record<string, Service> = {}, holds: Hold[] = [];
+  // At no rate: the converter sheds every frame no view or reader wants.
+  if (acquiring) for (const eye of EYES) holds.push({ pipe: nodeId.convert(leases[eye].camera.serial), maxHz: 0 });
   if (vergence) {
     const wide = sizeOf(leases.C.camera), match = matchNodes(chainOf(triple), triple, wide, vergence.scales);
     Object.assign(nodes, { [stripPipe(triple)]: cropNode(pictures.C, wide, { rect: vergence.strip }) }, match, {

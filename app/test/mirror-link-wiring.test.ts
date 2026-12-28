@@ -133,6 +133,29 @@ describe("a reader", () => {
   });
 });
 
+describe("the hold on the scanned cameras", () => {
+  it("is taken once, let go once, and stays through a pattern change", () => {
+    const { wiring, fly, took } = make({ decoding: false });
+    expect(took(wiring.releaseCameras)).toEqual([]);
+    expect(took(() => { wiring.holdCameras(); wiring.holdCameras(); })).toEqual(["graph"]);
+    fly(eye("sawtooth"));
+    wiring.syncScanPipes();
+    fly(eye("ellipse"));
+    wiring.syncScanPipes();
+    wiring.retireScanPipes();
+    expect(wiring.acquiring).toBe(true);
+    expect(took(() => { wiring.releaseCameras(); wiring.releaseCameras(); })).toEqual(["graph"]);
+    expect(wiring.acquiring).toBe(false);
+  });
+
+  it("is not held when the graph refuses it", () => {
+    const { wiring, refuse } = make();
+    refuse();
+    expect(() => wiring.holdCameras()).toThrow("no such node");
+    expect(wiring.acquiring).toBe(false);
+  });
+});
+
 describe("the pipe a scan asks for", () => {
   it("is one for an alternating Sawtooth and for a Snake of several windows; each window's gap reaches the next", () => {
     expect(wantedScanPipe(eye("ellipse"))).toBeNull();

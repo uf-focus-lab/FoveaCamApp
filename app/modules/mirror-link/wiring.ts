@@ -77,6 +77,30 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
     if (readers.delete(id)) declare();
   }
 
+  let acquiring = false;
+
+  /** Keeps both foveas' cameras acquiring, viewed or not: a camera nobody reads stops and
+   *  answers no trigger. */
+  function holdCameras(): void {
+    if (acquiring) return;
+    acquiring = true;
+    try {
+      declare();
+    } catch (e) {
+      acquiring = false;
+      throw e;
+    }
+  }
+  function releaseCameras(): void {
+    if (!acquiring) return;
+    acquiring = false;
+    try {
+      declare();
+    } catch (e) {
+      report("mirror-link", `camera hold release failed: ${errorLine(e)}`, "warning");
+    }
+  }
+
   // -- scan-specific preview and decoder pipes ----------------------------
   const scanPipes: Partial<Record<Eye, ScanPipe>> = {};
   let previewPipeRevision = 0;
@@ -269,7 +293,8 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
   }
 
   return {
-    rectified, readers, scanPipes, pushedH, openReader, closeReader, decoderSource,
+    rectified, readers, scanPipes, pushedH, openReader, closeReader, holdCameras, releaseCameras, decoderSource,
+    get acquiring() { return acquiring; },
     syncScanPipes, retireScanPipes, syncRectify, pushNominalH,
     open() { rectifyAllowed = true; },
     close() { rectifyAllowed = false; },
