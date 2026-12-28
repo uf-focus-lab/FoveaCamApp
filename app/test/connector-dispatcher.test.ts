@@ -146,14 +146,16 @@ describe("a call", () => {
 
 describe("a command", () => {
   it("runs once at a time, and is free when its handler returned, not when its caller was answered", async () => {
-    const { dispatcher, returned, strip, show } = setup(), first = show(), onProgress = vi.fn();
+    const { dispatcher, returned, strip, show, log } = setup(), onProgress = vi.fn(), onAck = vi.fn(), first = show({ onProgress, onAck });
     await expect(show().done).rejects.toMatchObject({ code: "busy", message: "strip.show is already running." });
     first.cancel();
     await expect(first.done).rejects.toMatchObject({ code: "cancelled" });
     expect(dispatcher.stopping()).toEqual(new Set(["strip.show"]));
-    await expect(show({ onProgress }).done).rejects.toMatchObject({ code: "busy", message: "strip.show was stopped but has not returned yet." });
+    await expect(show().done).rejects.toMatchObject({ code: "busy", message: "strip.show was stopped but has not returned yet." });
+    strip.calls[0]!.options.onAck!();
     strip.calls[0]!.options.onProgress!("late");
-    expect(onProgress).not.toHaveBeenCalled();
+    expect([onAck.mock.calls, onProgress.mock.calls]).toEqual([[], []]);
+    expect(log.all()[0]).toMatchObject({ status: "error", error: { code: "cancelled" } });
     strip.calls[0]!.resolve("late");
     await vi.advanceTimersByTimeAsync(0);
     expect(returned).toHaveBeenCalledOnce();

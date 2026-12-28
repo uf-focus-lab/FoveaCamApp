@@ -162,6 +162,7 @@ describe("the profile pinned for a run", () => {
       expect(listeners.size).toBe(0);
       vi.advanceTimersByTime(1_000);
       expect(revoked).not.toHaveBeenCalled();
+      vi.setSystemTime(now);
     }
     const outside = await setup({ lpf: 250 });
     expect([outside.watch.decision.mode, outside.listeners.size]).toEqual(["inhibited", 0]);
