@@ -31,7 +31,7 @@ import {
 import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
 import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { sizeOf } from "@orchestrator/graph-nodes";
-import { chainOf, foveaPipe, MIRROR, mirrorLinkGraph, stripPipe, VERGENCE, widePipe, type EyeReader, type ScanNode, type VergenceParams } from "./graph";
+import { chainOf, MIRROR, mirrorLinkGraph, stripPipe, VERGENCE, widePipe, type VergenceParams } from "./graph";
 import { modelledVolts, motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { endsPrograms, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
@@ -52,6 +52,7 @@ import { createPose, DOF_EPS } from "./pose";
 import { createDrawing } from "./drawing";
 import { createScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
+import { createWiring } from "./wiring";
 import { createRecordContext } from "./record-context";
 import { startRefusal, validateTiming } from "./scan-checks";
 import {
@@ -67,7 +68,6 @@ import {
 } from "./scan-program";
 import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
 import { scanResidual } from "./residual";
-import { pushHomography } from "core/Aravis";
 import type { ExposureRecord, ScanPhase } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { captureAccessories } from "@orchestrator/accessories";
@@ -104,7 +104,6 @@ import {
   mirrorLink,
   type EyeDisplayPatch,
   type VergencePlace,
-  type DecoderKind,
   type MotionTelemetry,
   type ScanProfile,
   type ScanRefusal,
@@ -143,37 +142,32 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     /** The activation's stream graph (`./graph`) and what runs in it now. */
     let graph: OwnedGraph | null = null;
-    const rectified = new Set<Eye>();
-    const readers = new Map<string, EyeReader>();
     let matching = false;
     const declare = () => {
       if (!graph || !triple) return {};
       return graph.apply(mirrorLinkGraph(triple, {
-        rectified, readers, scan: scanPipes,
+        rectified: wiring.rectified, readers: wiring.readers, scan: wiring.scanPipes,
         vergence: matching ? { strip: matchLoop.stripRect(pose.target), scales: matchLoop.scales(), params: { ...vergenceParams(), set: wholeWrite() } } : null,
       }));
     };
-
-    /** The input of the worker `id` on one eye's pipe, held until `closeReader`.
-     *  `moved` runs once the pipe's node was replaced. */
-    function openReader(id: string, reader: EyeReader, moved: () => void) {
-      readers.set(id, reader);
-      try {
-        const { epoch } = declare()[reader.pipe]!;
-        return { epoch, input: graph!.inputsOf(id, () => queueMicrotask(moved))[0]! };
-      } catch (e) {
-        readers.delete(id);
-        throw e;
-      }
-    }
-    function closeReader(id: string): void {
-      if (readers.delete(id)) declare();
-    }
 
     const now = () => performance.now();
 
     let vergenceEngaged = false;
     let motion: MotionSession | null = null;
+    const wiring = createWiring({
+      s, declare,
+      centerAngles: () => pose.centerAngles(),
+      inputOf: (id, moved) => graph!.inputsOf(id, () => queueMicrotask(moved))[0]!,
+      linkExposures: (side, pipeId) => motion!.lease.linkExposures(side, pipeId),
+      triple: () => triple,
+      flown: () => run?.eyes ?? null,
+      decoders: () => decoders,
+      lock: { stop: stopPhase, sync: syncPhaseWorkers },
+      attaching: () => scanAllowed,
+    });
+    const { scanPipes, openReader, closeReader, syncScanPipes, retireScanPipes, syncRectify, pushNominalH } = wiring;
+
     const pose = createPose({
       s,
       triple: () => triple,
@@ -336,108 +330,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         if (silent.length)
           report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${silent.join(" and ")} — check trigger/strobe cabling`, "warning");
       }
-    }
-
-    // -- scan-specific preview and decoder pipes ----------------------------
-    /** `pattern` is what the pipe was built for; `unlink` ends its exposure records. */
-    type ScanPipe = { pipeId: string; node: ScanNode; pattern: string; unlink: () => void };
-    const scanPipes: Partial<Record<Eye, ScanPipe>> = {};
-    let previewPipeRevision = 0;
-
-    /** Declares the eye's scan pipe and feeds it each of the eye's fired exposures. */
-    function addScanPipe(t: CalibratedTriple, side: Eye, node: ScanNode, pattern: string): void {
-      const pipeId = `${nodeId.convert(t.leases[side].camera.serial)}/${node.kind}/${++previewPipeRevision}`;
-      const pipe: ScanPipe = scanPipes[side] = { pipeId, node, pattern, unlink: () => {} };
-      try {
-        declare();
-        pipe.unlink = motion!.lease.linkExposures(side, pipeId);
-      } catch (e) {
-        dropScanPipe(side);
-        throw e;
-      }
-    }
-
-    function dropScanPipe(side: Eye): void {
-      const pipe = scanPipes[side];
-      if (!pipe) return;
-      delete scanPipes[side];
-      try {
-        pipe.unlink();
-      } finally {
-        declare();
-      }
-    }
-
-    /** The scan view the eye's plan asks for. */
-    function wantedScanPipe({ plan: { profile }, applied: { periodUs, windows, batches } }: EyeRun): { node: ScanNode; pattern: string } | null {
-      if (profile.scan_mode === "sawtooth" && profile.alternating)
-        return { node: { kind: "alternating", params: { periodNs: usToNs(periodUs) } }, pattern: `alternating ${periodUs}` };
-      const ambient = profile.zigzag_ambient;
-      if (profile.scan_mode !== "zigzag" || (windows.length <= 1 && !ambient)) return null;
-      const intervalsNs = windows.map((w, i) => {
-        const gap = (windows[(i + 1) % windows.length]!.tOffsetUs - w.tOffsetUs) % periodUs;
-        return usToNs(gap > 0 ? gap : gap + periodUs);
-      });
-      return {
-        node: { kind: "raster-stack", params: { intervalsNs, pulseWidthsUs: windows.map(w => w.pulseUs), batches, ambient } },
-        pattern: JSON.stringify([periodUs, windows, ambient]),
-      };
-    }
-
-    /** Move views and decoders off the scan pipes, then retire them. */
-    function retireScanPipes(): void {
-      for (const side of EYES) stopPhase(side);
-      if (!EYES.some(side => scanPipes[side])) return;
-      const failures: string[] = [];
-      const step = (what: string, fn: () => void): void => {
-        try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
-      };
-      step("views", () => s.setState("scanPipes", { L: null, R: null }));
-      const hadRing = decoders.built;
-      if (hadRing) step("ring reader", disposeRingNode);
-      for (const side of EYES) step(`${side} scan pipe retire`, () => dropScanPipe(side));
-      if (hadRing && scanAllowed) step("ring reader", buildRingNode);
-      if (failures.length)
-        report("mirror-link", `scan pipe retire incomplete: ${failures.join("; ")}`, "warning");
-    }
-
-    /** Build, keep or rebuild each eye's scan pipe for its plan. */
-    function syncScanPipes(): void {
-      const t = triple;
-      if (!t || !run) return;
-      const changed: Eye[] = [];
-      try {
-        for (const side of EYES) {
-          const previous = scanPipes[side], wanted = wantedScanPipe(run.eyes[side]);
-          if (previous?.pattern === wanted?.pattern) continue;
-          if (previous) {
-            if (decoderNodes[side]?.pipeId === previous.pipeId) disposeDecoderEye(side);
-            dropScanPipe(side);
-          }
-          if (wanted) {
-            if (wanted.node.kind === "alternating" && decoderNodes[side]?.kind === "pixels") disposeDecoderEye(side);
-            addScanPipe(t, side, wanted.node, wanted.pattern);
-          }
-          changed.push(side);
-        }
-      } catch (e) {
-        retireScanPipes();
-        throw e;
-      }
-      if (!changed.length) return;
-      s.setState("scanPipes", {
-        L: scanPipes.L?.pipeId ?? null,
-        R: scanPipes.R?.pipeId ?? null,
-      });
-      if (scanAllowed && decoderEnabled()) {
-        for (const side of changed) {
-          const node = decoderNodes[side];
-          if (node && node.pipeId !== decoderSource(t, side, node.kind)) disposeDecoderEye(side);
-        }
-        buildRingNode();
-      }
-      for (const side of changed) stopPhase(side);
-      syncPhaseWorkers();
     }
 
     // -- camera programming (spec §exposure-windows) -------------------------
@@ -1107,120 +999,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scanActive: () => scanActive,
       scanReadout: side => splitReadouts[side],
       alternating: side => scanPipes[side]?.node.kind === "alternating",
-      isRectified: side => rectified.has(side),
-      source: decoderSource,
+      isRectified: side => wiring.rectified.has(side),
+      source: wiring.decoderSource,
     });
     const {
       decoderNodes, inspectionIds, inspections, psfFocus,
       decoderKind, decoderEnabled, pushRingEnabled,
-      syncDecoderNode, resetRingTelemetry, disposeDecoderEye, buildRingNode, disposeRingNode,
+      syncDecoderNode, resetRingTelemetry, buildRingNode, disposeRingNode,
     } = decoders;
-
-    // --- rectification (spec §views) ----------------------------------------
-    // One homography undistort pipe per eye, warped with the mirrors' NOMINAL
-    // pose — the scan center, no scan offset — and re-pushed whenever that pose
-    // moves. The brick's ParamRing holds the newest sample for every later
-    // frame, so there is no feeder.
-
-    /** The H last pushed per eye — an input that leaves the center pose
-     *  where it was (a pattern-shape edit) pushes nothing. */
-    const pushedH: Partial<Record<Eye, Float64Array>> = {};
-    /** Rectify pipes may be built: from the lease until teardown begins. */
-    let rectifyAllowed = false;
-
-    /** The fovea pipe the scan pipes and the ring reader chain on: the
-     *  rectify pipe while it exists, else the raw convert pipe. */
-    function decoderSource(t: CalibratedTriple, side: Eye, kind: DecoderKind): string {
-      // The signed reader needs both exposures, including saturation. The original
-      // algorithm still consumes the centered difference shared with the preview.
-      return (kind === "pixels" && s.state.decoder_eyes[side].algorithm === "original"
-        && scanPipes[side]?.node.kind === "alternating" ? scanPipes[side]!.pipeId : undefined)
-        ?? foveaSource(t, side);
-    }
-
-    function foveaSource(t: CalibratedTriple, side: Eye): string {
-      return foveaPipe(t, rectified, side);
-    }
-
-    /** Push the nominal H — `A2H[side]` of the center pose, the matrices
-     *  `center_pose` records — to each rectify pipe whose H moved; a no-op
-     *  without them. */
-    function pushNominalH(): void {
-      const t = triple;
-      if (!t || !rectified.size) return;
-      const a = centerAngles();
-      const at = hostNowNs();
-      for (const side of EYES) {
-        if (!rectified.has(side)) continue;
-        const H = (side === "L"
-          ? t.conv.A2H.L(a.l)
-          : t.conv.A2H.R(a.r)) as unknown as Float64Array;
-        const prev = pushedH[side];
-        if (
-          prev &&
-          prev.length === H.length &&
-          prev.every((v, i) => v === H[i])
-        )
-          continue;
-        pushHomography(foveaPipe(t, rectified, side), at, H);
-        pushedH[side] = Float64Array.from(H);
-      }
-    }
-
-    /** Take the fovea consumers (ring reader, scan pipes) off the fovea
-     *  pipes, run `swap`, then — outside the teardown drain — re-attach them
-     *  to whatever the fovea pipes now are. Returns the scan-pipe rebuild's
-     *  failure (null when none). */
-    function rebindFoveaConsumers(swap: () => void): unknown {
-      const hadRing = decoders.built;
-      const hadScanPipes = EYES.some(side => scanPipes[side]);
-      if (hadRing) disposeRingNode();
-      if (hadScanPipes) retireScanPipes();
-      swap();
-      let failure: unknown = null;
-      if (hadScanPipes && triple && scanAllowed)
-        try {
-          syncScanPipes();
-        } catch (e) {
-          failure = e;
-        }
-      if (hadRing && scanAllowed) buildRingNode();
-      return failure;
-    }
-
-    function publishRectifyPipes(): void {
-      const pipe = (side: Eye) => (triple && rectified.has(side) ? foveaPipe(triple, rectified, side) : null);
-      s.setState("rectifyPipes", { L: pipe("L"), R: pipe("R") });
-    }
-
-    /** Runs the rectify nodes the display profiles ask for and moves the
-     *  consumers onto the fovea pipes that then exist; the views fall back
-     *  before a node goes. Returns the scan-pipe rebuild's failure. */
-    function syncRectify(): unknown {
-      if (!triple?.undistort || !rectifyAllowed) return null;
-      const wanted = new Set(EYES.filter(side => s.state.display_profiles[side].rectify));
-      const changed = EYES.filter(side => wanted.has(side) !== rectified.has(side));
-      if (!changed.length) return null;
-      const before = [...rectified];
-      return rebindFoveaConsumers(() => {
-        for (const side of changed) {
-          delete pushedH[side];
-          if (!wanted.has(side)) rectified.delete(side);
-        }
-        publishRectifyPipes();
-        try {
-          declare();
-          for (const side of wanted) rectified.add(side);
-          declare();
-        } catch (e) {
-          // The refused change left the graph as it was: only the plan goes back.
-          for (const side of wanted) if (!before.includes(side)) rectified.delete(side);
-          report("mirror-link", `rectification unavailable: ${errorLine(e)}`, "warning");
-        }
-        pushNominalH();
-        publishRectifyPipes();
-      });
-    }
 
     let captureHelper: CaptureHelper | null = null;
     const { checkerCollectionSource, freezeInspection, captureSnapshot } = createRecordContext({
@@ -1234,8 +1020,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       lock: side => ({ offsetNs: lockOffsetNs[side], feedback: phaseFeedback[side] }),
       lastRecord: side => lastRecord[side],
       intrinsic: side => cameraIntrinsics[side],
-      isRectified: side => rectified.has(side),
-      warp: side => pushedH[side],
+      isRectified: side => wiring.rectified.has(side),
+      warp: side => wiring.pushedH[side],
     });
 
     // --- auto vergence (spec §targeting) ------------------------------------
@@ -1622,10 +1408,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         };
       });
       settings.takeDefaults(fov);
-      rectifyAllowed = true;
+      wiring.open();
       scope.defer(() => {
         gains.close();
-        rectifyAllowed = false;
+        wiring.close();
       });
       monitor.done("lease");
 
@@ -1647,10 +1433,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         scope.defer(() => s.setState("undistortPipe", null));
       }
       syncRectify();
-      scope.defer(() => {
-        rectified.clear();
-        publishRectifyPipes();
-      });
+      scope.defer(() => wiring.clearRectify());
       // Ring reader (spec §reader): OPTIONAL, default OFF. Built here only when
       // an eye's decoder is already on; the `decoder_eyes` watch builds/disposes
       // it live. ONE defer, in the same drain position: it stops reading +
@@ -1743,7 +1526,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         s.telemetry({ decoder_inspection: { ...inspectionIds } });
         vergenceDeadline.clear();
         gains.close();
-        rectifyAllowed = false;
+        wiring.close();
         await queueScanOp(async () => {
           try {
             stopVergenceNow();

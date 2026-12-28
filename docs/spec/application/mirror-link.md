@@ -21,6 +21,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
+- **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
 
 ## Targeting {#targeting}
