@@ -52,13 +52,12 @@ import { ConnectorError } from "@lib/connector/types";
 import { LINK_LOST, OUTPUT_OFF, WAITING_LINK } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
+import { sampleFaultOf, sampleVolts, type MarkerSeen } from "./sample";
 import { sequenceBlocks } from "./sequence-plan";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
 type Role = "L" | "C" | "R";
 const ORIGIN: Pos = { x: 0, y: 0 };
-/** Marker offset from the eye's image centre, as a fraction of the image, that counts as centred. */
-const CENTRED_OFFSET = 0.01;
 /** How long both markers stay centred before a platform move counts as settled. */
 const CENTRED_MS = 150;
 const SETTLE_TIMEOUT_MS = 5_000;
@@ -128,25 +127,18 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       servo = null;
     }
 
-    /** Why the markers are not a sample now: every one seen at or after `sinceNs`, both eyes centred. */
-    function sampleFault(sinceNs = 0n): ConnectorError | null {
-      if (trackers && !servo && waits) return new ConnectorError("halted", haltBlock() ?? "The mirrors wait for a command.");
-      if (!trackers || !servo) return new ConnectorError("not_ready", "The marker servo runs only in the Calibrate step.");
-      const { L, C, R } = trackers;
+    const sampleFault = (sinceNs = 0n): ConnectorError | null => {
       const fresh = detectionFresh();
-      const missing = (["L", "C", "R"] as const).filter(role => {
-        const { target, detectedAtNs } = trackers![role];
-        return !target || !fresh[role] || (sinceNs > 0n && (detectedAtNs ?? 0n) < sinceNs);
+      const seen = (role: Role): MarkerSeen => {
+        const { target, detectedAtNs, centerRelative } = trackers![role];
+        return { seen: !!target && fresh[role], detectedAtNs, offset: centerRelative };
+      };
+      return sampleFaultOf({
+        waiting: trackers && !servo && waits ? haltBlock() ?? "The mirrors wait for a command." : null,
+        servo, sinceNs,
+        markers: trackers && { L: seen("L"), C: seen("C"), R: seen("R") },
       });
-      if (missing.length) return new ConnectorError("no_marker", `No marker on ${missing.join(", ")}.`);
-      const offsets = { L: L.centerRelative!, R: R.centerRelative! };
-      const off = (["L", "R"] as const).filter(eye => Math.hypot(offsets[eye].x, offsets[eye].y) > CENTRED_OFFSET);
-      if (!off.length) return null;
-      const limited = off.filter(eye => servo!.atLimit(eye));
-      return limited.length
-        ? new ConnectorError("servo_at_limit", `${limited.join(", ")} cannot turn far enough to centre the marker.`)
-        : new ConnectorError("not_settled", `The marker is not centred on ${off.join(", ")}.`);
-    }
+    };
 
     /** Resolves once the markers, seen after this call, stayed centred; else rejects with why not. */
     async function settle(signal: AbortSignal): Promise<void> {
@@ -269,12 +261,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       // pose now when the motion thread has no pose for it.
       const live = mirrorPose(motionNode().poseAt(hostNowNs()));
       if (!live) throw new ConnectorError("no_pose", "The mirrors report no pose.");
-      const alignedVolt = (frameTs: bigint | null, side: "left" | "right"): Pos => {
-        const at = frameTs === null ? null : mirrorPose(motionNode().poseAt(frameTs));
-        return (at ?? live)[side];
-      };
-      const voltageL = alignedVolt(L.detectedAtNs, "left");
-      const voltageR = alignedVolt(R.detectedAtNs, "right");
+      const volts = sampleVolts({ L: L.detectedAtNs, R: R.detectedAtNs }, ns => mirrorPose(motionNode().poseAt(ns)), live);
       const angle = undistort.angular([centerAbsolute], true)[0];
       // The wide camera's view of the side markers (spec §capture-measurements),
       // matched by per-eye target id; absent → center fallback.
@@ -293,9 +280,9 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       records = [
         ...records,
         {
-          L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: voltageL },
+          L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: volts.L },
           C: { img_pts: targetC.img_pts, obj_pts: targetC.obj_pts, angle, side_pts, marker },
-          R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: voltageR },
+          R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: volts.R },
         },
       ];
       await persistRecords();
