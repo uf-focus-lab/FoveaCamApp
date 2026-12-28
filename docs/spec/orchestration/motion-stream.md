@@ -163,7 +163,7 @@ same times in every run: each runs again in a new process and the two digests
 `--record <dir>` keeps the transcript, and two of them are compared with
 `cmp`. A scenario marked `open` is a known defect, counted apart: the run fails
 once it passes. It is a local tool, run by hand (`test/build/motion-virtual`);
-no test tier flies it.
+the suite flies only the twelve scenarios of the ctest target `motion-joint`.
 
 Every scenario ends with the stream closed and the host dead: the mirrors must
 be at rest within 100 ms and the driver rail off within the lease.

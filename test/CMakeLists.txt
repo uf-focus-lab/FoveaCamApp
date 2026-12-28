@@ -96,7 +96,7 @@ set_tests_properties(fw-sim-check PROPERTIES
 
 # motion-virtual: the core's motion stream and serial link with the firmware on
 # one virtual clock (virtual/world.h). virtual/napi.h stands in for the N-API
-# names their headers mention. A local tool: no test tier runs it.
+# names their headers mention. A local tool, but for motion-joint.
 set(CORE_DIR ${PROJECT_HOME}/../core)
 file(GLOB VIRTUAL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/virtual/*.cpp)
 file(GLOB CORE_MOTION_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/src/Motion?*.cpp)
@@ -111,6 +111,14 @@ target_link_libraries(core_motion PUBLIC fovea_protocol fovea_motion)
 add_executable(motion-virtual ${PROJECT_HOME}/motion-virtual.cpp ${VIRTUAL_SRCS})
 target_compile_options(motion-virtual PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
 target_link_libraries(motion-virtual PRIVATE core_motion firmware_host)
+# motion-joint: those of its scenarios that hold the planner and the firmware to
+# each other, each flown twice.
+add_test(NAME motion-joint COMMAND motion-virtual
+  103/ellipse-50hz-1 103/sawtooth-50hz-1 100/default 98/imm-tri250-liney-0
+  107/centre 97/liney-starved300 wire/scan-segments-lost laps/stable-drift
+  host/js-dead host/process-dead search/visits-on-trial-then-halt-L
+  track/stamped-ahead)
+set_tests_properties(motion-joint PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 
 # motion-units: the units of the core's motion stream, each on its own.
 add_executable(motion-units ${PROJECT_HOME}/motion-units.cpp)
