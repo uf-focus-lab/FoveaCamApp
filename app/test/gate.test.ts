@@ -41,8 +41,8 @@ afterAll(() => { for (const dir of made) rmSync(dir, { recursive: true, force: t
 it("passes on what ran, and its last line names every stage", () => {
   const { status, last } = gate(...BOUNDARIES);
   expect(status).toBe(0);
-  expect(last).toMatch(/^passed\. Run: boundaries\. Skipped: .*unit.*\(--only\).*soaks \(nightly tier\)/);
-  for (const stage of ["core-build", "simulator", "symbols", "types", "apps-open", "host-tests", "motion-virtual", "core-tests"]) expect(last).toContain(stage);
+  expect(last).toMatch(/^passed\. Run: boundaries\. Skipped: .*unit.*\(--only\).*scripts.*\(nightly tier\)/);
+  for (const stage of ["core-build", "simulator", "symbols", "types", "shaders", "host-tests", "core-tests"]) expect(last).toContain(stage);
   expect(readdirSync(locks)).toEqual([]);
 });
 

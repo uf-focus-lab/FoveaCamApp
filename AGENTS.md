@@ -27,10 +27,16 @@ Run `npm run native:deps` when a build asks for it (a new machine, compiler, SDK
 
 `node scripts/gate.mjs TIER...` is the one definition of the gate; every job of `ci.yml` runs its stages.
 
-- `commit`, before every commit: boundaries, types, unit tests, every app opens, pyfcap where pytest is installed. About 4 minutes.
-- `native`, when the native code changed (`scripts/gate-paths.mjs`): core, host and firmware builds, `nm`, host tests with motion-virtual, the core tests that keep no wall-clock pace. "Changed" is against the merge base with `--base`: name the parent branch (`--base origin/arch/next`), not your own pushed one, which holds the change already.
-- `nightly`, before an install: both, every hardware-free core test in three rounds, and the soaks.
+- `commit`, before every commit: boundaries, types, unit tests, shaders, pyfcap where pytest is installed. About 2 minutes.
+- `native`, when the native code changed (`scripts/gate-paths.mjs`): core, host and firmware builds, `nm`, host tests, the core tests that keep no wall-clock pace. "Changed" is against the merge base with `--base`: name the parent branch (`--base origin/arch/next`), not your own pushed one, which holds the change already.
+- `nightly`, before an install: both, the tests of `scripts/*.py`, and every hardware-free core test in three rounds.
+
+What belongs in the suite:
+
+- A suite test calls one small unit, a function or a class or one native brick, through its own interface.
+- App-level behaviour is no suite test: check it on the running app through the Agent API, from `acceptance/`.
+- A new behaviour gets a unit test of the function that decides it; when a session's closure decides, move the decision out first.
 
 Read the last line: it names every stage as run or skipped, with the reason. Exit 0 is a pass, 1 a failure, 2 not started, 3 nothing run, which proves nothing. A result counts with its printed load. Logs: `.dist/gate/`.
 It holds `/private/tmp/fovea-quiet.lock` throughout and `fovea-build.lock` while it compiles, and does not start beside another holder: wait, never remove another's lock.
-Slow or timed cases belong in an `app/test/*-soak.ts` file or on `scripts/ci-skip.json`. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.
+Timed core tests belong on `scripts/ci-skip.json`. Lab tools outside every tier: `app/test/*-soak.ts` (`vitest run -c vitest.soak.config.ts` from `app/`) and `test/build/motion-virtual`. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.

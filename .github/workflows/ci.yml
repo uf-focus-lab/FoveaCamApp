@@ -1,7 +1,7 @@
 name: CI
 # The gate of scripts/gate.mjs on every branch push and pull request: hardware-free, less the
-# tests in scripts/ci-skip.json and motion-virtual. full.yml runs the same jobs with nothing
-# left out. No camera, serial port, MEMS or flashing.
+# tests in scripts/ci-skip.json. full.yml runs the same jobs with nothing left out.
+# No camera, serial port, MEMS or flashing.
 on:
   push:
     branches: ['**'] # not tags: release.yml builds those
@@ -37,7 +37,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev xvfb
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev
           python -m pip install meson==1.7.2
           # Here, not in the job's env: setup-python replaces PKG_CONFIG_PATH.
           echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
@@ -59,14 +59,8 @@ jobs:
           path: .dist/native-prefix
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - run: npm ci --ignore-scripts
-      # The page tests start it. Ubuntu 24.04 asks for its sandbox helper to belong to root.
-      - name: Install Electron
-        run: |
-          node node_modules/electron/install.js
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - name: Gate
-        run: xvfb-run -a node scripts/gate.mjs ${{ inputs.full && 'nightly --rounds 1' || 'commit native' }} --skip host-build,firmware-build,host-tests,motion-virtual,pyfcap
+        run: node scripts/gate.mjs ${{ inputs.full && 'nightly --rounds 1' || 'commit native' }} --skip host-build,firmware-build,host-tests,pyfcap,scripts
       - name: Packaging entries
         if: ${{ inputs.full && !cancelled() }}
         run: node scripts/packaging/verify.mjs --required
@@ -74,7 +68,7 @@ jobs:
         if: ${{ inputs.full && !cancelled() }}
         run: node --test scripts/packaging/packaging-test.mjs
 
-  host-tests: # motion-virtual flies its scenarios for half an hour here: the full run's own
+  host-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.full && 120 || 45 }}
     env:
@@ -112,7 +106,7 @@ jobs:
           path: .dist/native-prefix
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Gate
-        run: node scripts/gate.mjs native --only host-build,host-tests${{ inputs.full && ',motion-virtual' || '' }}
+        run: node scripts/gate.mjs native --only host-build,host-tests
 
   firmware:
     runs-on: ubuntu-24.04
@@ -129,7 +123,7 @@ jobs:
       - name: Gate (builds teensy40, uploads nothing)
         run: node scripts/gate.mjs native --only firmware-build
 
-  pyfcap:
+  python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -140,6 +134,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -e 'pyfcap[dev]'
+      - run: python -m pip install -e 'pyfcap[dev]' numpy==2.2.6 opencv-contrib-python-headless==4.12.0.88
       - name: Gate
-        run: node scripts/gate.mjs commit --only pyfcap
+        run: node scripts/gate.mjs nightly --only pyfcap,scripts

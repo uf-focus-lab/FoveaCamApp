@@ -4,13 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// SOAK harness config (capture-recorder-nodes Wave R-2). Separate from the
-// standard `vitest.config.ts` gate on purpose: the soak spins up the REAL
-// recorder worker over NATIVE fake-camera raw pipes for ~10-20s and decodes the
-// resulting `.fovea` — too slow + native-heavy for the per-iteration unit gate.
-// Run explicitly (from app/):
-//   ../node_modules/.bin/vitest run -c vitest.soak.config.ts
-// Duration/rate knobs: SOAK_MS (default 12000).
+// Lab tools, in no tier of the gate; from app/:
+//   ../node_modules/.bin/vitest run -c vitest.soak.config.ts [NAME]
 
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,10 +24,9 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["test/**/*-soak.ts"],
+    include: ["test/**/*-soak.ts", "test/every-app-opens.test.ts"],
     environment: "node",
-    // A native soak can call core.cleanup() at the end of its file. Give
-    // each file a fresh process, with one worker to keep resource use stable.
+    // One at a time, each in a process of its own.
     pool: "forks",
     maxWorkers: 1,
     testTimeout: 120_000,

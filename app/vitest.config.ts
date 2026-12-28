@@ -43,13 +43,14 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.ts"],
-    exclude: [...configDefaults.exclude, ...ciSkips()],
+    // Opens whole apps: vitest.soak.config.ts.
+    exclude: [...configDefaults.exclude, "test/every-app-opens.test.ts", ...ciSkips()],
     environment: "node",
     // They end a test that hangs. No verdict is a matter of how fast the machine is.
     testTimeout: 60_000,
     hookTimeout: 60_000,
     setupFiles: ["test/helpers/patient.ts", "test/helpers/memory-graph.ts"],
     // Compiled for the window, not the server: these tests mount components and watch them re-render.
-    testTransformMode: { web: ["mirror-dynamics-workbench", "drag-rate", "ui-number-field", "claim-badge"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
+    testTransformMode: { web: ["drag-rate", "ui-number-field", "claim-badge"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
   },
 });

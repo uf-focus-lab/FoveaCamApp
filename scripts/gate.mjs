@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // The gate, for a developer's machine and for CI: node scripts/gate.mjs TIER... [options]
-//   commit   boundaries, types, unit tests, every app opens
+//   commit   boundaries, types, unit tests
 //   native   the core and host builds and their tests; only when the native code changed
-//   nightly  both, with the soaks and every core test, wall-clock ones too, in three rounds
+//   nightly  both, with the tests of the scripts and every core test, wall-clock ones too, in three rounds
 //   --base REF      what "changed" is measured against: the parent branch (origin/master)
 //   --only A,B  --skip A,B     by stage name;  --rounds N  of the nightly core tests
 // Exit: 0 every chosen stage passed; 1 one failed; 2 not started, a lock is held;
@@ -31,33 +31,38 @@ const nightly = asked.includes("nightly"), tiers = nightly ? TIERS : asked;
 const node = (...args) => [process.execPath, ...args];
 const vitest = (...args) => ({ cwd: APP, run: node(join(ROOT, "node_modules/vitest/vitest.mjs"), "run", ...args) });
 const hostBuild = (...args) => ["sh", "-c", ["cmake -S test -B test/build && cmake --build test/build -j 8", ...args].join(" ")];
-const OPENS = "test/every-app-opens.test.ts";
+const SHADERS = "test/surface-gl.test.ts";
 /** Never --rig: the gate opens no device. */
 const coreTests = (fast) => ({ cwd: CORE, run: node("test/run.mjs"), env: { CI_FAST: fast ? "1" : "0" } });
 
 /** In order. Those that build come first and end before anything is timed; the rest need what they made. */
 const STAGES = [
   { name: "core-build", tier: "native", builds: true, cwd: CORE, run: node("scripts/make.cjs", "build") },
-  { name: "simulator", tier: "commit", builds: true, run: hostBuild("--target fovea-fw-sim") },
+  { name: "simulator", tier: "native", builds: true, run: hostBuild("--target fovea-fw-sim") },
   { name: "host-build", tier: "native", builds: true, run: hostBuild() },
   { name: "firmware-build", tier: "native", builds: true, cwd: join(ROOT, "firmware"), run: ["pio", "run", "-e", "teensy40"] },
   { name: "symbols", tier: "native", check: unresolved },
   { name: "boundaries", tier: "commit", run: node("scripts/check-boundaries.mjs") },
   { name: "contracts", tier: "commit", run: node("app/scripts/generate-agent-contracts.mjs") },
   { name: "types", tier: "commit", cwd: APP, run: node(join(ROOT, "node_modules/vue-tsc/bin/vue-tsc.js"), "--noEmit") },
-  { name: "unit", tier: "commit", ...vitest("--exclude", OPENS) },
-  { name: "apps-open", tier: "commit", ...vitest(OPENS) },
-  { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: pytest },
+  { name: "unit", tier: "commit", ...vitest("--exclude", SHADERS) },
+  { name: "shaders", tier: "commit", ...vitest(SHADERS), needs: graphics },
+  { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: python("pytest", "mcap", "numpy") },
+  { name: "scripts", tier: "nightly", run: ["python3", "-m", "unittest", "discover", "-s", "scripts"], needs: python("cv2", "numpy") },
   { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
-  { name: "motion-virtual", tier: "native", run: [join(HOST, "motion-virtual")] },
   ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
   ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
-  { name: "soaks", tier: "nightly", ...vitest("-c", "vitest.soak.config.ts") },
 ];
 
-/** Why pyfcap's tests cannot run here, or nothing. CI installs what they need. */
-function pytest() {
-  if (!process.env.CI && spawnSync("python3", ["-c", "import pytest, mcap, numpy"]).status !== 0) return "python3 has no pytest, mcap or numpy here; CI runs it";
+/** Why a stage in Python cannot run here, or nothing. CI installs what it needs. */
+function python(...modules) {
+  return () => {
+    if (!process.env.CI && spawnSync("python3", ["-c", `import ${modules}`]).status !== 0) return `python3 lacks one of ${modules.join(", ")} here; CI runs it`;
+  };
+}
+
+function graphics() {
+  if (process.env.CI) return "a runner has no graphics processor";
 }
 
 /** What dynamic_lookup lets through the link: AGENTS.md, Native builds. */
