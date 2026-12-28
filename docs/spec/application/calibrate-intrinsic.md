@@ -3,7 +3,8 @@
 Developer-facing behavior spec for the `calibrate-intrinsic` app: per-camera
 intrinsic calibration. Unlike the fixed-triple control-loop sessions, it manages an
 arbitrary set of connected cameras (like manage-cameras) and leases only the one
-currently selected for live detection. Code carries tight one-line pointers here.
+currently selected for live detection. `ready` says that the app is open, `picked` that the
+selected camera streams: capturing and recording wait for `picked`. Code carries tight one-line pointers here.
 
 ## Detection modes {#detection}
 

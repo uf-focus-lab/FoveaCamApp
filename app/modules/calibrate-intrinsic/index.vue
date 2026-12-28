@@ -9,7 +9,7 @@ You may find the full license in project root directory.
   Behavior spec: docs/spec/application/calibrate-intrinsic.md.
 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateIntrinsic, MIN_SOLVE_SAMPLES, type RecordThumb } from "./contract";
@@ -70,9 +70,9 @@ const activeView = computed(() =>
   state.activeSerial ? telemetry.views[state.activeSerial] : null,
 );
 
-onMounted(() => session.call("refresh", undefined));
+watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh", undefined); }, { immediate: true });
 onUnmounted(() => {
-  if (state.activeSerial) session.call("deselect", undefined);
+  if (state.activeSerial) void session.call("deselect", undefined).catch(() => {}); // closing the app does it too
 });
 
 function degrees(rad: number): string {

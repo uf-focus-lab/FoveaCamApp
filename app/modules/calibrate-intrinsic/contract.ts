@@ -67,6 +67,10 @@ export const calibrateIntrinsic = defineContract({
     scale: 4,
   },
   telemetry: {
+    /** The app is open. */
+    ready: false as boolean,
+    /** The selected camera streams. */
+    picked: false as boolean,
     views: {} as Record<string, CalibrationView>,
     /** Live sensor size of the active camera (clears records on change). */
     size: { width: 0, height: 0 },
@@ -74,8 +78,6 @@ export const calibrateIntrinsic = defineContract({
     recordCount: 0,
     /** Total SAMPLES across records (checker: 1/record; marker: N markers/record)
      *  — the renderer gates Calibrate on `sampleCount >= MIN_SOLVE_SAMPLES`. */
-    /** The selected camera streams. */
-    ready: false as boolean,
     sampleCount: 0,
     /** Per-record previews, parallel to `recordCount`. */
     records: [] as RecordThumb[],
