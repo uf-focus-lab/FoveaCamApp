@@ -639,7 +639,7 @@ private:
   Lane laneNow(int e) const;
   // The lane's refusal of a target outside its range; given `shortVolts`, a
   // still one is taken to the edge (Lane::toEdge) and never outside.
-  Fault reach(int e, Target target, Vec2 *shortVolts) const;
+  Fault reach(int e, Target target, Vec2 *shortVolts = nullptr) const;
   // The first of `eyes` that cannot reach its aim; no fault when all can.
   Refusal unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts = nullptr) const;
   void revokeSetpoints(uint8_t eyes);

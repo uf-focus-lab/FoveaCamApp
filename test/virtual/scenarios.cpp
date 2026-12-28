@@ -2285,10 +2285,13 @@ void pastTheEdge(Rig &rig, Report &report) {
   }
   rig.home();
   rig.world.run(500 * MS);
+  // As a mirror record of 60 V makes it.
   CalibrationInput narrow = rig.calibration;
-  for (auto &profile : narrow.limits)
-    for (Limits &limits : profile)
-      limits.range_d = int16_t(60 * Protocol::Limits::D_PER_VOLT);
+  for (int e = 0; e < 2; e++) {
+    narrow.controllerRange[e] = int16_t(60 * Protocol::Limits::D_PER_VOLT);
+    for (auto &profile : narrow.limits)
+      profile[e].range_d = narrow.controllerRange[e];
+  }
   rig.stream().setCalibration(narrow);
   rig.world.run(500 * MS);
   Aim aims[2];
@@ -2299,7 +2302,7 @@ void pastTheEdge(Rig &rig, Report &report) {
   rests(targets[4], nearer);
   rig.stream().setCalibration(rig.calibration);
   rests(targets[4], edge);
-  report.expect(rig.faults.empty(), "a fault");
+  report.expect(rig.faults.empty(), "%zu faults", rig.faults.size());
 }
 
 // Both eyes, away from the centre, follow a track whose every sample is stamped
@@ -2374,8 +2377,8 @@ std::vector<Scenario> scenarios() {
     out.push_back({std::string("109/") + name, {.eyes = MIRROR_LINK_EYES},
                    [ampDeg = ampDeg](Rig &rig, Report &report) { settledEdit(rig, report, ampDeg); }});
   out.push_back({"edge/170", {.rangeVolts = 170}, toTheEdge});
-  out.push_back({"edge/past", {}, pastTheEdge});
-  out.push_back({"edge/past-baseline", {.profile = Profile::Baseline}, pastTheEdge});
+  out.push_back({"edge/past", {.rangeVolts = 170}, pastTheEdge});
+  out.push_back({"edge/past-baseline", {.rangeVolts = 170, .profile = Profile::Baseline}, pastTheEdge});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);

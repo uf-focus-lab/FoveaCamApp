@@ -433,7 +433,7 @@ static void stillTargetsPastTheEdge() {
         Target t = Target::volts(asked / D_PER_VOLT);
         const Vec2 off = lane.toEdge(t);
         EXPECT(near(off, asked - at));
-        EXPECT(near(lane.commanded(t, 0), at) && !lane.leavesRange({t}));
+        EXPECT(near(lane.reference({t}, 0), at) && !lane.leavesRange({t}));
       };
       flown({edge - 1, 1 - edge}, {edge - 1, 1 - edge});
       flown({edge + 1000, 50}, {edge, 50});
@@ -448,8 +448,8 @@ static void stillTargetsPastTheEdge() {
       }
       // An angle past the edge is cut in the volts of its calibration.
       Target wide = Target::angle(raw ? Vec2{300, 0} : Vec2{0.45, 0});
-      const Vec2 asked = lane.commanded(wide, 0), off = lane.toEdge(wide);
-      EXPECT(asked.x > edge && near(off, asked - lane.commanded(wide, 0)) && near({lane.commanded(wide, 0).x, 0}, {edge, 0}));
+      const Vec2 asked = lane.reference({wide}, 0), off = lane.toEdge(wide);
+      EXPECT(asked.x > edge && near(off, asked - lane.reference({wide}, 0)) && near({lane.reference({wide}, 0).x, 0}, {edge, 0}));
 
       // Neither a target that is not finite nor a track is moved: both are refused.
       Target broken = Target::volts({std::nan(""), 1000});

@@ -1077,7 +1077,8 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
 // none for a track, which moves.
 std::optional<std::vector<double>> drawnKey(const Reference &ref) {
   const Target &t = ref.target;
-  if (t.kind == Target::Kind::Track)
+  // One that is not finite has no order among the keys.
+  if (t.kind == Target::Kind::Track || !finite(t.value))
     return std::nullopt;
   std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm};
   ref.shape.appendKey(k);
