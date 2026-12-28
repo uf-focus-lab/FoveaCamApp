@@ -268,6 +268,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     } else {
       motion.halt();
     }
+    motion.judge(); // nothing else tells that the servo's setpoint replaced the Preview step's target
     showPreview();
   }
 
