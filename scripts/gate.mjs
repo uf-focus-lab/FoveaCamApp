@@ -4,24 +4,28 @@
 //   commit   boundaries, types, unit tests, every app opens
 //   native   the core and host builds and their tests; only when the native code changed
 //   nightly  both, with the soaks and every core test, wall-clock ones too, in three rounds
-//   --base REF      what "changed" is measured against (origin/master)
+//   --base REF      what "changed" is measured against: the parent branch (origin/master)
 //   --only A,B  --skip A,B     by stage name;  --rounds N  of the nightly core tests
-// Logs: .dist/gate/STAGE.log. On CI they go to the console.
+// Exit: 0 every chosen stage passed; 1 one failed; 2 not started, a lock is held;
+// 3 nothing was run, which is not a pass. Logs: .dist/gate/STAGE.log; on CI, the console.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { NATIVE } from "./gate-paths.mjs";
 
 const ROOT = resolve(import.meta.dirname, ".."), APP = join(ROOT, "app"), CORE = join(ROOT, "core");
 const HOST = join(ROOT, "test/build"), SIMULATOR = join(HOST, "fovea-fw-sim");
-const LOGS = join(ROOT, ".dist/gate"), NATIVE = ["core", "lib", "firmware", "test"];
+const LOGS = join(ROOT, ".dist/gate");
 const TIERS = ["commit", "native", "nightly"];
 
 const { values: options, positionals: asked } = parseArgs({ allowPositionals: true, options: {
   base: { type: "string", default: "origin/master" }, only: { type: "string" }, skip: { type: "string", default: "" }, rounds: { type: "string", default: "3" } } });
 if (!asked.length || asked.some((tier) => !TIERS.includes(tier))) throw new Error(`Name a tier: ${TIERS.join(", ")}`);
+const rounds = Number(options.rounds);
+if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`--rounds ${options.rounds}: a whole number from 1`);
 const nightly = asked.includes("nightly"), tiers = nightly ? TIERS : asked;
 
 const node = (...args) => [process.execPath, ...args];
@@ -36,18 +40,25 @@ const STAGES = [
   { name: "core-build", tier: "native", builds: true, cwd: CORE, run: node("scripts/make.cjs", "build") },
   { name: "simulator", tier: "commit", builds: true, run: hostBuild("--target fovea-fw-sim") },
   { name: "host-build", tier: "native", builds: true, run: hostBuild() },
+  { name: "firmware-build", tier: "native", builds: true, cwd: join(ROOT, "firmware"), run: ["pio", "run", "-e", "teensy40"] },
   { name: "symbols", tier: "native", check: unresolved },
   { name: "boundaries", tier: "commit", run: node("scripts/check-boundaries.mjs") },
   { name: "contracts", tier: "commit", run: node("app/scripts/generate-agent-contracts.mjs") },
   { name: "types", tier: "commit", cwd: APP, run: node(join(ROOT, "node_modules/vue-tsc/bin/vue-tsc.js"), "--noEmit") },
   { name: "unit", tier: "commit", ...vitest("--exclude", OPENS) },
   { name: "apps-open", tier: "commit", ...vitest(OPENS) },
-  { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
+  { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: pytest },
+  { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
   { name: "motion-virtual", tier: "native", run: [join(HOST, "motion-virtual")] },
   ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
-  ...Array.from({ length: Number(options.rounds) }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
+  ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
   { name: "soaks", tier: "nightly", ...vitest("-c", "vitest.soak.config.ts") },
 ];
+
+/** Why pyfcap's tests cannot run here, or nothing. CI installs what they need. */
+function pytest() {
+  if (!process.env.CI && spawnSync("python3", ["-c", "import pytest, mcap, numpy"]).status !== 0) return "python3 has no pytest, mcap or numpy here; CI runs it";
+}
 
 /** What dynamic_lookup lets through the link: AGENTS.md, Native builds. */
 function unresolved() {
@@ -58,31 +69,51 @@ function unresolved() {
   if (!addons.length || found.length) throw new Error(found.join("\n") || "no addon is built");
 }
 
-/** Whether the native code differs from the merge base. An unknown base counts as different; CI starts with nothing built. */
-function nativeChanged() {
-  if (process.env.CI) return true;
+/** Why the native tier has nothing to test, or null. An unknown base counts as a change; CI starts with nothing built. */
+function nativeUnchanged() {
+  if (process.env.CI) return null;
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   try {
     const base = git("merge-base", "HEAD", options.base);
-    return git("diff", "--name-only", base, "--", ...NATIVE) !== "" || git("ls-files", "--others", "--exclude-standard", "--", ...NATIVE) !== "";
+    if (git("diff", "--name-only", base, "--", ...NATIVE) || git("ls-files", "--others", "--exclude-standard", "--", ...NATIVE)) return null;
+    return base === git("rev-parse", "HEAD") ? `${options.base} already holds this commit: name the parent branch with --base`
+      : `no native change since ${options.base}`;
   } catch {
-    return true;
+    return null;
   }
 }
 
 // Locks that every worktree on the machine shares: "build" while compiling, "quiet" for the whole gate.
 const TOKEN = `gate-${process.pid}`, held = new Set();
-const lockPath = (name) => join(process.platform === "darwin" ? "/private/tmp" : "/tmp", `fovea-${name}.lock`);
+const lockPath = (name) => join(process.env.FOVEA_LOCK_DIR ?? (process.platform === "darwin" ? "/private/tmp" : "/tmp"), `fovea-${name}.lock`);
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
 function take(name) {
+  const path = lockPath(name);
   try {
-    mkdirSync(lockPath(name));
+    mkdirSync(path);
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    console.error(`Not started: ${lockPath(name)} is held by ${readdirSync(lockPath(name)).join(", ") || "someone unnamed"}`);
-    process.exit(2);
+    // Only a gate's token says whose lock it is by process id.
+    const tokens = readdirSync(path), pid = Number(/^gate-(\d+)$/.exec(tokens.join())?.[1]);
+    if (!pid || alive(pid) || !takeOver(path, tokens[0])) {
+      console.error(`Not started: ${path} is held by ${tokens.join(", ") || "someone unnamed"}${pid ? alive(pid) ? ", which is running" : ", which has ended" : ""}`);
+      process.exit(2);
+    }
+    console.error(`!!! ${path}: its holder ${tokens[0]} has ended without giving it back. Taken over.`);
   }
   held.add(name);
-  writeFileSync(join(lockPath(name), TOKEN), "");
+  writeFileSync(join(path, TOKEN), "");
+}
+/** Whether this gate, and no other that saw the same dead holder, now has the lock. */
+function takeOver(path, token) {
+  try {
+    unlinkSync(join(path, token));
+    rmdirSync(path);
+    mkdirSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 function release(...names) {
   for (const name of names) if (held.delete(name)) {
@@ -110,29 +141,45 @@ async function fly({ name, run, cwd = ROOT, env, check }) {
 const load = () => loadavg().map((value) => value.toFixed(2)).join(" ");
 const list = (text) => text.split(",").filter(Boolean);
 const only = options.only && list(options.only), skip = list(options.skip);
-for (const name of [...(only || []), ...skip])
-  if (!STAGES.some((stage) => stage.name === name)) throw new Error(`No stage ${name}: ${STAGES.map((stage) => stage.name).join(", ")}`);
-const changed = nativeChanged();
-const stages = STAGES.filter(({ name, tier }) => tiers.includes(tier) && !skip.includes(name)
-  && (only ? only.includes(name) : tier !== "native" || nightly || changed));
-if (asked.includes("native") && !changed && !only) console.log(`native: nothing changed in ${NATIVE.join(", ")} since ${options.base}`);
-if (!existsSync(join(CORE, "dist/.bin")) && !stages.some(({ name }) => name === "core-build") && stages.some(({ cwd }) => cwd))
+for (const name of [...(only || []), ...skip]) {
+  const stage = STAGES.find((stage) => stage.name === name);
+  if (!stage) throw new Error(`No stage ${name}: ${STAGES.map((stage) => stage.name).join(", ")}`);
+  if (only?.includes(name) && !tiers.includes(stage.tier)) throw new Error(`--only ${name}: a stage of the ${stage.tier} tier, which was not asked for`);
+}
+const unchanged = nativeUnchanged();
+/** Why a stage stays out, or nothing. */
+const reason = ({ name, tier, needs }) =>
+  !tiers.includes(tier) ? `${tier} tier${tier === "native" && !unchanged ? ", not asked for though its code changed" : ""}` : only && !only.includes(name) ? "--only" : skip.includes(name) ? "--skip"
+    : tier === "native" && !nightly && !only && unchanged || needs?.();
+const leftOut = new Map(STAGES.map((stage) => [stage.name, reason(stage)]).filter(([, why]) => why));
+const stages = STAGES.filter(({ name }) => !leftOut.has(name));
+const skipped = () => {
+  const byReason = Map.groupBy(leftOut.entries(), ([, why]) => why);
+  return [...byReason].map(([why, entries]) => `${entries.map(([name]) => name).join(", ")} (${why})`).join("; ");
+};
+if (!stages.length) {
+  console.log(`NOTHING RUN, so nothing is known to pass. Skipped: ${skipped()}`);
+  process.exit(3);
+}
+if (!existsSync(join(CORE, "dist/.bin")) && !stages.some(({ name }) => name === "core-build") && stages.some(({ cwd }) => cwd === APP || cwd === CORE))
   throw new Error("The core is not built: cd core && node scripts/make.cjs build");
 
 mkdirSync(LOGS, { recursive: true });
 take("quiet");
 if (stages.some(({ builds }) => builds)) take("build");
-const began = Date.now(), failed = [];
+const began = Date.now(), run = [], failed = [];
 console.log(`gate ${asked.join(" ")}  ${new Date().toTimeString().slice(0, 8)}  load ${load()}`);
 for (const [index, stage] of stages.entries()) {
   if (!stages.slice(index).some(({ builds }) => builds)) release("build");
   const at = Date.now(), ok = await fly(stage);
+  run.push(stage.name);
   console.log(`${ok ? "ok  " : "FAIL"} ${stage.name.padEnd(16)} ${((Date.now() - at) / 1000).toFixed(1).padStart(7)} s  load ${load()}`);
   if (!ok) failed.push(stage.name);
   if (!ok && stage.builds) break;
 }
 const left = spawnSync("pgrep", ["-fl", SIMULATOR], { encoding: "utf8" }).stdout?.trim();
 if (left) { failed.push("left running"); console.log(`left running:\n${left}`); }
-console.log(`${failed.length ? `FAILED: ${failed.join(", ")}` : "passed"}  ${((Date.now() - began) / 60_000).toFixed(1)} min  load ${load()}`);
-if (changed && !tiers.includes("native")) console.log(`The native code differs from ${options.base}: run the native tier too.`);
+for (const { name } of stages) if (!run.includes(name)) leftOut.set(name, "a build failed");
+console.log(`${((Date.now() - began) / 60_000).toFixed(1)} min  load ${load()}`);
+console.log(`${failed.length ? `FAILED: ${failed.join(", ")}` : "passed"}. Run: ${run.join(", ")}. Skipped: ${skipped() || "none"}`);
 process.exitCode = failed.length ? 1 : 0;
