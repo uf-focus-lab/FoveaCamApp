@@ -42,6 +42,8 @@ let fail = false;
 /** Set: `open` waits for it. */
 let slow: Promise<void> | null = null;
 let own: object = {};
+/** What the visit says at the end of its opening. */
+let says: object | null = null;
 let takesCameras = true, camerasOptional = false;
 /** What the last visit was given, and what it answers. */
 let handle: { telemetry(patch: object): void; fail(reason: string): void; setState(key: string, value: unknown): void };
@@ -62,6 +64,7 @@ const open = vi.fn(async ({ cameras, scope }: Rig, s: typeof handle) => {
     watch: { size: (value: number) => s.telemetry({ shown: value }) },
     busy: () => working,
   };
+  if (says) s.telemetry(says);
   return slow ? slow.then(() => visit) : visit;
 });
 
@@ -98,6 +101,7 @@ function start(as: typeof contract = contract) {
 beforeEach(() => {
   log.length = 0;
   own = {};
+  says = null;
   fail = false;
   slow = finishing = working = null;
   rig.missing = false;
@@ -155,6 +159,14 @@ it("an app's own capture command goes before the kit's", async () => {
   expect(await app.call("captureShot")).toBe("own");
   await app.leave();
   expect(await app.call("captureShot")).toBe("kit");
+});
+
+it("leaves the `ready` an opening publishes itself", async () => {
+  says = { ready: false };
+  const app = start();
+  await app.visit();
+  expect(app.telemetry.ready).toBe(false);
+  expect(await app.call("count")).toBe(1);
 });
 
 it("lets everything go when open returns nothing, and offers another try", async () => {

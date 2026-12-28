@@ -118,7 +118,8 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
    `rig.files` is for captures of the triple `rig.cameras()` gave. An app that captures other cameras
    serves its own file commands, and these go before the kit's: Extrinsic, whose cameras have no calibration yet.
 4. All telemetry returns to its default when the visit ends, and before another try.
-5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
+5. `ready` means, for every app, that it is open with its cameras. The kit says it once `open` returns, unless
+   the visit said it first, as Multi Fovea does when its tracker fails. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
    Where `rig.cameras()` gives null, an app returns null, or opens without them to say what is missing
    (Whole Rig): `ready` stays false and Try again is offered. An app that never asks for cameras opens none:

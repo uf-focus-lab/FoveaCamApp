@@ -78,8 +78,9 @@ export interface RigApp<C extends Contract, S extends Settings<C>> {
   moves?: SessionDefinition<C>["moves"];
 }
 
-/** The session as one visit sees it: once `ended`, what the visit still says is dropped, but a failure is reported. */
-function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => boolean): ServerSession<C> {
+/** The session as one visit sees it: once `ended`, what the visit still says is dropped, but a failure is reported.
+ *  `saysReady`: the visit published `ready` itself. */
+function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => boolean, saysReady: () => void): ServerSession<C> {
   const late = new Map<string | symbol, (reason: string) => void>([
     ["telemetry", () => {}], ["setState", () => {}], ["fail", (reason) => report(s.name, reason)],
   ]);
@@ -88,7 +89,12 @@ function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => bool
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
       const instead = late.get(key);
-      return instead ? (...args: [string]) => ended() ? instead(...args) : value.apply(target, args) : value.bind(target);
+      if (!instead) return value.bind(target);
+      return (...args: [string & object]) => {
+        if (ended()) return instead(...args);
+        if (key === "telemetry" && "ready" in args[0]) saysReady();
+        return value.apply(target, args);
+      };
     },
     set: (target, key, value) => Reflect.set(target, key, value, target),
   });
@@ -164,7 +170,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       const steps = [{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])];
       /** Shown from the first step: an app that opens at once shows none. */
       let monitor: ProgressMonitor | null = null;
-      let current = "", ended = false;
+      let current = "", ended = false, told = false;
       // Taken first, so it runs last.
       scope.defer(() => {
         ended = true;
@@ -175,7 +181,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
         if (current) monitor?.done(current);
         (monitor ??= s.progressMonitor(steps)).start(current = id);
       });
-      const opened = await app.open(rig, visitSession(s, () => ended));
+      const opened = await app.open(rig, visitSession(s, () => ended, () => { told = true; }));
       if (scope.cancelled || !opened) return { opened: false, complete: false }; // stays at its step
       visit = unfinished = opened as unknown as AnyVisit;
       // No call reaches a visit that is ending.
@@ -184,7 +190,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       });
       for (const [key, by] of early) written((s.state as Record<string, unknown>)[key], key, by);
       const complete = !missing();
-      if ("ready" in contract.telemetry) s.telemetry({ ready: complete } as never);
+      if ("ready" in contract.telemetry && !told) s.telemetry({ ready: complete } as never);
       (monitor as ProgressMonitor | null)?.complete();
       return { opened: true, complete };
     }
