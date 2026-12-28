@@ -76,6 +76,9 @@ WINDOWS_SYSTEM = set('kernel32.dll user32.dll advapi32.dll shell32.dll ole32.dll
 # Everything Windows itself keeps there stays there, except the redistributable C++ runtime.
 SYSTEM32 = Path(os.environ.get('SystemRoot', 'C:/Windows'), 'System32').resolve()
 
+def run_paths(file):
+    return re.findall(r'path (.*?) \(offset', run('otool', '-arch', 'arm64' if arch == 'arm64' else 'x86_64', '-l', file))
+
 def dependencies(source):
     if system == 'Darwin':
         lines = run('otool', '-arch', 'arm64' if arch == 'arm64' else 'x86_64', '-L', source).splitlines()[1:]
@@ -84,7 +87,7 @@ def dependencies(source):
         ids = run('otool', '-arch', 'arm64' if arch == 'arm64' else 'x86_64', '-D', source).splitlines()[1:]
         if ids and names and names[0] == ids[0].strip():
             names = names[1:]
-        rpaths = re.findall(r'path (.*?) \(offset', run('otool', '-arch', 'arm64' if arch == 'arm64' else 'x86_64', '-l', source))
+        rpaths = run_paths(source)
         result = []
         for name in names:
             if system_library(name):
@@ -95,7 +98,7 @@ def dependencies(source):
             elif name.startswith('@rpath/'):
                 tail = name[len('@rpath/'):]
                 candidates = [Path(r.replace('@loader_path', str(source.parent))) / tail for r in rpaths]
-                candidates += [source.parent / tail, Path('/usr/local/lib') / tail, Path('/opt/homebrew/lib') / tail]
+                candidates.append(source.parent / tail)
             found = next((p.resolve() for p in candidates if p.exists()), None)
             if not found:
                 raise RuntimeError(f'Unresolved dependency {name} in {source}')
@@ -192,6 +195,12 @@ while queue:
             subprocess.run(['patchelf', '--replace-needed', name, target.name, str(dest)], check=True)
     if system == 'Darwin' and (dest.suffix == '.dylib' or dest.suffix == '.node'):
         subprocess.run(['install_name_tool', '-id', '@rpath/' + dest.name, str(dest)], check=True, stdout=subprocess.DEVNULL)
+    if system == 'Darwin':
+        # Every edge is relative to its own file by now.
+        for rpath in run_paths(dest):
+            subprocess.run(['install_name_tool', '-delete_rpath', rpath, str(dest)], check=True, stdout=subprocess.DEVNULL)
+    if system == 'Linux' and not edges and re.search(r'\((RPATH|RUNPATH)\)', run('readelf', '-d', dest)):
+        subprocess.run(['patchelf', '--remove-rpath', str(dest)], check=True)
     if system == 'Linux' and edges:
         relative = os.path.relpath(projected(libdir), projected(dest).parent)
         subprocess.run(['patchelf', '--set-rpath', '$ORIGIN' + ('/' + relative if relative != '.' else ''), str(dest)], check=True)
@@ -213,7 +222,7 @@ for source in sorted(license_roots):
         shutil.copy2(formula, target / formula.name)
 # Aravis GenICam XML and schemas in supported upstream builds are compiled as
 # GLib resources. Copy external runtime trees too if the provider installs any.
-for prefix in {Path('/usr/local'), Path('/opt/homebrew'), Path(os.environ.get('FOVEA_NATIVE_PREFIX', '/nonexistent'))}:
+if prefix:
     for name in ('aravis-0.8', 'genicam'):
         source = prefix / 'share' / name
         if source.is_dir():

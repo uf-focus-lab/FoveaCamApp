@@ -62,12 +62,17 @@ packages plus patchelf. The workflow lists exact package names.
 with `scripts/packaging/build-deps.py`: about four minutes, once per recipe and machine.
 The developer build, the tests and the package all link that one build. It lives in
 `~/.cache/foveacam/native/<recipe>/prefix`, outside every checkout; `FOVEA_NATIVE_PREFIX`
-names another place, as CI does. `core/scripts/env.cjs` is the only code that looks for it,
-and a native build without it stops and names the command: Homebrew's OpenCV is never used.
-The recipe disables Aravis viewer, GStreamer, introspection and tests, and OpenCV's GUI and
-video plugins. It asks for five OpenCV modules; those need seven more, `calib3d`, `flann`,
-`features2d`, `imgcodecs`, `objdetect`, `plot` and `video`. Source archives and notices stay
-under the prefix.
+names another place, as CI does. The recipe is a hash of the script, the compiler, the SDK,
+Meson and GLib. `core/scripts/env.cjs` is the only code that looks for the prefix; without
+one, or with one of another recipe, a native build stops and names the command. Homebrew's
+OpenCV is never used.
+
+The script disables Aravis viewer, GStreamer, introspection and tests, and OpenCV's GUI and
+video plugins. OpenCV compiles its own copies of the picture codecs and takes nothing that
+the machine happens to have (Eigen, AVIF, JPEG XL, a LAPACK other than macOS's Accelerate).
+It is asked for five modules; those need seven more, `calib3d`, `flann`, `features2d`,
+`imgcodecs`, `objdetect`, `plot` and `video`. Source archives and the licence of everything
+compiled in stay under the prefix.
 
 ```sh
 npm run native:deps

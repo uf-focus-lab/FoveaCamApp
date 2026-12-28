@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { escapedEdges } from './linux-edges.mjs';
+import { foreignPaths } from './load-paths.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const entries = JSON.parse(readFileSync(resolve(root, 'app/electron/node-entries.json'), 'utf8'));
 const required = [
@@ -62,10 +63,12 @@ for (const item of manifest.libraries) {
     const physical = item.bundled.startsWith('native-resources/') ? resolve(resources, 'native', item.bundled.slice('native-resources/'.length)) : resolve(resources, 'app.asar.unpacked', item.bundled);
     if (!existsSync(physical)) throw new Error(`Native runtime not unpacked: ${item.bundled}`);
     if (process.platform === 'darwin') {
-        const edges = execFileSync('otool', ['-arch', process.arch === 'arm64' ? 'arm64' : 'x86_64', '-L', physical], { encoding: 'utf8' });
-        if (/^\s+\/(opt\/homebrew|usr\/local|Users)\//m.test(edges)) throw new Error(`External library reference: ${physical}\n${edges}`);
+        const foreign = foreignPaths(execFileSync('otool', ['-arch', process.arch === 'arm64' ? 'arm64' : 'x86_64', '-l', physical], { encoding: 'utf8' }), 'darwin');
+        if (foreign.length) throw new Error(`Paths outside the package: ${physical}\n${foreign.join('\n')}`);
     } else if (process.platform === 'linux') {
-        const needed = [...execFileSync('readelf', ['-d', physical], { encoding: 'utf8' }).matchAll(/\(NEEDED\).*?\[(.+?)\]/g)].map(m => m[1]);
+        const dynamic = execFileSync('readelf', ['-d', physical], { encoding: 'utf8' }), foreign = foreignPaths(dynamic, 'linux');
+        if (foreign.length) throw new Error(`Run paths outside the package: ${physical}\n${foreign.join('\n')}`);
+        const needed = [...dynamic.matchAll(/\(NEEDED\).*?\[(.+?)\]/g)].map(m => m[1]);
         const edges = execFileSync('ldd', [physical], { encoding: 'utf8', env: { ...process.env, LD_LIBRARY_PATH: '' } });
         const escaped = escapedEdges(edges, needed, resolve(resources, 'app.asar.unpacked'));
         if (escaped.length) throw new Error(`${physical}: dependency escaped package:\n${escaped.join('\n')}`);

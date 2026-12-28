@@ -7,11 +7,12 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
-const { nativePrefix, nativePrefixReady } = createRequire(import.meta.url)('../../core/scripts/env.cjs');
+const { nativePrefix, nativePrefixFault } = createRequire(import.meta.url)('../../core/scripts/env.cjs');
 if (process.platform === 'win32') throw new Error('Windows takes these libraries from vcpkg: docs/spec/arch/packaging.md');
-const prefix = nativePrefix();
-if (nativePrefixReady()) console.log(`Already built: ${prefix}`);
+const prefix = nativePrefix(), fault = nativePrefixFault();
+if (!fault) console.log(`Already built: ${prefix}`);
 else {
+    console.log(`${prefix} ${fault}: building it`);
     const started = Date.now();
     execFileSync('python3', [resolve(here, 'build-deps.py'), prefix], { stdio: 'inherit' });
     rmSync(resolve(dirname(prefix), 'native-build'), { recursive: true, force: true });

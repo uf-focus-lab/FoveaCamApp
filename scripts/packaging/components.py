@@ -50,7 +50,7 @@ def homebrew(keg):
 
 def pinned(file, prefix):
     """Built by build-deps.py from its checksummed archives."""
-    packages = json.loads((prefix / 'sources/provenance.json').read_text())
+    packages = json.loads((prefix / 'sources/provenance.json').read_text())['packages']
     names = ['aravis'] if file.name.startswith('libaravis') else ['opencv'] + ['opencv_contrib'] * bool(CONTRIB.match(file.name))
     return [component(name, version, license, [source(url, 'sha256:' + sha)], 'scripts/packaging/build-deps.py')
             for key, (url, sha, license) in packages.items()

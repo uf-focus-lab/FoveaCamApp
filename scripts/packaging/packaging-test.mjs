@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { escapedEdges } from './linux-edges.mjs';
+import { foreignPaths } from './load-paths.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'foveacam-packaging-'));
@@ -37,6 +39,33 @@ test('an ldd path through .. counts by where it leads', () => {
         assert.deepEqual(escapedEdges(`\t${line}`, ['libc.so.6'], unpacked), [], 'an indirect library');
     }
     assert.deepEqual(escapedEdges('\tlibbar.so => not found', needed, unpacked), ['libbar.so => not found']);
+});
+
+test('a load path outside the package or the system is foreign', () => {
+    const otool = ['name @rpath/core.node (offset 24)', 'name @loader_path/native/libopencv_core.4.13.0.dylib (offset 24)', 'name /usr/lib/libz.1.dylib (offset 24)',
+        'name /System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate (offset 24)', 'path @loader_path (offset 12)'].map(line => `         ${line}\n`).join('');
+    assert.deepEqual(foreignPaths(otool, 'darwin'), []);
+    assert.deepEqual(foreignPaths(`${otool}         path /Users/x/prefix/lib (offset 12)\n         name /opt/homebrew/lib/libb.dylib (offset 24)\n`, 'darwin'),
+        ['/Users/x/prefix/lib', '/opt/homebrew/lib/libb.dylib']);
+    const readelf = ' 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN/native:/work/prefix/lib]\n';
+    assert.deepEqual(foreignPaths(readelf, 'linux'), ['/work/prefix/lib']);
+    assert.deepEqual(foreignPaths(' 0x01 (RUNPATH)  Library runpath: [$ORIGIN]\n', 'linux'), []);
+});
+
+test('a prefix of another recipe is refused, and the refusal names the command', { skip: process.platform === 'win32' }, () => {
+    const env = join(here, '../../core/scripts/env.cjs');
+    const recipe = execFileSync(process.execPath, [env, '--recipe'], { encoding: 'utf8' }).trim();
+    const ask = provenance => {
+        const prefix = mkdtempSync(join(scratch, 'prefix-'));
+        if (provenance) write(join(prefix, 'sources/provenance.json').slice(scratch.length), JSON.stringify(provenance));
+        return spawnSync(process.execPath, [env], { encoding: 'utf8', env: { ...process.env, FOVEA_NATIVE_PREFIX: prefix } });
+    };
+    assert.match(ask({ recipe, packages: {} }).stdout, /^OpenCV_DIR=.*prefix-/m);
+    for (const [provenance, fault] of [[null, /is not built.*npm run native:deps/], [{ packages: {} }, /recipe unknown/], [{ recipe: 'older' }, /recipe older.*npm run native:deps/]]) {
+        const { status, stderr } = ask(provenance);
+        assert.equal(status, 1);
+        assert.match(stderr, fault);
+    }
 });
 
 test('native-deps.py and verify.mjs agree on the system libraries', () => {
@@ -72,7 +101,7 @@ test('components name their exact source', () => {
     write('vcpkg/x64-windows/share/aravis/vcpkg.spdx.json', JSON.stringify({ packages: [
         { SPDXID: 'SPDXRef-port', licenseConcluded: 'LGPL-2.0-or-later', downloadLocation: 'NOASSERTION' },
         { SPDXID: 'SPDXRef-resource-0', downloadLocation: 'git+https://github.com/AravisProject/aravis@0.8.36', checksums: [{ algorithm: 'SHA512', checksumValue: 'ab' }] }] }));
-    write('prefix/sources/provenance.json', JSON.stringify({ 'aravis-0.8.35': ['https://a.test', '11', 'LGPL'], 'opencv-4.13.0': ['https://o.test', '22', 'Apache-2.0'], 'opencv_contrib-4.13.0': ['https://c.test', '33', 'Apache-2.0'] }));
+    write('prefix/sources/provenance.json', JSON.stringify({ recipe: 'r', packages: { 'aravis-0.8.35': ['https://a.test', '11', 'LGPL'], 'opencv-4.13.0': ['https://o.test', '22', 'Apache-2.0'], 'opencv_contrib-4.13.0': ['https://c.test', '33', 'Apache-2.0'] } }));
     const files = [`${keg}/lib/libx264.dylib`, 'win/aravis-0.8-0.dll', 'win/VCRUNTIME140_1.dll', 'prefix/lib/libopencv_core.so.413', 'prefix/lib/libopencv_tracking.so.413'];
     const result = JSON.parse(execFileSync('python3', ['-B', '-c', `
 import json, sys
