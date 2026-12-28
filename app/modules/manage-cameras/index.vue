@@ -9,7 +9,7 @@ You may find the full license in project root directory.
   CameraConfig per discovered camera. No `core`/hardware access in the renderer.
 -->
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, watch } from "vue";
 import { useSession } from "@lib/orchestrator/client";
 import { manageCameras } from "./contract";
 import CameraConfig from "./CameraConfig.vue";
@@ -31,7 +31,7 @@ const cameras = computed(() => {
   const rank = (serial: string) => serial === pair.value?.left ? 0 : serial === pair.value?.right ? 1 : 2;
   return list.sort((a, b) => rank(a.serial) - rank(b.serial));
 });
-onMounted(() => session.call("refresh", undefined));
+watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("refresh", undefined); }, { immediate: true });
 </script>
 
 <template>

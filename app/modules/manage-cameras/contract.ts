@@ -111,6 +111,7 @@ export const manageCameras = defineContract({
   hardware: true,
   state: {},
   telemetry: {
+    ready: false as boolean,
     list: [] as CameraInfo[],
     /** Per-camera live snapshot, keyed by serial. */
     views: {} as Record<string, CameraView>,

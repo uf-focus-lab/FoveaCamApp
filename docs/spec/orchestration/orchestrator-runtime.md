@@ -149,11 +149,12 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 
 **An app moves onto the kit only if it needs no new member.** On it: Whole
 Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
-Mirror Dynamics, Single Capture. These stay on `defineResourceSession` or `defineSession`:
+Mirror Dynamics, Single Capture, Manage Cameras. These stay on `defineResourceSession` or `defineSession`:
 
 - MirrorLink: its captures carry more than a `shot`.
-- Extrinsic creates the calibration the triple needs.
-- Manage Cameras and the viewer hold no triple.
+- Extrinsic creates the calibration the triple needs, so its captures take cameras it matched itself.
+- Intrinsic captures the one camera picked, and its `ready` says that one is.
+- The viewer holds no triple.
 
 ## Camera registry {#registry}
 

@@ -289,6 +289,8 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   const kinds = [...new Set(Graph.report().map((row) => row.kind))].sort();
   const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
 
+  const listed = w.telemetry.list?.map(({ serial }: { serial: string }) => serial); // gone with the visit
+
   // A reload is the same window detaching and attaching: the visit goes on.
   const epochs = () => new Map(Graph.report().filter((row) => row.epoch).map(({ id, epoch }) => [id, epoch]));
   const before = epochs(), opensBefore = JSON.stringify(opens), poweredBefore = powered;
@@ -322,7 +324,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF);
   out({ at: "visit", app, reload, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: quiesced && events.some((step) => step.startsWith("sessions drained")) ? "ok" : busy ?? events, disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
-    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(said)], status: w.status.error, ...row });
+    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed, blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(said)], status: w.status.error, ...row });
   if (!BRIEF) out({ at: "idling", app, ...await idling(500) });
 }
 
