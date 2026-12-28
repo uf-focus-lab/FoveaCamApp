@@ -10,7 +10,7 @@
 // spec: docs/spec/orchestration/controller.md#motion-session
 
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
-import type { Calibration, Eye as EyeOrBoth, Target } from "core/Motion";
+import type { Calibration, Eye as EyeOrBoth, Shortfall, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
@@ -136,6 +136,8 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   poseLinks?: Partial<Record<Eye, string | null>>;
   /** Publishes the refused eyes on every change; cleared on release. */
   refused?: (refused: EyeRefusals) => void;
+  /** Gets `lease.shortfall` whenever it changes, by a command or by another range. */
+  shortfall?: (volts: Shortfall) => void;
   /** True when the output is off, false once a steering step restarts motion. */
   halted?: (on: boolean) => void;
   /** Whether the output is off, for what the app shows: it ends when the output comes on again,
@@ -201,6 +203,7 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
     calibration.refresh();
     grant();
     showOutput();
+    showShortfall();
   }, REFRESH_MS);
   undo.push(() => clearInterval(timer));
   calibration.refresh();
@@ -232,6 +235,14 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
     if (key === shown) return;
     shown = key;
     opts.stands?.(status);
+  };
+  let shownShort = "";
+  const showShortfall = () => {
+    if (!opts.shortfall) return;
+    const now = lease.shortfall, key = JSON.stringify(now);
+    if (key === shownShort) return;
+    shownShort = key;
+    opts.shortfall(now);
   };
   let told = false;
   /** After an eye began to stand, or woke. */

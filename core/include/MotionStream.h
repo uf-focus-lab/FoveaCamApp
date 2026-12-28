@@ -498,6 +498,10 @@ public:
   // A still target past an eye's edge is flown at the edge, and `shortVolts`
   // says how far short; one the planner refuses changes nothing.
   Followed follow(uint8_t eyes, const Aim (&aim)[2]);
+  // How far short of the still target it stands on, by a call or a setpoint,
+  // eye `e` is flown under the calibration and profile of now, command volts;
+  // zero without one.
+  Vec2 shortfall(int e) const;
 
   // A request's place among those of its eyes. The newest scan, visit list,
   // follow, hold or halt of an eye wins, and closing beats all: an older one
@@ -629,6 +633,10 @@ private:
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
   Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
+  // What the eyes stand on now: a follow's aims, or nothing.
+  void stand(uint8_t eyes, const Aim *aim = nullptr);
+  // A lane at rest as the calibration and the profile of now make it.
+  Lane laneNow(int e) const;
   // The lane's refusal of a target outside its range; given `shortVolts`, a
   // still one is taken to the edge (Lane::toEdge) and never outside.
   Fault reach(int e, Target target, Vec2 *shortVolts) const;
@@ -667,6 +675,7 @@ private:
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
+  std::optional<Aim> standing_[2];
   std::map<uint32_t, TrackInput> tracks_;
   StampGate trackStamps_{POSE_MATCH_NS};
 

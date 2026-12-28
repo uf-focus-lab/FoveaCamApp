@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { eyeRefusals, mirrorRefusal, withinRange } from "@lib/mirror-refusal";
+import { eyeRefusals, mirrorRefusal, shortBy, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -31,4 +31,13 @@ it("stops a volts target at the edge, unchanged when the edge is unknown", () =>
   expect(withinRange({ x: -9, y: 7 }, 5)).toEqual({ x: -5, y: 5 });
   expect(withinRange({ x: 4.9, y: -5 }, 5)).toEqual({ x: 4.9, y: -5 });
   expect(withinRange({ x: 9, y: 9 }, null)).toEqual({ x: 9, y: 9 });
+});
+
+it("says in degrees how far short an eye stops, for a target in volts or in angles", () => {
+  // A hundredth of a radian per volt, pointing 0.1 rad off at 0 V.
+  const map = { volts: (a: { x: number; y: number }) => ({ x: 100 * (a.x - 0.1), y: 100 * a.y }), angle: (v: { x: number; y: number }) => ({ x: v.x / 100 + 0.1, y: v.y / 100 }) };
+  const degrees = (rad: number) => expect.closeTo(rad * 180 / Math.PI, 9);
+  expect(shortBy({ x: 3, y: -4 }, { volts: { x: 13, y: -14 } }, map)).toEqual(degrees(0.05));
+  expect(shortBy({ x: 3, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual(degrees(0.03));
+  expect(shortBy({ x: 0, y: 0 }, { volts: { x: 5, y: 5 } }, map)).toBeNull();
 });

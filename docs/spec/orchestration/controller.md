@@ -108,10 +108,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   `ScanTiming` and the exposure records carry what is left: `reach`, the size
   drawn as a part of the size asked, and the mirror's predicted path error.
 - **A still target past the edge is flown at the edge; the result says how far
-  short.** The edge is `edgeVolts`, on each axis of each eye. `follow` returns
-  the shortfall and the lease keeps it as `shortfall`: command volts asked less
-  flown, per eye and axis, zero inside. The program keeps the target asked for,
-  so another profile or calibration takes the eye to its own edge.
+  short.** The edge is `edgeVolts`, on each axis of each eye. The program
+  keeps the target asked for, so another profile or calibration takes the eye to
+  its own edge. The lease's `shortfall` states that target against the edge of
+  now, so it changes then too, without a command: command volts asked less
+  flown, per eye and axis; zero inside, without a still target, and for an eye
+  that stands. A motion session hands each change to its `shortfall` option,
+  and `shortBy` turns it into degrees.
 - What still stops a program is physical or malformed. A scan, a visit, a track
   and a linked setpoint are checked against the lane's range before they are
   accepted, never clamped, and no target may be other than finite:

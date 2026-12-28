@@ -47,9 +47,20 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
   });
 
   const TURN_BACK = 0.1;
+  const short = (lane: "L" | "R", target: Parameters<Motion["follow"]>[1]) => {
+    motion.follow(lane, target);
+    return motion.shortfall()[lane];
+  };
 
-  it.each(["L", "R"] as const)("flies eye %s at the edge for an angle past it, and says how far short", (lane) => {
-    const zero = { x: 0, y: 0 }, far = motion.follow(lane, { volts: { x: 2 * RANGE, y: 0 } })[lane]!;
+  /** The motion thread takes a profile a moment after the call; baseline's edge lies 0.016 V inside lifted's. */
+  const takes = async (profile: "baseline" | "lifted") => {
+    motion.setProfile(profile);
+    await expect.poll(() => short("L", { volts: { x: 2 * RANGE, y: 0 } }).x > RANGE + 0.064).toBe(profile === "baseline");
+  };
+
+  it.each(["L", "R"] as const)("flies eye %s at the edge for an angle past it, and says how far short", async (lane) => {
+    await takes(profile);
+    const zero = { x: 0, y: 0 }, far = short(lane, { volts: { x: 2 * RANGE, y: 0 } });
     const edge = 2 * RANGE - far.x;
     expect(far.y).toBe(0);
     expect(edge).toBeLessThan(RANGE);
@@ -62,14 +73,30 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
         const angle = planned[lane].angle({ x: k * c, y: k * s });
         const over = (v: number) => Math.sign(v) * Math.max(0, Math.abs(v) - edge);
         const volts = planned[lane].volts(angle), rolled = steering[lane].A2V.predict(withoutDrift(angle, DRIFT[lane]));
-        const short = motion.follow(lane, { angles: angle })[lane]!;
-        for (const axis of KEYS) expect(Math.abs(short[axis] - over(volts[axis])), `${lane} ${i} deg ${part} ${axis}`).toBeLessThan(D);
-        if (part < 0.99) expect(short).toEqual(zero);
-        past += +(short.x !== 0 || short.y !== 0);
+        const by = short(lane, { angles: angle });
+        for (const axis of KEYS) expect(Math.abs(by[axis] - over(volts[axis])), `${lane} ${i} deg ${part} ${axis}`).toBeLessThan(D);
+        if (part < 0.99) expect(by).toEqual(zero);
+        past += +(by.x !== 0 || by.y !== 0);
         rolledDiffers += +KEYS.some((axis) => Math.abs(over(rolled[axis]) - over(volts[axis])) > D);
       }
     expect(past).toBeGreaterThan(100);
     expect(rolledDiffers, "the map with the roll would be wrong here").toBeGreaterThan(0);
+  });
+
+  it("judges the target an eye stands on again in another profile, without a follow", async () => {
+    await takes("lifted");
+    motion.follow("both", { volts: { x: 2 * RANGE, y: 0 } });
+    const lifted = motion.shortfall();
+    motion.setProfile("baseline");
+    await expect.poll(() => motion.shortfall().L.x).toBeGreaterThan(lifted.L.x);
+    const baseline = motion.shortfall();
+    // The room to turn back at 8 V/ms² less that at 6 V/ms², over 0.25 ms.
+    for (const lane of ["L", "R"] as const) expect(baseline[lane].x - lifted[lane].x).toBeCloseTo((2 * 0.25 ** 2) / 8, 3);
+    expect(short("L", { volts: { x: 2 * RANGE, y: 0 } })).toEqual(baseline.L);
+    motion.setProfile("lifted");
+    await expect.poll(() => motion.shortfall()).toEqual(lifted);
+    motion.halt();
+    expect(motion.shortfall()).toEqual({ L: { x: 0, y: 0 }, R: { x: 0, y: 0 } });
   });
 
   it("refuses a target that is not finite", () => {

@@ -352,7 +352,26 @@ Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {
   return {};
 }
 
+void Stream::stand(uint8_t eyes, const Aim *aim) {
+  std::scoped_lock lk(configMtx_);
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      standing_[e] = aim ? std::optional<Aim>(aim[e]) : std::nullopt;
+}
+
+Vec2 Stream::shortfall(int e) const {
+  std::optional<Aim> aim;
+  {
+    std::scoped_lock lk(configMtx_);
+    aim = standing_[e];
+  }
+  if (!aim || aim->track)
+    return {};
+  return dToVolts(laneNow(e).toEdge(aim->target));
+}
+
 void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
+  stand(claim.eyes, aim);
   std::array<Program, 2> programs;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
@@ -379,6 +398,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
+  stand(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
     p.halts.halt(eyes, of);
     if (eyes == (LEFT | RIGHT)) {
@@ -393,6 +413,7 @@ void Stream::halt(uint8_t eyes) {
 
 void Stream::hold(uint8_t eyes) {
   revokeSetpoints(eyes);
+  stand(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
     if (const uint8_t held = p.halts.movable(eyes, of)) {
       p.halts.halt(held, of);

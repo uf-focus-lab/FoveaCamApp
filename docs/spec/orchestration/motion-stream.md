@@ -61,9 +61,10 @@ of a track being followed, which reach the lane another way.
 
 **A still target past the edge is flown at the edge; the result says how far
 short.** The edge is one number (`LaneConfig::edge`), applied in one place
-(`Lane::toEdge`) both to answer the call (`Followed::shortVolts`: command volts
-asked less flown, per eye and axis) and to draw the program, which keeps the
-target asked for. This does not cover a scan's centre, a visit, a track or a
+(`Lane::toEdge`): to answer the call (`Followed::shortVolts`: command volts
+asked less flown, per eye and axis), to draw the program, which keeps the target
+asked for, and to state the shortfall of now (`Stream::shortfall`). A follow the
+planner refuses after it was accepted still counts there as the last target. This does not cover a scan's centre, a visit, a track or a
 linked setpoint past the range: those are refused, or for a track's later samples
 moved inward.
 

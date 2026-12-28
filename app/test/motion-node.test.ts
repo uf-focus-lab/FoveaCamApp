@@ -565,14 +565,15 @@ describe("MotionNode refusals and records", () => {
     expect(device.enabled).toBe(false);
   });
 
-  it("keeps how far short of its target each eye is flown", () => {
+  it("says how far short each eye is flown now, none for one that stands", async () => {
     const lease = node.acquire("app"), none = { x: 0, y: 0 };
-    motion().follow.mockReturnValueOnce({ L: { x: 30, y: 0 }, R: none });
     lease.follow("both", { volts: { x: 200, y: 0 } });
-    expect(lease.shortfall).toEqual({ L: { x: 30, y: 0 }, R: none });
-    motion().follow.mockReturnValueOnce({ R: { x: 0, y: -5 } });
-    lease.follow("R", { volts: { x: 0, y: -175 } });
-    expect(lease.shortfall).toEqual({ L: { x: 30, y: 0 }, R: { x: 0, y: -5 } });
+    motion().shortfall.mockReturnValue({ L: { x: 30, y: 0 }, R: { x: 31, y: 0 } });
+    expect(lease.shortfall).toEqual({ L: { x: 30, y: 0 }, R: { x: 31, y: 0 } });
+    motion().shortfall.mockReturnValue({ L: { x: 30.5, y: 0 }, R: { x: 31, y: 0 } });
+    expect(lease.shortfall.L).toEqual({ x: 30.5, y: 0 });
+    await node.operator(false);
+    expect(lease.shortfall).toEqual({ L: none, R: none });
   });
 
   it("reports each lane's limits from the probe", () => {

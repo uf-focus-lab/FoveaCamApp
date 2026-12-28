@@ -3,7 +3,8 @@
 // Refused mirror targets per eye, as session telemetry: set when the planner
 // refuses a follow, cleared by the next accepted one.
 
-import { EYES, type Eye } from "./eyes.js";
+import { EYES, type Eye, type Pos } from "./eyes.js";
+import type { PlannedMap } from "./motion-calibration.js";
 
 export type MirrorRefusal = { fault: string; detail: string | null };
 export type EyeRefusals = Record<Eye, MirrorRefusal | null>;
@@ -22,6 +23,15 @@ export function withinRange<P extends { x: number; y: number }>(p: P, edgeVolts:
   if (!edgeVolts) return p;
   const clamp = (v: number) => Math.max(-edgeVolts, Math.min(edgeVolts, v));
   return { ...p, x: clamp(p.x), y: clamp(p.y) };
+}
+
+/** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it. */
+export function shortBy(shortfall: Pos, asked: { volts: Pos } | { angles: Pos }, planned: PlannedMap): number | null {
+  if (!shortfall.x && !shortfall.y) return null;
+  const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
+  const to = "volts" in asked ? planned.angle(volts) : asked.angles;
+  const at = planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
+  return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
 }
 
 const eyesOf = (eye: Eye | "both"): readonly Eye[] => (eye === "both" ? EYES : [eye]);

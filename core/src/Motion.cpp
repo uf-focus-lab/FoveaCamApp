@@ -843,6 +843,7 @@ public:
                                INSTANCE_METHOD(MotionObject, setTrack),
                                INSTANCE_METHOD(MotionObject, dropTrack),
                                INSTANCE_METHOD(MotionObject, follow),
+                               INSTANCE_METHOD(MotionObject, shortfall),
                                INSTANCE_METHOD(MotionObject, scan),
                                INSTANCE_METHOD(MotionObject, prepareScan),
                                INSTANCE_METHOD(MotionObject, prepareVisits),
@@ -1030,15 +1031,23 @@ private:
       const uint8_t eyes = eyesOf(info[0]);
       Aim aim[2];
       aimsOf(eyes, info[1], aim);
-      const Followed followed = stream().follow(eyes, aim);
-      refuse("follow", followed);
-      auto shortfall = Object::New(env);
-      for (int e = 0; e < 2; e++)
-        if (eyes & (1 << e))
-          shortfall.Set(e ? "R" : "L", point(env, followed.shortVolts[e].x, followed.shortVolts[e].y));
-      return shortfall;
+      refuse("follow", stream().follow(eyes, aim));
+      return env.Undefined();
     }
     REFUSED(env.Undefined())
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(shortfall) {
+    auto env = info.Env();
+    try {
+      auto out = Object::New(env);
+      for (int e = 0; e < 2; e++) {
+        const Vec2 volts = stream().shortfall(e);
+        out.Set(e ? "R" : "L", point(env, volts.x, volts.y));
+      }
+      return out;
+    }
     JS_EXCEPT(env.Undefined())
   }
 

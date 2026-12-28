@@ -320,11 +320,11 @@ public:
   Fault drawable(const Reference &ref) const;
   // Whether `ref` takes the command, or a brake from it, out of the range:
   // the one thing a lane does not fly.
+  bool leavesRange(const Reference &ref) const { return drawable(ref) == Fault::Range; }
   // A still target past the edge is flown at the edge; the result says how far
   // short, d per axis: zero for a target inside, on a track or not finite, all
   // left as they are.
   Vec2 toEdge(Target &target) const;
-  bool leavesRange(const Reference &ref) const { return drawable(ref) == Fault::Range; }
 private:
   // `drift`: the rate, d/µs, a track adds to the shape drawn in its frame.
   Fault drawableNow(const Reference &ref, Vec2 drift = {}) const;

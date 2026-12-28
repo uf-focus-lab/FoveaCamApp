@@ -13,8 +13,8 @@ declare module "core/Motion" {
   export type Eye = "L" | "R" | "both";
   export type CameraName = "C" | "L" | "R";
   export type Profile = "baseline" | "lifted";
-  /** How far short of its target each eye a follow named is flown, command volts asked less flown per axis; zero inside the edge. */
-  export type Shortfall = Partial<Record<"L" | "R", Vec2>>;
+  /** How far short of its still target each eye is flown, command volts asked less flown per axis; zero inside the edge. */
+  export type Shortfall = Record<"L" | "R", Vec2>;
   /** Kernel refusals, the `code` of the Error thrown by follow, scan and visits: "Range" for a path leaving the lane's range, "Shape" for a malformed one. What the caps cannot follow is flown as near as they allow and reported (ScanTiming, ExposureEye). "Slew" only where a lane without a mirror record never catches up with a shape; the rest name internal faults. */
   export type PlannerFault = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
 
@@ -600,7 +600,9 @@ declare module "core/Motion" {
      * PlannerFault) and the accepted program, a tour included, goes on
      * untouched.
      */
-    follow(eye: Eye, target: Target): Shortfall;
+    follow(eye: Eye, target: Target): void;
+    /** Of the target each eye was last given, by follow or a linked setpoint, against the edge of now: another profile or calibration changes it without a command. Zero without a still target: on a track, a scan or visits, after a halt or a hold. */
+    shortfall(): Shortfall;
     /** Periodic until replaced, refused like follow: rejects with an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn.
      *  What prepareScan() found starts within the call; anything else is searched for off the calling thread, up to a second, and starts then. A newer scan, visits, follow, hold, halt or close of its eyes meanwhile drops it: it rejects with `code` "Superseded". An exposure waits for no search. */
     scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
