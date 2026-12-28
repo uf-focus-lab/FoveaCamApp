@@ -38,7 +38,7 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { afterActivity, clampDof, createConvergence, EYES, frozen, HELD, pairStatus, pick, trackerResultStale, ZERO_DOF } from "./steering";
+import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, pairStatus, pick, trackerNews, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -184,7 +184,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
     write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
     syncVergence();
-    if (sentToTracks && !following) follow();
+    tracks.again();
   }
 
   const loopWindow = () => ({ timeout: s.state.tuning.timeout, windowStart });
@@ -341,16 +341,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     const current = r.set === write.n;
     if (current) dof = r.dof;
     if (track.results !== shown.results) lastTrackerResultAt = now();
-    if (trackerArmed && !dragging && track.follow === armRun) {
-      if (track.lost) markTrackerLost();
-      else if (track.tracking && track.results !== shown.results) {
-        trackerActive = true;
-        // Tracking is activity, but it never ends a manual hold.
-        windowStart = afterActivity(windowStart, now());
-        if (current) aimAt(r.target);
-        s.telemetry({ tracker_bbox: track.bbox });
-        publishOverridden(false);
-      }
+    const news = trackerNews(track, { following: trackerArmed && !dragging, run: armRun, seen: shown.results });
+    if (news === "lost") markTrackerLost();
+    else if (news === "found") {
+      trackerActive = true;
+      // Tracking is activity, but it never ends a manual hold.
+      windowStart = afterActivity(windowStart, now());
+      if (current) aimAt(r.target);
+      s.telemetry({ tracker_bbox: track.bbox });
+      publishOverridden(false);
     }
     if (r.verdict === "stale") status = "match stale";
     const paired = r.pairs !== shown.pairs;
@@ -372,7 +371,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     status = pairStatus(r, {
       calibrated: !!triple.undistort, manual: dragging || override.engaged, ...loopWindow(), trackerActive, frozen: isFrozen(),
     });
-    if (sentToTracks && !following) follow();
+    tracks.again();
   }
 
   const convergence = createConvergence();
@@ -386,31 +385,26 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     return !!l && motionStatus.run(action, () => fn(l));
   }
 
-  /** The lanes were told to follow their tracks, and whether they took it. */
-  let sentToTracks = false;
-  let following = false;
-
-  function follow(): boolean {
-    following = !!motion?.steerable() && runMotion("Follow", (l) => {
+  const tracks = createTrackFollow({
+    steerable: () => !!motion?.steerable(),
+    follow: () => runMotion("Follow", (l) => {
       for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
-    });
-    return following;
-  }
+    }),
+    energized: () => {
+      const l = motion?.lease;
+      return l ? l.energize().then(() => motion?.lease === l && !motion.halted) : null;
+    },
+  });
 
-  /** Point each lane at its track; again after a reconnect. A follow refused
-   *  with the drivers off is checked against the resting profile's range:
-   *  it is tried again once they are on, and on every steer after that. */
+  /** Point each lane at its track; again after a reconnect. */
   function aim(): void {
-    const l = motion?.lease;
     if (triple.undistort)
       runMotion("Aim", (lease) => restTracks(lease, {
         ray: triple.conv.P2A.C(aimed, false), pan: { x: dof.panX, y: dof.panY },
         verge: dof.verge, v_shift: dof.v_shift, baselineMm: s.state.baseline,
       }));
     command({});
-    sentToTracks = true;
-    if (follow() || !l) return;
-    void l.energize().then(() => { if (motion?.lease === l && !motion.halted && !following) follow(); }, () => {});
+    tracks.start();
   }
 
   /** Pose telemetry from the planner's modelled mirror. */
@@ -512,7 +506,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
     halted: (on) => {
       if (on) {
-        following = false;
+        tracks.halted();
         status = "held";
       }
       syncVergence();
@@ -521,7 +515,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
   scope.defer(() => {
     motion = null;
-    sentToTracks = following = false;
+    tracks.end();
   });
   const lease = motion.lease;
   scope.defer(lease.onFault(f => motionStatus.fault(f)));

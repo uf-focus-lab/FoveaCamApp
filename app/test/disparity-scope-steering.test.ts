@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // When the vergence loop of Disparity Scope stops, what counts as progress, and what it says.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  afterActivity, clampDof, createConvergence, frozen, HELD, pairStatus, trackerResultStale, ZERO_DOF,
+  afterActivity, clampDof, createConvergence, createTrackFollow, frozen, HELD, pairStatus, trackerNews, trackerResultStale, ZERO_DOF,
 } from "@modules/disparity-scope/steering";
 
 it("limits each quantity to its own range; the eyes never diverge", () => {
@@ -80,4 +80,79 @@ it.each([
 ] as const)("says %s", (text, state, result) => {
   expect(pairStatus({ verdict: "stepped", settled: false, ...result },
     { calibrated: true, manual: false, timeout: 100, windowStart: 0, trackerActive: false, frozen: false, ...state })).toBe(text);
+});
+
+it("hears of its tracker only while it follows that run, a loss at once and each sight once", () => {
+  const track = { follow: 2, lost: false, tracking: true, results: 8 }, t = { following: true, run: 2, seen: 7 };
+  expect(trackerNews(track, t)).toBe("found");
+  expect(trackerNews(track, { ...t, seen: 8 })).toBeNull();
+  expect(trackerNews({ ...track, tracking: false }, t)).toBeNull();
+  expect(trackerNews({ ...track, lost: true, tracking: false }, { ...t, seen: 8 })).toBe("lost");
+  for (const other of [{ ...t, run: 3 }, { ...t, following: false }]) {
+    expect(trackerNews(track, other)).toBeNull();
+    expect(trackerNews({ ...track, lost: true }, other)).toBeNull();
+  }
+});
+
+describe("following the tracks", () => {
+  function setup(takes: boolean, energized: Promise<boolean> | null = null) {
+    const t = { takes, steerable: true, follow: vi.fn(() => t.takes) };
+    return Object.assign(t, { tracks: createTrackFollow({ steerable: () => t.steerable, follow: t.follow, energized: () => energized }) });
+  }
+  const turn = () => new Promise(resolve => setTimeout(resolve));
+
+  it("is asked for once when it is taken, and never before the start", () => {
+    const { tracks, follow } = setup(true);
+    tracks.again();
+    expect(follow).not.toHaveBeenCalled();
+    tracks.start();
+    tracks.again();
+    expect(follow).toHaveBeenCalledOnce();
+  });
+
+  it("refused is tried again once the drivers are on, and on every steer until taken", async () => {
+    const t = setup(false, Promise.resolve(true));
+    t.tracks.start();
+    await turn();
+    expect(t.follow).toHaveBeenCalledTimes(2);
+    t.tracks.again();
+    t.takes = true;
+    t.tracks.again();
+    t.tracks.again();
+    expect(t.follow).toHaveBeenCalledTimes(4);
+  });
+
+  it("is not tried by itself after a halt, a new lease, or drivers that stayed off", async () => {
+    for (const energized of [async () => false, async () => { throw new Error("off"); }]) {
+      const { tracks, follow } = setup(false, energized());
+      tracks.start();
+      await turn();
+      expect(follow).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("taken by a steer meanwhile is not asked for again when the drivers come on", async () => {
+    const t = setup(false, Promise.resolve(true));
+    t.tracks.start();
+    t.takes = true;
+    t.tracks.again();
+    await turn();
+    expect(t.follow).toHaveBeenCalledTimes(2);
+  });
+
+  it("after a halt starts with the next steer that may move, and after the end not at all", () => {
+    const t = setup(true);
+    t.tracks.start();
+    t.tracks.halted();
+    t.steerable = false;
+    t.tracks.again();
+    expect(t.follow).toHaveBeenCalledOnce();
+    t.steerable = true;
+    t.tracks.again();
+    expect(t.follow).toHaveBeenCalledTimes(2);
+    t.tracks.halted();
+    t.tracks.end();
+    t.tracks.again();
+    expect(t.follow).toHaveBeenCalledTimes(2);
+  });
 });

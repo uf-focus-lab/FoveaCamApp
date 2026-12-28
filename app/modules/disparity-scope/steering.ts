@@ -84,3 +84,37 @@ export function pairStatus({ verdict, settled }: Pick<VergenceResult, "verdict" 
   if (verdict === "not following") return "mirrors not following";
   return verdict === "low score" || verdict === "ambiguous" ? verdict : settled ? "locked" : "hunting";
 }
+
+/** What a result says of the tracker the loop follows: `lost`, a new sight of it
+ *  (`found`), or nothing: it is of another run, or the result is known. */
+export function trackerNews(
+  { follow, lost, tracking, results }: Pick<VergenceResult["track"], "follow" | "lost" | "tracking" | "results">,
+  t: { following: boolean; run: number; seen: number },
+): "lost" | "found" | null {
+  if (!t.following || follow !== t.run) return null;
+  if (lost) return "lost";
+  return tracking && results !== t.seen ? "found" : null;
+}
+
+/** Sends the lanes to follow their tracks, and again until they took it: a follow
+ *  refused with the drivers off is checked against the resting profile's range. */
+export function createTrackFollow({ steerable, follow, energized }: {
+  steerable(): boolean;
+  /** Whether both lanes took it. */
+  follow(): boolean;
+  /** Resolves once the drivers are on, to whether the lease is still the one asked, and no halt came; null without one. */
+  energized(): Promise<boolean> | null;
+}) {
+  let sent = false, following = false;
+  const attempt = () => following = steerable() && follow();
+  return {
+    start(): void {
+      sent = true;
+      if (!attempt()) energized()?.then(same => { if (same && !following) attempt(); }, () => {});
+    },
+    /** On a steer and on a pair. */
+    again(): void { if (sent && !following) attempt(); },
+    halted(): void { following = false; },
+    end(): void { sent = following = false; },
+  };
+}
