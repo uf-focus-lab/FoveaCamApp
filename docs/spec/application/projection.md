@@ -25,27 +25,24 @@ Renderer- and main-safe, Vue-free. Addresses splits by a numeric PATH (indices f
 root) for divider resize; addresses panes by id for insert/remove/swap/find (a pane id is
 stable across a reload).
 
-## Pane termination / rebind {#termination}
+## Pane termination {#termination}
 
 Source: `app/lib/projection/termination.ts`
 
-Orchestrators are disposable per-app, so every app switch KILLS all projected sources.
-Auto-close-on-default would then erase projections on every switch — so a pane that loses
-its source does NOT terminate immediately:
+An app switch ends the process every projected source came from. **A pane kept over a switch freezes on
+its last frame, and reads "ended" about 10 s later**: a projection window connects once, so it never
+shows the next app.
 
 ```
 live   --sourceLost-->      frozen(cover)   freeze the last frame, show a dismissible
                                              "source has closed" cover
-frozen --sourceReturned-->  live            rebind: the next orchestrator instance
-                                             connected, or the advert reappeared (new epoch)
-frozen --grace elapses-->   terminated      the source did NOT come back within ~GRACE_MS
+frozen --sourceReturned-->  live            the same process offers the pipe again (new epoch)
+frozen --grace elapses-->   terminated      it did not within GRACE_MS (~10 s)
 ```
 
 Only when EVERY pane is `terminated` and `projection_auto_close` is on does the window
 close itself. Dismissing the cover keeps the frozen frame (status stays `frozen`, the
-timer keeps running) — it only hides the note. GRACE_MS (~10s) is
-long enough to ride out an app switch's orchestrator handoff, short enough that a genuinely
-dead window auto-closes promptly. Pure + timer-injectable (unit-tests under fake timers).
+timer keeps running) — it only hides the note. Pure + timer-injectable (unit-tests under fake timers).
 
 ## Pane descriptor codec {#descriptor}
 

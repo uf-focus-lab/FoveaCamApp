@@ -49,7 +49,10 @@ built without an await, so nothing MAIN sent since the fork can be missed.
 **The visit starts when MAIN says the hardware is clear, and ends only when MAIN ends it**: Home, a
 switch, the window's close, the kill button, quit, or the process dying. It is never a count. Windows,
 peers and the Agent attach and detach in between. A reload is the same window detaching and attaching:
-the cameras, the graph and the mirrors go on.
+the cameras and the graph go on, and it leaves the mirrors as they are.
+
+**A failed opening outside the kit is retried by going Home and opening the app again**; a reload does not
+retry it. A [kit app](orchestrator-runtime.md#rig-app) offers Retry.
 
 **A visit whose app window has no live page ends**: when that page's process is gone, or its main frame
 did not load, MAIN closes the window (`lost-page.ts`), and Welcome comes back as after any close. A load

@@ -165,6 +165,8 @@ process, so the Welcome launcher never wedges.
   while closing blocks every later open**, each for 3 s; then the open fails and says so.
 - **Down reports** reach the instance's owned and attached windows and every unbound
   (projection/debug) window whose channel was brokered to it.
+- **Lost page** — an app window whose page crashes or fails to load closes, and Welcome comes back
+  ([the visit](../orchestration/sessions.md#visit)).
 - **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main
   resolves the sender to its app window (also from an owned debug window), requires the
   bound instance to be dead, and replaces the window and instance in place; the new
