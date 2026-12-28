@@ -230,6 +230,23 @@ it("shows how far short a pad drag stops, and arms the eye from the edge where i
   expect(params("L").from).toEqual({ x: expect.closeTo(0.6, 9), y: 0 });
 });
 
+it("arms from that edge again when the servo was released before its first step, and from its aim after one", async () => {
+  const { call, params, report } = await setup();
+  motion.shortfall.mockReturnValue({ L: { x: 20, y: 0 }, R: { x: 0, y: 0 } });
+  await call("steerEye", { eye: "L", volt: { x: 80, y: 0 } });
+  await call("armCenter", { eye: "L" });
+  report("L", { found: false, lost: true, stepped: false });
+  expect(params("L").run).toBe(0);
+  await call("armCenter", { eye: "L" });
+  expect(params("L")).toMatchObject({ run: 2, from: { x: expect.closeTo(0.6, 9), y: 0 } });
+
+  report("L", { aim: { x: 0.5, y: 0 } });
+  motion.shortfall.mockReturnValue({ L: { x: 0, y: 0 }, R: { x: 0, y: 0 } });
+  report("L", { found: false, lost: true, stepped: false });
+  await call("armCenter", { eye: "L" });
+  expect(params("L")).toMatchObject({ run: 3, from: { x: 0.5, y: 0 } });
+});
+
 it("goes on from its own aim when the tile changes, and from the mirror after a lane fault", async () => {
   const { call, patch, params } = await setup();
   await call("armCenter", { eye: "L" });

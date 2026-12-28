@@ -77,7 +77,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   const size = perEye((eye): Size => sizeOf(triple.leases[eye].camera));
   /** Where each eye's servo last aimed, or its next run starts. */
   const angle = perEye((): Pos => ({ ...ORIGIN_POS }));
-  /** Where each eye stands while no servo moves it: at the volts of its pad, or at the angle its servo left it. */
+  /** What the stream last took of each eye: the volts of its pad, or its servo's aim. An armed eye keeps its pad's until the servo steps. */
   const standing = perEye((): Asked => ({ volts: ORIGIN_POS }));
   /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
   const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
@@ -107,13 +107,11 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   // Angles wait for the triple's motion calibration; a reconnect or a new
   // calibration sends both targets again.
 
-  const askedOf = (eye: Eye): Asked => (armed[eye] ? { angles: { ...angle[eye] } } : standing[eye]);
-
   function aim(eye: Eye): void {
-    if (motion?.aimable) motion.follow(eye, askedOf(eye));
+    if (motion?.aimable) motion.follow(eye, standing[eye]);
   }
 
-  /** Where an eye stands that no servo moves: at its edge when its pad asks for more. */
+  /** Where an eye stands that no servo moves: at its edge when more was asked. */
   function standsAt(eye: Eye): Pos {
     const short = motion?.lease.shortfall[eye];
     return short && isShort(short) ? flownAt(short, standing[eye], triple.planned[eye]) : angle[eye];
@@ -159,7 +157,6 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
 
   /** Stops servoing this eye; its mirror holds. */
   function release(eye: Eye): void {
-    if (armed[eye]) standing[eye] = { angles: { ...angle[eye] } };
     armed[eye] = false;
     motion?.drive(eye, null);
     setServo(eye, { run: 0 });
@@ -174,6 +171,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     stats.used = r.used;
     stats.skipped = r.skipped;
     if (r.stepped) angle[eye] = r.aim;
+    if (r.stepped && !r.refused) standing[eye] = { angles: { ...r.aim } };
     if (r.lost) {
       release(eye);
       publishBlocked({ kind: "lost", eye });
@@ -283,7 +281,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     poseLinks: undistortEye,
     aim: (eyes) => eyes.forEach(aim),
     refused: (refused) => s.telemetry({ refused }),
-    shortfall: (volts) => s.telemetry({ short: eyesShortBy(volts, perEye(askedOf), triple.planned) }),
+    shortfall: (volts) => s.telemetry({ short: eyesShortBy(volts, standing, triple.planned) }),
     halted: (on) => {
       if (on) for (const eye of EYES) release(eye);
     },
