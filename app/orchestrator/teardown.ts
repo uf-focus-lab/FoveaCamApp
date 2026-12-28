@@ -66,7 +66,7 @@ export function createTeardown(deps: TeardownDeps) {
   const now = deps.now ?? (() => performance.now());
   let cause: TeardownCause | null = null;
   let current: TeardownStep | null = null;
-  let ackedAt: number | null = null;
+  let acked = false;
 
   /** MAIN may already be gone; the teardown goes on. */
   function tell(message: InstanceToMain): void {
@@ -89,13 +89,6 @@ export function createTeardown(deps: TeardownDeps) {
     if (SAFE.has(result.outcome)) log.log(line);
     else log.error(line);
     return result;
-  }
-
-  /** A stretch that only takes time. */
-  function passed(name: TeardownStep, took: number): void {
-    const ms = Math.round(took);
-    tell({ type: "teardown", event: { at: "done", step: name, outcome: "over", ms } });
-    log.log(`[teardown] ${name} ${ms} ms`);
   }
 
   const describe = (name: TeardownStep, { outcome, detail }: StepResult): string =>
@@ -145,7 +138,7 @@ export function createTeardown(deps: TeardownDeps) {
     } catch (error) {
       log.error("[teardown] failed:", error);
     } finally {
-      if (ackedAt === null) deps.die();
+      if (!acked) deps.die();
     }
   }
 
@@ -186,8 +179,9 @@ export function createTeardown(deps: TeardownDeps) {
       return;
     }
     // MAIN reaps this process once it has the ack.
+    tell({ type: "teardown", event: { at: "acking", epochMs: Date.now() } });
     tell({ type: "quiesced" });
-    ackedAt = now();
+    acked = true;
     log.log(`[teardown] acked after ${total}${SAFE.has(sessions.outcome) ? "" : `, ${describe("sessions", sessions)}`}`);
   }
 
@@ -199,15 +193,10 @@ export function createTeardown(deps: TeardownDeps) {
     },
     /** MAIN's reap reached a teardown; `dispose` is the last work of the process. */
     reaped(dispose: () => void = () => {}): void {
-      if (ackedAt === null) {
-        log.error(`[teardown] not acked: terminated during ${current ?? "teardown"}`);
-        return dispose();
-      }
+      if (!acked) log.error(`[teardown] not acked: terminated during ${current ?? "teardown"}`);
       const from = now();
-      passed("reap", from - ackedAt);
       dispose();
-      passed("dispose", now() - from);
-      tell({ type: "teardown", event: { at: "exiting", epochMs: Date.now() } });
+      if (acked) log.log(`[teardown] disposed in ${Math.round(now() - from)} ms`);
     },
   };
 }

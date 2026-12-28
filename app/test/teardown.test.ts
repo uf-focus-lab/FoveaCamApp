@@ -159,23 +159,14 @@ describe("an instance teardown", () => {
     expect(h.end({ reaped: true }).recent[0]).toMatchObject({ outcome: "reap-deadline", during: "mirrors" });
   });
 
-  it("times the way out after the ack, and says nothing of it without one", async () => {
-    const dispose = vi.fn(() => void vi.setSystemTime(Date.now() + 30));
-    const h = harness();
+  it("says when it acks, and disposes when it is reaped, acked or not", async () => {
+    const dispose = vi.fn(), h = harness();
     await h.teardown.run("requested");
-    vi.setSystemTime(Date.now() + 20);
+    expect(h.posted.slice(-2)).toEqual([{ type: "teardown", event: { at: "acking", epochMs: Date.now() } }, { type: "quiesced" }]);
     h.teardown.reaped(dispose);
-    expect(h.posted.slice(-3)).toEqual([
-      { type: "teardown", event: { at: "done", step: "reap", outcome: "over", ms: 20 } },
-      { type: "teardown", event: { at: "done", step: "dispose", outcome: "over", ms: 30 } },
-      { type: "teardown", event: { at: "exiting", epochMs: Date.now() } },
-    ]);
-
     const cut = harness({ disarm: never });
     void cut.teardown.run("requested");
-    const told = cut.posted.length;
     cut.teardown.reaped(dispose);
-    expect(cut.posted).toHaveLength(told);
     expect(dispose).toHaveBeenCalledTimes(2);
   });
 
@@ -272,7 +263,9 @@ describe("MAIN's exit history", () => {
     at(1000, () => history.requested("a"));
     at(1100, () => history.report("a", step({ at: "begin", cause: "requested" })));
     at(1101, () => history.requested("a"));
-    at(1300, () => history.report("a", step({ at: "exiting", epochMs: 1290 })));
+    at(1300, () => history.report("a", step({ at: "acking", epochMs: 1150 })));
+    at(1310, () => history.reaped("a"));
+    at(1400, () => history.reaped("a"));
     at(1500, () => history.ended("a", "app", { acked: true, reaped: false, code: 0 }));
     at(2000, () => history.requested("b"));
     history.refused("b");
@@ -281,7 +274,7 @@ describe("MAIN's exit history", () => {
     at(9010, () => history.ended("b", "app", { acked: true, reaped: false, code: 0 }));
     const over = (name: string, ms: number) => ({ step: name, outcome: "over", ms });
     expect(history.snapshot().recent.map(({ ms, steps }) => ({ ms, steps }))).toEqual([
-      { ms: 500, steps: [over("request", 100), over("exit", 210)] },
+      { ms: 500, steps: [over("request", 100), over("reap", 160), over("exit", 190)] },
       { ms: 10, steps: [over("request", 5)] },
     ]);
   });

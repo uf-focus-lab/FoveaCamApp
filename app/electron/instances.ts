@@ -245,7 +245,10 @@ export function createInstances(deps: InstanceDeps) {
     },
     recordExit: (inst, facts) => exits.ended(inst.id, inst.sessionName, facts),
     recordSweep: (inst, ok) => exits.swept(inst.id, ok),
-    kill: (inst) => instanceProcs.get(inst.id)?.kill(),
+    kill: (inst) => {
+      exits.reaped(inst.id);
+      instanceProcs.get(inst.id)?.kill();
+    },
     forceKill: (inst) => forceKillInstance(inst.id),
     // The deduped janitor disarms all hardware in a fresh process, whichever instance died.
     runJanitor: (inst, reason) => hardware.ensureJanitor(`${inst.id}: ${reason}`),

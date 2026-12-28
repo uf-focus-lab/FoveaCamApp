@@ -321,8 +321,8 @@ The instance logs one line per teardown step (`mirrors`, `sessions`, `cameras`) 
 outcome and duration, naming the sessions a timed-out drain still waited for, then one
 line for the end: acked, not acked with the steps responsible, or a cold exit, which
 never acks by design. The stretches around them have names too: `request` (from MAIN's
-`shutdown` to the start), `reap` (from the ack to MAIN's SIGTERM), `dispose` (the sessions and
-the native module) and `exit` (from there to the end of the process). The same events go to MAIN, which logs one line for every exit and
+`shutdown` to the start), `reap` (from the ack to MAIN's SIGTERM) and `exit` (from
+there to the end of the process). The same events go to MAIN, which logs one line for every exit and
 adds it to `crash-logs/instance-exits.json` in the data directory: counts since the file
 began, the last 50 exits, and whether the janitor confirmed each un-acked one. MAIN starts
 the janitor before it writes. A file that cannot be read is renamed to

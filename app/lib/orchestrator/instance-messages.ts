@@ -14,9 +14,9 @@ import type { CameraInfo } from "./contracts.js";
 import type { StoreClientMessage, StoreServerMessage } from "../store-client.js";
 
 /** In the order they pass. `request`: from MAIN's `shutdown` to the teardown's start; `reap`:
- *  from the ack to MAIN's SIGTERM; `dispose`: the sessions and the native module; `exit`: from
- *  there to the end of the process. */
-export type TeardownStep = "request" | "mirrors" | "sessions" | "cameras" | "reap" | "dispose" | "exit";
+ *  from the ack to MAIN's SIGTERM; `exit`: from there to the end of the process. MAIN times
+ *  these three: what an instance sends as it exits is lost. */
+export type TeardownStep = "request" | "mirrors" | "sessions" | "cameras" | "reap" | "exit";
 
 /** `requested`: MAIN asked, and gets an ack if the hardware is safe.
  *  `terminated` (a SIGTERM without that request) and `uncaught` never ack. */
@@ -33,7 +33,7 @@ export type StepOutcome =
   | "released"
   /** cameras: this instance was never granted the hardware. */
   | "never-held"
-  /** request, reap, dispose, exit: only how long it took. */
+  /** request, reap, exit: only how long it took. */
   | "over"
   | "timed-out"
   | "failed";
@@ -44,8 +44,8 @@ export type TeardownEvent =
   | { at: "begin"; cause: TeardownCause }
   | { at: "step"; step: TeardownStep }
   | { at: "done"; step: TeardownStep; outcome: StepOutcome; ms: number; detail?: string }
-  /** Sent last, with the instance's `Date.now()`. */
-  | { at: "exiting"; epochMs: number };
+  /** The ack follows; the instance's `Date.now()`. */
+  | { at: "acking"; epochMs: number };
 
 export type AgentResultMessage =
   | { type: "agent:result"; id: number; ok: true; value: unknown }

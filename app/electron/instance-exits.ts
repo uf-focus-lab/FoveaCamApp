@@ -28,7 +28,8 @@ interface Trace {
   cause: TeardownCause | null;
   steps: ExitStep[];
   during?: TeardownStep;
-  exitingAt?: number;
+  ackedAt?: number;
+  reapedAt?: number;
 }
 
 export function nameExit(facts: ExitFacts, trace: Pick<Trace, "cause" | "steps"> | undefined): ExitOutcome {
@@ -74,6 +75,12 @@ export class InstanceExitHistory {
     this.requests.delete(instance);
   }
 
+  /** MAIN sent SIGTERM. */
+  reaped(instance: string): void {
+    const trace = this.traces.get(instance);
+    if (trace) trace.reapedAt ??= this.now();
+  }
+
   report(instance: string, event: TeardownEvent): void {
     const trace = this.trace(instance);
     if (event.at === "begin") {
@@ -81,7 +88,7 @@ export class InstanceExitHistory {
       const asked = this.requests.get(instance);
       if (event.cause === "requested" && asked !== undefined)
         trace.steps.push({ step: "request", outcome: "over", ms: Math.round(this.now() - asked) });
-    } else if (event.at === "exiting") trace.exitingAt = event.epochMs;
+    } else if (event.at === "acking") trace.ackedAt = event.epochMs;
     else if (event.at === "step") trace.during = event.step;
     else {
       const { at: _at, ...step } = event;
@@ -94,8 +101,11 @@ export class InstanceExitHistory {
     const trace = this.traces.get(instance) ?? (this.requests.has(instance) ? this.trace(instance) : undefined);
     this.traces.delete(instance);
     this.requests.delete(instance);
-    if (trace?.exitingAt !== undefined)
-      trace.steps.push({ step: "exit", outcome: "over", ms: Math.round(this.now() - trace.exitingAt) });
+    if (trace?.ackedAt !== undefined && trace.reapedAt !== undefined)
+      trace.steps.push(
+        { step: "reap", outcome: "over", ms: Math.round(trace.reapedAt - trace.ackedAt) },
+        { step: "exit", outcome: "over", ms: Math.round(this.now() - trace.reapedAt) },
+      );
     const exit: InstanceExit = {
       at: new Date(this.now()).toISOString(),
       instance,
