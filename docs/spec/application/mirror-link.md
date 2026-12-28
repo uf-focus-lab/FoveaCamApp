@@ -36,6 +36,12 @@ Still to do:
   `checkerCollectionSource` moves beside `checker-collections.ts`.
 - The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
   and the order of a swap above both.
+- `scan-run.ts` reaches back into the session, which the move onto the one shape has to settle:
+  - Cycles: `publishScanGeometry` → `scheduleReplace`; `gains()`; `readers.sync`/`readers.reset`; the lock, which
+    needs `playEye`, `exposeEye`, `anchorFor`, `editing` and `settledNs`.
+  - Session variables: `triple()`, `motion()`, `streamFaults()`, `focalPx`.
+  - Shared: `queue`, `pose.tracked` (written), `s.stateRevision`.
+  - The part that can leave it: the exposure statistics and readouts (`onExposure`, `watchNoOk`, `publishReadouts`).
 
 ## Targeting {#targeting}
 
