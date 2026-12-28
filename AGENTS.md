@@ -33,4 +33,4 @@ Run `npm run native:deps` when a build asks for it (a new machine, compiler, SDK
 
 Read the last line: it names every stage as run or skipped, with the reason. Exit 0 is a pass, 1 a failure, 2 not started, 3 nothing run, which proves nothing. A result counts with its printed load. Logs: `.dist/gate/`.
 It holds `/private/tmp/fovea-quiet.lock` throughout and `fovea-build.lock` while it compiles, and does not start beside another holder: wait, never remove another's lock.
-Slow or timed cases belong in an `app/test/*-soak.ts` file or on `scripts/ci-skip.json`. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.
+Slow or timed cases belong in an `app/test/*-soak.ts` file or on `scripts/ci-skip.json`. A core test in virtual time (`// virtual`) runs in the `virtual-tests` stage, one a processor. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.

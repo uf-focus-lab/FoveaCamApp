@@ -33,7 +33,7 @@ const vitest = (...args) => ({ cwd: APP, run: node(join(ROOT, "node_modules/vite
 const hostBuild = (...args) => ["sh", "-c", ["cmake -S test -B test/build && cmake --build test/build -j 8", ...args].join(" ")];
 const OPENS = "test/every-app-opens.test.ts";
 /** Never --rig: the gate opens no device. */
-const coreTests = (fast) => ({ cwd: CORE, run: node("test/run.mjs"), env: { CI_FAST: fast ? "1" : "0" } });
+const coreTests = (kind, fast) => ({ cwd: CORE, run: node("test/run.mjs", kind), env: { CI_FAST: fast ? "1" : "0" } });
 
 /** In order. Those that build come first and end before anything is timed; the rest need what they made. */
 const STAGES = [
@@ -51,8 +51,10 @@ const STAGES = [
   { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: pytest },
   { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
   { name: "motion-virtual", tier: "native", run: [join(HOST, "motion-virtual")] },
-  ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
-  ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
+  // Once, in any tier: nothing outside changes what they do.
+  { name: "virtual-tests", tier: "native", ...coreTests("--virtual", !nightly) },
+  ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests("--real", true) }]),
+  ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests("--real", false) })),
   { name: "soaks", tier: "nightly", ...vitest("-c", "vitest.soak.config.ts") },
 ];
 

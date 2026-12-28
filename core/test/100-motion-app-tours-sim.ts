@@ -1,5 +1,4 @@
 // virtual
-// timeout-s: 900
 // The Multi Tracking app's own tours on the simulated rig of run 26
 // (support/rig-tracked-tour.ts), sent as app/modules/multi-fovea sends them:
 // rig run 32 (2026-12-20) underran the untouched default tour after a minute,
@@ -33,7 +32,7 @@
 // refusal, a guard fault or a command past the range; one stalled on every
 // attempt fails as inconclusive.
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
-// VERBOSE=1.
+// VERBOSE=1. The fast gate (CI_FAST=1) flies the lifted object case alone.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ExposureRecord, Visit } from "core/Motion";
@@ -42,8 +41,9 @@ import { CAP_V, CX, CY, F, guardFault, med, openRig, p95 } from "./support/rig-t
 import { FORGOTTEN_MS, SURVIVED_STALL_MS, watchHost } from "./support/host-stall.ts";
 import { sleep } from "./support/sim.ts";
 
-const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted", "baseline"]) as ("lifted" | "baseline")[];
-const ONLY = process.env.ONLY;
+const FAST = process.env.CI_FAST === "1";
+const PROFILES = (process.env.PROFILE?.split(",") ?? (FAST ? ["lifted"] : ["lifted", "baseline"])) as ("lifted" | "baseline")[];
+const ONLY = process.env.ONLY ?? (FAST ? "object" : undefined);
 const DEG = Math.PI / 180;
 const CODE_US = 20_000, AMP_RAD = 0.1 * DEG, OBJECT_US = 2000, STRIP_FLYBACK_US = 8000;
 // planner/live.ts: the measured readout plus its guard.

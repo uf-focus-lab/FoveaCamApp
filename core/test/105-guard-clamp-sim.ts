@@ -1,4 +1,3 @@
-// timeout-s: 120
 // The controller guard clamps instead of refusing, on the simulated rig's
 // lifted profile (support/rig-tracked-tour.ts): the controller's records
 // hold a tilt limit far below the one the host plans with, so a wide tour

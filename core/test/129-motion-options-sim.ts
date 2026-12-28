@@ -99,8 +99,9 @@ try {
   const still = median(records.map(residual));
   console.log(`residual: moving ${moving}, still ${still} µrad`);
   assert(moving > 5 * still, `the edit shows in the residual: ${moving} against ${still} µrad`);
-  assert(moving < 1000, `an edit blends in step though a tour flew before: ${moving} µrad off the scan`);
+  // Its own step, 500 µrad a pixel, as in a scan that no tour preceded (107/centre).
+  assert(moving < 1000, `after a tour a dragged scan strays ${moving} µrad, more than the step of an edit`);
 } finally {
   await rig.close();
 }
-console.log("129-motion-options-sim: a tour's jumps and a scan's kept turns reach the planner OK.");
+console.log("129-motion-options-sim: a tour's jumps and a scan's kept turns reach the planner, and a scan dragged after a tour strays by an edit's step OK.");

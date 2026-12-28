@@ -1,6 +1,6 @@
 name: CI
 # The gate of scripts/gate.mjs on every branch push and pull request: hardware-free, less the
-# tests in scripts/ci-skip.json and motion-virtual. full.yml runs the same jobs with nothing
+# tests in scripts/ci-skip.json, motion-virtual and the long app tours. full.yml runs the same jobs with nothing
 # left out. No camera, serial port, MEMS or flashing.
 on:
   push:
@@ -66,7 +66,7 @@ jobs:
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - name: Gate
-        run: xvfb-run -a node scripts/gate.mjs ${{ inputs.full && 'nightly --rounds 1' || 'commit native' }} --skip host-build,firmware-build,host-tests,motion-virtual,pyfcap
+        run: xvfb-run -a node scripts/gate.mjs ${{ inputs.full && 'nightly --rounds 1' || 'commit native' }} --skip virtual-build,virtual-tests,host-build,firmware-build,host-tests,motion-virtual,pyfcap
       - name: Packaging entries
         if: ${{ inputs.full && !cancelled() }}
         run: node scripts/packaging/verify.mjs --required
@@ -113,6 +113,50 @@ jobs:
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Gate
         run: node scripts/gate.mjs native --only host-build,host-tests${{ inputs.full && ',motion-virtual' || '' }}
+
+  virtual-tests: # on the virtual core, one a processor
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.full && 90 || 30 }}
+    env:
+      FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
+      OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
+      LD_LIBRARY_PATH: ${{ github.workspace }}/.dist/native-prefix/lib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev
+          python -m pip install meson==1.7.2
+          echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      # Names the build script and the tools that shape its result: core/scripts/env.cjs.
+      - id: recipe
+        run: echo "id=$(node core/scripts/env.cjs --recipe)" >> "$GITHUB_OUTPUT"
+      - id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .dist/native-prefix
+          key: native-prefix-${{ runner.os }}-${{ runner.arch }}-${{ steps.recipe.outputs.id }}
+      - name: Build pinned Aravis and lean OpenCV
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+      - uses: actions/cache/save@v4
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: .dist/native-prefix
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - run: npm ci --ignore-scripts
+      # Without it the core is built for Node alone, which is all these tests load.
+      - run: rm -r node_modules/electron
+      - name: Gate
+        run: node scripts/gate.mjs ${{ inputs.full && 'nightly' || 'native' }} --only core-build,virtual-build,virtual-tests
 
   firmware:
     runs-on: ubuntu-24.04

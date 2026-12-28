@@ -8,7 +8,6 @@
 // segment is fitted again shorter: no plan fault, no underrun.
 // SECONDS=<per case>, VERBOSE=1 prints faults.
 // virtual
-// timeout-s: 600
 import assert from "node:assert/strict";
 import { type CaseOptions, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 

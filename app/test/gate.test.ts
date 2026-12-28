@@ -42,7 +42,7 @@ it("passes on what ran, and its last line names every stage", () => {
   const { status, last } = gate(...BOUNDARIES);
   expect(status).toBe(0);
   expect(last).toMatch(/^passed\. Run: boundaries\. Skipped: .*unit.*\(--only\).*soaks \(nightly tier\)/);
-  for (const stage of ["core-build", "virtual-build", "simulator", "symbols", "types", "apps-open", "host-tests", "motion-virtual", "core-tests"]) expect(last).toContain(stage);
+  for (const stage of ["core-build", "virtual-build", "simulator", "symbols", "types", "apps-open", "host-tests", "motion-virtual", "virtual-tests", "core-tests"]) expect(last).toContain(stage);
   expect(readdirSync(locks)).toEqual([]);
 });
 
