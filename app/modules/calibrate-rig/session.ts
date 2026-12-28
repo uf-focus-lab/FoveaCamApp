@@ -13,7 +13,6 @@ import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/
 import { resolveBaseline } from "@lib/calibration-data";
 import { EXTRINSIC_STORE, INTRINSIC_STORE } from "@lib/calibration-records";
 import { EYES, type Eye } from "@lib/eyes";
-import type { StatusView } from "@lib/motion-status";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
 import { createLeaseStatus, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
@@ -26,34 +25,17 @@ import { hostNowNs } from "@orchestrator/time-align";
 import { until } from "@orchestrator/until";
 import { applicationOf, baselineOf, controllerMark, resend, savedRunOf, type RigApplication, type RunBaseline } from "./apply";
 import { createCaptureSequence, type CaptureRig } from "./capture-sequence";
-import { calibrateRig, NOT_READY, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
+import { calibrateRig, NO_PLATFORM, NONE_SEEN, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
 import { createDetectorFeed, type DetectorFeed } from "./detector-feed";
 import { createEvidenceLog } from "./evidence";
 import { rigGraph, ROLES } from "./graph";
 import { createRigSolver } from "./rig-solver";
+import { createCalibrationWrites, rigBlock, startBlock } from "./start-block";
 
 /** Both modelled mirrors this close to their target, for this long, stand still. */
 const SETTLED_V = 0.05, SETTLED_MS = 120, SETTLE_TIMEOUT_MS = 3_000;
 /** Part of the mirror's voltage range a run uses. */
 const RANGE_MARGIN = 0.98;
-
-/** The rig as `start` needs it, and why it cannot be used. */
-function rigBlock(t: { cameras: boolean; controller: boolean; lens: boolean; aimable: boolean }): RigFault | null {
-  if (!t.cameras) return { code: "no_cameras", message: "The L, C and R cameras are not all connected, or another app holds them. Connect them, then Retry." };
-  if (!t.controller) return { code: "no_controller", message: "The mirror controller is not connected." };
-  if (!t.lens) return { code: "no_lens", message: "The wide camera has no saved lens. Run its Intrinsic calibration once." };
-  return t.aimable ? null : NOT_READY;
-}
-
-function startBlock(t: { rig: RigFault | null; display: boolean; platform: RigPlatform; motion_status: StatusView | null; running: boolean }): RigFault | null {
-  if (t.running) return { code: "busy", message: "A run is in progress." };
-  if (t.rig) return t.rig;
-  if (!t.display) return { code: "no_display", message: "No TeleCanvas display is connected." };
-  if (t.motion_status?.kind === "halted") return { code: "halted", message: haltReason(t.motion_status) };
-  if (t.platform.state === "unavailable") return { code: "unavailable", message: `${t.platform.name}: ${t.platform.reason}` };
-  if (t.platform.state === "ambiguous") return { code: "ambiguous_platform", message: t.platform.reason };
-  return null;
-}
 
 export default function calibrateRigSession(): ServerSession<typeof calibrateRig> {
   return defineRigApp("calibrate-rig", calibrateRig, {
@@ -93,7 +75,7 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     }
   };
   const missing = () => rigBlock({ cameras: !!triple, controller: motionNode().connected, lens: !!triple?.undistort, aimable: !!session?.aimable });
-  const blocked = (running = sequence.active || writing) =>
+  const blocked = (running = sequence.active || writes.active) =>
     startBlock({ rig: missing(), display: display(), platform: platform(), motion_status: motionStatus.current(), running });
   let last = "";
   const judge = () => {
@@ -104,7 +86,7 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
   };
 
   let seen: RigSeen = NONE_SEEN;
-  let application: RigApplication | null = null, writing = false, compared: RigRun["result"] = null, baseline: RunBaseline | null = null;
+  let application: RigApplication | null = null, compared: RigRun["result"] = null, baseline: RunBaseline | null = null;
   let saved: Awaited<ReturnType<typeof savedRunOf>> = null, mark = "", lookUp = 0;
   /** Compares each solve with the saved calibration once. */
   async function compare({ result, scale }: RigRun, reverted = false): Promise<void> {
@@ -127,26 +109,20 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     judge();
   }
   /** Anything stored anew may be what the last run wrote. */
-  const storedAnew = () => { if (!writing) lookUpSaved().catch(error => s.fail(`The last saved run cannot be read: ${connectorError(error).message}`)); };
-  /** One write at a time, never beside a run. */
-  async function changeCalibration(write: () => Promise<void>): Promise<void> {
-    if (sequence.active || writing) throw new ConnectorError("busy", "A run is in progress.");
-    writing = true;
-    judge();
-    try {
-      await (lastWrite = write());
-    } finally {
-      writing = false;
+  const storedAnew = () => { if (!writes.active) lookUpSaved().catch(error => s.fail(`The last saved run cannot be read: ${connectorError(error).message}`)); };
+  const writes = createCalibrationWrites({
+    running: () => sequence.active,
+    changed: judge,
+    async ended() {
       await lookUpSaved();
       s.telemetry({ apply: application?.view ?? null });
-    }
-  }
-  let lastWrite: Promise<void> = Promise.resolve();
-  scope.defer(() => lastWrite.catch(() => {})); // the caller hears of a failure
+    },
+  });
+  scope.defer(writes.settled);
 
   const sequence = createCaptureSequence({
     connectors: () => s.connectors,
-    blocked: () => blocked(writing),
+    blocked: () => blocked(writes.active),
     open: openRig,
     solver: createRigSolver,
     evidence: async () => createEvidenceLog(await newSaveFolder("calibrate-rig")),
@@ -267,19 +243,19 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
         sequence.nextPlacement();
       },
       async status() { return sequence.state; },
-      apply: () => changeCalibration(async () => {
+      apply: () => writes.run(async () => {
         if (!application) throw new ConnectorError("nothing_solved", "There is no result to save.");
         await application.write();
       }),
-      revert: () => changeCalibration(async () => {
+      revert: () => writes.run(async () => {
         if (!saved) throw new ConnectorError("nothing_saved", "There is no earlier calibration to go back to.");
         const own = !!application && (application.view.saved || application.view.reverted);
         await saved.revert();
         compared = null;
         await compare(sequence.state, own);
       }),
-      resend: () => changeCalibration(() => resend(triple!)),
+      resend: () => writes.run(() => resend(triple!)),
     },
-    busy: () => (sequence.active ? "calibration run in progress" : writing ? "calibration being saved" : null),
+    busy: () => (sequence.active ? "calibration run in progress" : writes.active ? "calibration being saved" : null),
   };
 }

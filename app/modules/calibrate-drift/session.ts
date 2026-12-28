@@ -100,7 +100,7 @@ const SETTLE_TIMEOUT_MS = 3_000;
 const RANGE_MARGIN = 0.98;
 
 /** Why a self-calibration cannot start, from what the app publishes; null = it can. */
-function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
+export function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
   if (!t.ready || !t.mirror) return { code: "not_ready", message: "The app is not ready." };
   if (!t.field) return { code: "not_ready", message: "The wide camera has no intrinsic calibration." };
   if (t.motion_status?.kind === "halted") return { code: "halted", message: haltReason(t.motion_status) };
