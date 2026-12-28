@@ -144,6 +144,7 @@ export interface ResourceSessionDefinition<C extends Contract> {
   commands: SessionDefinition<C>["commands"];
   expose?: SessionDefinition<C>["expose"];
   moves?: SessionDefinition<C>["moves"];
+  admit?: SessionDefinition<C>["admit"];
   watch?: SessionDefinition<C>["watch"];
 }
 
@@ -193,6 +194,7 @@ export function defineResourceSession<C extends Contract>(
 
     return {
       commands: def.commands,
+      admit: def.admit,
       watch: def.watch,
       activate,
       idle,

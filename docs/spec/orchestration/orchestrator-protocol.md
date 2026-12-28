@@ -88,12 +88,12 @@ than its own last edit. A correction of the last edit carries that edit's number
 
 ## State patches {#patch}
 
-Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.accept`
+Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.write`
 
 **A patch names single values, and a peer's patch is dropped whole, and named, if one of its paths
 was set after the revision it was based on.** `session.patch({ "gains.kp": 0.2 })` in a window, the
 Agent's [state route](agent-api.md#routes), a peer's `patch` command and a rig app's `settings` all
-go through `accept`. A peer's or the Agent's patch without a revision, a whole number, is `invalid`.
+go through `write`. A peer's or the Agent's patch without a revision, a whole number, is `invalid`.
 
 1. A path ends at a value without fields of its own: a number, a text, a list, null. Two callers on
    different fields of one object both keep theirs.
@@ -103,34 +103,30 @@ go through `accept`. A peer's or the Agent's patch without a revision, a whole n
    author)` is the session's own unless a command passes `callerOf(ctx)`, or a watcher the `by` it was
    given. Every answer carries the revision (`rev`) the peer
    bases its next patch on; a second patch from the older one is stale too, by the peer's own first.
-4. The contract's `normalise(next, previous)` makes the whole state admissible, without hardware.
-   The answer's `set` holds what is in force: the paths asked for and those changed with them.
-5. Then the session's watchers run; what they set themselves is told after the patch. If one throws,
-   the patched state goes back, no window hears of the patch, and the answer is `refused`. **This is the
-   one place a watcher runs twice**: those that had already run, never the one that threw nor those
-   after it, run once more with the old values. One that throws on those is reported, not run again.
-   While they undo, `steerable` and `follow` count as no command, so a rollback ends no halt.
+4. **A write is refused before it changes anything.** In order: its paths and types, its revision, the limits
+   (the contract's `normalise(next, previous)`, without hardware, then the session's `admit`, which may
+   refuse), then the claims, also on paths the limits changed. A refused write runs no watcher, so it
+   ends no [halt](controller.md#motion-session). The answer's `set` holds what is in force: the paths asked
+   for and those changed with them.
+5. Then it is in force, numbered, and windows are told; then the session's watchers run with the caller.
+   One that throws ends the run: the value stays, and the answer is `failed`.
 
 | Answer | |
 |---|---|
 | `{ rev, set }` | In force. Windows have been told before |
 | `invalid` | A path that names no single value of the state, or a value not of its type (NaN too) |
 | `stale` | Names the path, who set it and when |
-| `refused` | A watcher's reason, or who [claimed](#claims) the path |
+| `refused` | A limit's reason, or who [claimed](#claims) the path |
+| `failed` | In force, but a watcher threw: its reason. The watchers after it did not run |
 
 A control on patched values uses `usePatched` ([continuous input](../application/shared-ui.md#continuous-input)).
 
 Named limits:
 
-- A rollback puts back the patched state only. What a watcher set by itself with `setState` stays, and
-  windows are told of it. What the watcher that threw had done before it threw stays too, as does a halt
-  ended by a watcher that ran. What a watcher leaves to run later never answers `refused`.
-- Running twice shows where a watcher is no plain setting: Split Tracking's `tile` and Disparity Scope's
-  `kernel` and `tracker_enabled` arm the trackers again, MirrorLink's `scan_amp` counts as set by hand,
-  Calibrate Intrinsic's `method`, `pattern_size` and `dictionary` clear the samples.
+- What a watcher leaves to run later never answers `failed`.
 - A patch taken while a rig app opens is answered before the visit's `watch` ran.
 - A whole-field write (`state.key = value`) is still taken, from windows only: it is normalised and
-  numbered as the operator's, but has no answer, and a watcher that throws is only reported.
+  numbered as the operator's, but has no answer; a watcher that throws is only reported, and the others run.
   Still on it: Disparity Scope, Manual Control, MirrorLink, Single Capture, Calibrate Drift,
   Extrinsic and Intrinsic, and the controller panel.
 

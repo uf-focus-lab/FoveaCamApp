@@ -9,7 +9,7 @@ import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { splitTracking } from "@modules/split-tracking/contract";
 import type { Caller } from "../lib/connector/types";
-import { callerOf, Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
+import { callerOf, Hub, OPERATOR, ServerSession } from "@orchestrator/runtime";
 import { AgentRuntime } from "@orchestrator/agent-runtime";
 import { newestInTurn, usePatched } from "@src/composables/liveInput";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -111,19 +111,6 @@ describe("a patch", () => {
     expect(session.state.gains.ki).toBe(0);
   });
 
-  it("that a watcher refuses leaves the state and its watchers as they were", async () => {
-    const kp = vi.fn();
-    session.onState((key) => key === "gains" && kp(session.state.gains.kp));
-    session.onState((key) => {
-      if (key === "gains" && session.state.gains.kp > 1) throw new Error("too stiff");
-    });
-    await expect(patch({ "gains.kp": 5, "tile.w": 99 })).rejects.toMatchObject({ code: "refused", message: "gains.kp, tile.w: too stiff" });
-    expect(session.state).toMatchObject({ gains: { kp: 0.5 }, tile: { w: 512 } });
-    expect(kp.mock.calls).toEqual([[5], [0.5]]);
-    await flush();
-    expect(seen).toEqual([]);
-  });
-
   it("of the Agent may give an object whole; each of its values is checked for itself", async () => {
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
     expect(await agentPatch({ gains: { ki: 1 } }, revision)).toMatchObject({ set: { "gains.ki": 1 } });
@@ -137,17 +124,49 @@ describe("a patch", () => {
     await expect(agentPatch(set as never)).rejects.toMatchObject({ code: "invalid" });
   });
 
-  it("runs again only what had run: not the watcher that threw, nor those after it", async () => {
-    const values: unknown[] = [];
-    const before = vi.fn((key: string, { kp }: any) => { values.push([key, kp, undoing()]); if (kp === 0.5) throw new Error("not back either"); });
-    const broken = vi.fn(() => { throw new Error("no servo"); }), after = vi.fn();
-    session.onState(before).onState(broken).onState(after);
-    await expect(patch({ "gains.kp": 1 })).rejects.toMatchObject({ code: "refused", message: "gains.kp: no servo" });
-    expect(values).toEqual([["gains", 1, false], ["gains", 0.5, true]]);
-    expect(broken).toHaveBeenCalledOnce();
-    expect(after).not.toHaveBeenCalled();
-    expect(undoing()).toBe(false);
-    expect(session.state.gains.kp).toBe(0.5);
+  it("whose watcher threw is in force, says so, and runs no later watcher", async () => {
+    const before = vi.fn(), after = vi.fn();
+    session.onState(before).onState(() => { throw new Error("no servo"); }).onState(after);
+    await expect(patch({ "gains.kp": 1 })).rejects.toMatchObject({ code: "failed", message: "gains.kp: no servo" });
+    expect([session.state.gains.kp, before.mock.calls.length, after.mock.calls.length]).toEqual([1, 1, 0]);
+    expect(seen).toEqual([{ key: "gains", value: { kp: 1, ki: 0, kd: 0 } }]);
+    expect(session.lastSet("gains.kp")).toBe(now());
+  });
+
+  it("is judged in order: its paths, its revision, the session's limits, then who claimed what", async () => {
+    const admit = vi.fn((next: typeof session.state) => { if (next.gains.kp > 1) throw new Error("too stiff"); return next; }), ran = vi.fn();
+    session.onAdmit(admit).onState(ran);
+    const strip = new AbortController();
+    void (session.invokeCommand("claim", { paths: ["gains.kp"] }, { by: peer("strip"), signal: strip.signal, progress() {} }) as Promise<unknown>).catch(() => {});
+    await flush();
+    const old = now();
+    await patch({ "gains.ki": 1 });
+    admit.mockClear();
+    ran.mockClear();
+    const told = seen.length, rev = now();
+    await expect(agentPatch({ "gains.ki": 2, "gains.kp": 5, nothing: 1 }, old)).rejects.toMatchObject({ code: "invalid" });
+    await expect(agentPatch({ "gains.ki": 2, "gains.kp": 5 }, old)).rejects.toMatchObject({ code: "stale" });
+    expect(admit).not.toHaveBeenCalled();
+    await expect(agentPatch({ "gains.ki": 2, "gains.kp": 5 })).rejects.toMatchObject({ code: "refused", message: "gains.ki, gains.kp: too stiff" });
+    await expect(agentPatch({ "gains.ki": 2, "gains.kp": 0.9 })).rejects.toMatchObject({ code: "refused", message: "gains.kp is controlled by strip" });
+    expect([session.state.gains, now(), seen.length, ran.mock.calls.length]).toEqual([{ kp: 0.5, ki: 1, kd: 0 }, rev, told, 0]);
+    strip.abort();
+  });
+
+  it("goes in force as the session admits it, also from a whole-field write", async () => {
+    session.onAdmit((next) => next.gains.kp > 1 ? { ...next, gains: { ...next.gains, kp: 1 } } : next);
+    expect(await patch({ "gains.kp": 5 })).toMatchObject({ set: { "gains.kp": 1 } });
+    window.emit(topic.setState("split-tracking"), { key: "gains", value: { kp: 7, ki: 2, kd: 0 }, edit: 3 });
+    await flush();
+    expect(seen.at(-1)).toEqual({ key: "gains", value: { kp: 1, ki: 2, kd: 0 }, edit: 3 });
+  });
+
+  it("answers a revision its caller can go on from, though a watcher set the value again", async () => {
+    session.onState((_key, _value, by) => session.state.gains.kp > 1 && session.setState("gains", { ...session.state.gains, kp: 1 }, by));
+    const answer = session.invokeCommand("patch", { set: { "gains.kp": 3 }, base: now() }, { by: peer("strip") }) as { rev: number };
+    expect(answer).toMatchObject({ set: { "gains.kp": 1 } });
+    session.invokeCommand("patch", { set: { "gains.kp": 0.4 }, base: answer.rev }, { by: peer("strip") });
+    expect(session.state.gains.kp).toBe(0.4);
   });
 
   it("answers with what a watcher made of it", async () => {
@@ -267,17 +286,17 @@ describe("a path the caller did not name", () => {
   it("is answered, watched and shown when the session changed it too", () => {
     const pair = new ServerSession("pair", contract), watched = vi.fn();
     pair.onState(watched);
-    expect(pair.accept(OPERATOR, { low: 12 })).toEqual({ rev: 1, set: { low: 12, high: 12 } });
+    expect(pair.write(OPERATOR, { low: 12 })).toEqual({ rev: 1, set: { low: 12, high: 12 } });
     expect(watched.mock.calls).toEqual([["low", 12, OPERATOR], ["high", 12, OPERATOR]]);
-    expect(pair.accept(OPERATOR, { low: 3 })).toEqual({ rev: 2, set: { low: 3 } });
+    expect(pair.write(OPERATOR, { low: 3 })).toEqual({ rev: 2, set: { low: 3 } });
   });
   it("refuses the patch whole when another caller claimed it", async () => {
     const pair = new ServerSession("pair", { ...contract, claimable: ["high"] }), stop = new AbortController();
     void (pair.invokeCommand("claim", { paths: ["high"] }, { by: peer("strip"), signal: stop.signal, progress() {} }) as Promise<unknown>).catch(() => {});
-    expect(() => pair.accept(OPERATOR, { low: 12 })).toThrow("high is controlled by strip");
+    expect(() => pair.write(OPERATOR, { low: 12 })).toThrow("high is controlled by strip");
     expect(pair.state).toMatchObject({ low: 0, high: 10 });
     stop.abort();
-    pair.accept(OPERATOR, { low: 12 });
+    pair.write(OPERATOR, { low: 12 });
   });
   it("is corrected in the window that wrote it", async () => {
     const pair = new ServerSession("pair", contract), [a, b] = createEndpointPair(), got: unknown[] = [];
@@ -298,7 +317,7 @@ it("followState tells the whole state, then every change with who made it, and n
   await patch({ "gains.kp": 1 });
   await agentPatch({ "gains.ki": 2 });
   session.setState("serials", { L: "1" });
-  session.onState((key) => { if (key === "tile") throw new Error("no"); });
+  session.onAdmit((next) => { if (next.tile.w === 99) throw new Error("no"); return next; });
   await patch({ "tile.w": 99 }).catch(() => {});
   end();
   await patch({ "gains.kd": 3 });

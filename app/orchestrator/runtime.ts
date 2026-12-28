@@ -75,9 +75,6 @@ function needBase(base: unknown): asserts base is number {
   if (!Number.isInteger(base) || base as number < 0)
     throw new AgentError("invalid", "The patch of a peer or the Agent needs the revision it is based on, a whole number");
 }
-let undoes = false;
-/** True while watchers put back what a refused patch had changed: nothing in it is a command. */
-export const undoing = () => undoes;
 /** Who set what no caller did. */
 export const SESSION = "session";
 export type Author = Caller | typeof SESSION;
@@ -96,7 +93,7 @@ const STATE_COMMANDS: readonly ConnectorCommand[] = [
   },
 ];
 const MAX_CLAIMED_PATHS = 64;
-interface StateChange<C extends Contract> { rev: number; paths: string[]; keys: string[]; previous: StateOf<C> }
+interface StateChange { rev: number; paths: string[]; keys: string[] }
 const keysOf = (paths: string[]) => [...new Set(paths.map(path => path.split(".", 1)[0]!))];
 
 /** Before main attaches the connector, no accessory exists. */
@@ -153,8 +150,6 @@ export class ServerSession<C extends Contract> {
   private revision = 0;
   /** Who last set each path, and at which revision. */
   private readonly setBy = new Map<string, { rev: number; by: Caller }>();
-  /** What watchers set is told after the change they answer to. */
-  private untold: (() => void)[] | null = null;
   private readonly claims = new Claims((claims) => {
     this.statusSnapshot.claims = claims;
     this.broadcastStatus();
@@ -202,6 +197,7 @@ export class ServerSession<C extends Contract> {
   private exposeFn?: SessionDefinition<C>["expose"];
   private movingCommands: SessionDefinition<C>["moves"] = [];
   private readonly stateWatchers = new Set<StateWatcher>();
+  private admitFn?: SessionDefinition<C>["admit"];
   private frameTransport: FrameTransport | null = null;
   private activateFn?: () => void | Promise<void>;
   private openedFn?: (error: string | null) => void;
@@ -232,7 +228,7 @@ export class ServerSession<C extends Contract> {
     this.commands.set("patch", ({ set, base }: PatchRequest, ctx) => {
       const by = callerOf(ctx);
       if (by !== OPERATOR) needBase(base);
-      return this.accept(by, set, base);
+      return this.write(by, set, base);
     });
     this.commands.set("claim", ({ paths }: { paths: string[] }, ctx) => this.claim(callerOf(ctx), paths, ctx));
   }
@@ -266,6 +262,12 @@ export class ServerSession<C extends Contract> {
   /** React to a caller changing an authoritative state field. */
   onState(fn: StateWatcher): this {
     this.stateWatchers.add(fn);
+    return this;
+  }
+
+  /** Limits that need more than the contract: see `SessionDefinition.admit`. */
+  onAdmit(fn: SessionDefinition<C>["admit"]): this {
+    this.admitFn = fn;
     return this;
   }
 
@@ -353,12 +355,8 @@ export class ServerSession<C extends Contract> {
     if (author !== SESSION) for (const path of this.changed(String(key), value, this.state)) this.setBy.set(path, { rev, by: author });
     this.state[key] = value;
     const by = author === SESSION ? undefined : author.name;
-    const tell = () => {
-      this.agentEmit({ kind: "state", revision: rev, by, key, value });
-      for (const ch of this.subscribers.keys()) this.emitState(ch, String(key), value);
-    };
-    if (this.untold) this.untold.push(tell);
-    else tell();
+    this.agentEmit({ kind: "state", revision: rev, by, key, value });
+    for (const ch of this.subscribers.keys()) this.emitState(ch, String(key), value);
   }
 
   /** The paths of `key` at which `value` differs from what `previous` holds. */
@@ -366,21 +364,10 @@ export class ServerSession<C extends Contract> {
     return pathsOf(this.contract.state[key], value, key).flatMap(([path, now]) => sameValue(now, valueAt(previous, path)) ? [] : [path]);
   }
 
-  /** Runs `fn` and holds back what it sets until the returned call. */
-  private heldBack(fn: () => void): () => void {
-    const untold: (() => void)[] = this.untold = [];
-    try {
-      fn();
-    } finally {
-      this.untold = null;
-    }
-    return () => untold.forEach(tell => tell());
-  }
-
   /** The one way in for what a caller sets. A peer's patch based on `base` is refused whole
    *  when one of its paths was set after that; the operator's never is.
    *  spec: docs/spec/orchestration/orchestrator-protocol.md#patch */
-  accept(by: Caller, set: Record<string, unknown>, base?: number): PatchAnswer {
+  write(by: Caller, set: Record<string, unknown>, base?: number): PatchAnswer {
     if (!set || typeof set !== "object" || Array.isArray(set)) throw new AgentError("invalid", "A patch is an object of values by path");
     const paths = Object.keys(set);
     let next = this.state;
@@ -399,33 +386,14 @@ export class ServerSession<C extends Contract> {
     }
     if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
 
-    const change = this.take(by, next, paths);
-    const ran: [key: string, fn: StateWatcher][] = [];
-    let refusal: { error: unknown } | null = null;
-    const tell = this.heldBack(() => {
-      try {
-        for (const key of change.keys)
-          for (const fn of this.stateWatchers) {
-            fn(key, this.state[key], by);
-            ran.push([key, fn]);
-          }
-      } catch (error) {
-        refusal = { error };
-        this.undo(by, change, ran);
-      }
-    });
-    if (!refusal) this.publish(by, change);
-    tell();
-    if (refusal) throw new AgentError("refused", `${paths.join(", ")}: ${errorLine((refusal as { error: unknown }).error)}`, 422);
-    return { rev: change.rev, set: Object.fromEntries(change.paths.map(path => [path, valueAt(this.state, path)])) };
-  }
-
-  /** Puts the state back, and what the watchers that had run made of it. */
-  private undo(by: Caller, { keys, previous }: StateChange<C>, ran: [key: string, fn: StateWatcher][]): void {
-    for (const key of keys) (this.state as any)[key] = previous[key];
-    undoes = true;
-    for (const [key, fn] of ran) reportThrow(`${this.name}.${key}`, () => fn(key, this.state[key], by));
-    undoes = false;
+    const { rev, paths: changed, keys } = this.take(by, next, paths);
+    try {
+      for (const key of keys) for (const fn of this.stateWatchers) fn(key, this.state[key], by);
+    } catch (error) {
+      throw new AgentError("failed", `${paths.join(", ")}: ${errorLine(error)}`, 500);
+    }
+    // A watcher may have set one of them again.
+    return { rev: Math.max(rev, ...changed.map(path => this.setBy.get(path)!.rev)), set: Object.fromEntries(changed.map(path => [path, valueAt(this.state, path)])) };
   }
 
   private refuseStale(paths: string[], base: number): void {
@@ -436,19 +404,25 @@ export class ServerSession<C extends Contract> {
     }
   }
 
-  /** Makes `next` the state, normalised and numbered; refused whole when it touches a path another caller claimed. */
-  private take(by: Caller, next: StateOf<C>, named: string[]): StateChange<C> {
-    const previous = { ...this.state };
-    const state: StateOf<C> = this.contract.normalise?.(next, previous) ?? next;
-    const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key => this.changed(key, state[key], previous));
-    const paths = [...new Set([...named, ...changed])];
-    this.claims.check(by, paths);
-    const keys = keysOf(paths);
-    for (const key of keys) (this.state as any)[key] = state[key];
-    return { rev: ++this.revision, paths, keys, previous };
+  /** What a caller asked for, within the limits; it changes nothing, and may refuse. */
+  private admit(next: StateOf<C>, previous: StateOf<C>, named: string[]): StateOf<C> {
+    const normal: StateOf<C> = this.contract.normalise?.(next, previous) ?? next;
+    try {
+      return this.admitFn?.(normal, previous) ?? normal;
+    } catch (error) {
+      throw new AgentError("refused", `${named.join(", ")}: ${errorLine(error)}`, 422);
+    }
   }
 
-  private publish(by: Caller, { rev, paths, keys }: StateChange<C>, shown?: { ch: Channel; key: string; value: unknown }): void {
+  /** Makes `next` the state, admitted and numbered, and tells everyone but the window that `shown` it
+   *  already; refused whole when it touches a path another caller claimed. */
+  private take(by: Caller, next: StateOf<C>, named: string[], shown?: { ch: Channel; key: string; value: unknown }): StateChange {
+    const previous = { ...this.state }, state = this.admit(next, previous, named);
+    const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key => this.changed(key, state[key], previous));
+    const paths = [...new Set([...named, ...changed])], keys = keysOf(paths);
+    this.claims.check(by, paths);
+    const rev = ++this.revision;
+    for (const key of keys) (this.state as any)[key] = state[key];
     for (const path of paths) this.setBy.set(path, { rev, by });
     for (const key of keys) {
       const value = this.state[key];
@@ -456,6 +430,7 @@ export class ServerSession<C extends Contract> {
       for (const ch of this.subscribers.keys())
         if (ch !== shown?.ch || key !== shown.key || value !== shown.value) this.emitState(ch, key, value);
     }
+    return { rev, paths, keys };
   }
 
   private statePatch(ch: Channel, key: string, value: unknown): StatePatch {
@@ -673,7 +648,7 @@ export class ServerSession<C extends Contract> {
   agentPatchState(set: Record<string, unknown>, base?: unknown): unknown {
     needBase(base);
     const single = Object.entries(set ?? {}).flatMap(([path, value]) => pathsOf(valueAt(this.contract.state, path), value, path));
-    const answer = this.accept(AGENT, Object.fromEntries(single), base);
+    const answer = this.write(AGENT, Object.fromEntries(single), base);
     return { ...this.agentSnapshot() as object, set: answer.set };
   }
 
@@ -746,24 +721,20 @@ export class ServerSession<C extends Contract> {
         if (!seen) this.edits.set(ch, seen = new Map());
         seen.set(key, edit);
       }
-      let change: StateChange<C>;
+      let change: StateChange;
       try {
-        change = this.take(OPERATOR, { ...this.state, [key]: value }, [key]);
+        // The writer already shows its value, and an echo of it could arrive after its next edit.
+        change = this.take(OPERATOR, { ...this.state, [key]: value }, [key], { ch, key, value });
       } catch (error) {
         report(this.name, errorLine(error));
         return this.emitState(ch, key, this.state[key]);
       }
-      const tell = this.heldBack(() => {
-        for (const changed of change.keys)
-          for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed], OPERATOR));
-      });
-      // The writer already shows its value, and an echo of it could arrive after its next edit.
-      this.publish(OPERATOR, change, { ch, key, value });
-      tell();
+      for (const changed of change.keys)
+        for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed], OPERATOR));
     });
     ch.handle(topic.patch(this.name), ({ set, base }: PatchRequest) => {
       permit?.(this.name, { write: Object.keys(set ?? {}).join(", ") });
-      return this.accept(OPERATOR, set, base);
+      return this.write(OPERATOR, set, base);
     });
     ch.handle(topic.takeOver(this.name), ({ paths }: { paths: string[] }) => {
       permit?.(this.name, { write: paths.join(", ") });
@@ -906,7 +877,10 @@ export interface SessionDefinition<C extends Contract> {
   ): Partial<Record<keyof CommandsOf<C> & string, string | null>>;
   /** Commands that move hardware; a connector UI asks before it runs one. */
   moves?: readonly (keyof CommandsOf<C> & string)[];
-  /** Per-key reaction to a caller changing authoritative state. */
+  /** The state a caller's write would make, within limits only the session knows; the contract's
+   *  `normalise` ran before. It changes nothing; a throw refuses the write whole. */
+  admit?(next: StateOf<C>, previous: StateOf<C>): StateOf<C>;
+  /** Per-key reaction to a caller changing authoritative state: its value is in force already. */
   watch?: {
     [K in keyof StateOf<C>]?: (value: StateOf<C>[K], key: K, by: Caller) => void;
   };
@@ -925,6 +899,7 @@ export function defineSession<C extends Contract>(
     const watch = def.watch;
     session.onState((key, value, by) => (watch as any)[key]?.(value, key, by));
   }
+  if (def.admit) session.onAdmit(def.admit);
   if (def.activate) session.onActivate(def.activate);
   if (def.idle) session.onIdle(def.idle);
   if (def.busy) session.onBusyCheck(def.busy);

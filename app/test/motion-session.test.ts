@@ -262,16 +262,15 @@ describe("openMotionLease with the output off", () => {
     await session.release();
   });
 
-  it("a watcher that puts back a refused patch is no command: it ends no halt", async () => {
-    const { session, halt, lease } = await opened(), app = new ServerSession("app", defineContract({ state: { on: true, note: 0 }, telemetry: {}, frames: [] as const, commands: {} }));
+  it("a refused write ends no halt; one that is taken does", async () => {
+    const { session, halt } = await opened(), app = new ServerSession("app", defineContract({ state: { verge: 0 }, telemetry: {}, frames: [] as const, commands: {} }));
     halt();
     h.permitted = true;
-    lease.follow.mockClear();
-    app.onState((key, value) => { if (key === "on" && value) session.steerable(); });
-    app.onState((key, value) => { if (key === "on" && !value) throw new Error("no"); });
-    expect(() => app.accept(OPERATOR, { on: false })).toThrow();
+    app.onAdmit((next) => { if (next.verge > 1) throw new Error("too near"); return next; });
+    app.onState(() => session.steerable());
+    expect(() => app.write(OPERATOR, { verge: 2 })).toThrow("too near");
     expect(session.halted).toBe(true);
-    session.steerable();
+    app.write(OPERATOR, { verge: 1 });
     expect(session.halted).toBe(false);
     await session.release();
   });

@@ -16,7 +16,6 @@ import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } fr
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
-import { undoing } from "./runtime.js";
 import type { Eye } from "@lib/eyes";
 
 export interface LeaseCalibration {
@@ -272,10 +271,10 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     get halted() {
       return halted;
     },
-    steerable: (eye = "both") => resending || undoing() ? !halted : command(eyesOf(eye), true),
+    steerable: (eye = "both") => resending ? !halted : command(eyesOf(eye), true),
     follow(eye, target, commanded = true) {
       const eyes = eyesOf(eye);
-      if (!aimable() || !(resending || !commanded || undoing() ? !halted : command(eyes, false))) return false;
+      if (!aimable() || !(resending || !commanded ? !halted : command(eyes, false))) return false;
       const moving = eyes.filter(e => !resting.has(e) && (!resending || resending.includes(e)));
       if (moving.length === eyes.length) return follower.follow(lease, eye, target);
       if (!moving.length) return false;
