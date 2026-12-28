@@ -30,8 +30,9 @@ try {
     else if (!NO_RIG.includes(name)) rig ??= await start(out);
     const t0 = Date.now(), before = failed;
     const row = (what, ok, detail = "") => { if (!ok) failed++; say(`${ok ? "PASS" : "FAIL"}  ${name}: ${what}  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`); };
+    const skip = (what, why) => say(`SKIP  ${name}: ${what}  ${why}`);
     try {
-      await (await import(`./apps/${name}.mjs`)).default({ row, out, profile: rig?.profile, eye: (app, label = app) => picture(app, join(out, `${label}.jpg`)) });
+      await (await import(`./apps/${name}.mjs`)).default({ row, skip, out, profile: rig?.profile, eye: (app, label = app) => picture(app, join(out, `${label}.jpg`)) });
     } catch (error) { row("ran to its end", false, String(error.message ?? error).slice(0, 300)); }
     if (rig) await close().catch((error) => row("closed", false, error.message));
     say(`----  ${name}: ${failed === before ? "PASS" : "FAIL"}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);

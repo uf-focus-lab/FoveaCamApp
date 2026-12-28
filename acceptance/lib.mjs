@@ -110,15 +110,15 @@ export const hub = () => new URL("/connect", base.replace(/^http/, "ws")).href;
 export const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
 /** One app, open and ready; one that waits for a choice is ready only after it (`chooses`). `direct`:
- *  the app before it is not closed, the launch switches. */
-export async function open(id, { session = id, chooses = false, direct = false } = {}) {
+ *  the app before it is not closed, the launch switches. `held`: its opening is to fail, and `reason` says why. */
+export async function open(id, { session = id, chooses = false, direct = false, held = false } = {}) {
   if (!direct) await close();
   const from = performance.now();
   const { instance, ready, reason } = await request("POST", `/apps/${id}/launch`, {});
-  if (!ready && reason && reason !== "It is still opening.") throw new Error(`${id} did not open: ${reason}`);
+  if (!held && !ready && reason && reason !== "It is still opening.") throw new Error(`${id} did not open: ${reason}`);
   const at = (name) => `/instances/${instance}/sessions/${name}`;
   const app = {
-    instance,
+    instance, reason,
     openMs: performance.now() - from,
     since: () => performance.now() - from,
     snapshot: (name = session) => request("GET", at(name)),
@@ -159,6 +159,7 @@ export async function open(id, { session = id, chooses = false, direct = false }
     cameras: async () => [...new Set(Object.entries((await app.command("perfSnapshot", undefined, "system")).workloads)
       .filter(([node, { inputs }]) => /^camera\/[^/]+\/./.test(node) && Object.values(inputs ?? {}).some(({ count }) => count > 0)).map(([node]) => node.split("/")[1]))],
   };
+  if (held) return app;
   for (let seen; !(seen = await app.snapshot()).active || seen.status?.progress || (!chooses && !seen.telemetry.ready); await sleep(25)) if (app.since() > 15_000) throw new Error(`${id} is not ready after 15 s: ${JSON.stringify(seen.status)}`);
   app.readyMs = app.since();
   await app.until("telemetry.connected", Boolean, 5000, "controller");

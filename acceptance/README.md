@@ -31,6 +31,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | MirrorLink | rig | `write-path`: Auto vergence stopped by hand and by its timeout | no volt step above 0.5 V | `volt`, `vergence_dof` |
 | MirrorLink | rig | patch Verge while it tracks; hold, drag for 0.5 s, wait 1 s, release | the loop goes on from the value given, Shift stays | `vergence_dof` |
 | MirrorLink | rig | record, scan with Auto vergence engaged | the settings state the Verge flown | `set.verge` in the file |
+| MirrorLink | rig, eye | `mirror-link-views`: three patterns, Rectify on and off, Snake lock on, while it scans | every view's frames go on; no picture is blank | node counts, `mirror-link-<pattern>-<view>.jpg` |
 | MirrorLink, Verge slider | eye | right-click it while the loop tracks; press Stop while it still hunts | reset, then it converges again; no jump | the page, `volt` |
 | Multi-Fovea | rig | `multi-fovea`: tour two objects, add a ring, move one | visits go on, every exposure Ok | `rolling` |
 | Multi-Fovea | rig | output off, Start | refused | the command's reply |
@@ -45,6 +46,12 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Manual Control, Split Tracking, Disparity Scope, MirrorLink | rig | `visit-rig`: steer, reload the window; MirrorLink again while it scans | the same process, no volt step, the scan goes on | `instances`, `volt`, `perf.motion` |
 | Manual Control, MirrorLink scanning | rig | crash the page while it records | mirrors disarmed, Welcome back, the file reads back | `instanceExits`, the file |
 | Split Tracking, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller | the launch, `instanceExits` |
+| Manual Control, Split Tracking, MirrorLink, Disparity Scope | rig | `halt`: output off, on; wait; name one eye, then the other | nothing moves by itself; the other eye within 0.05 V until it is named | `volt` |
+| Manual Control | rig | `planner-edge`: each eye from 0 V to its edge on X, Y and the corners, in both profiles | there within 120 ms, within 0.05 V, no fault, no clamp; skipped where the core has no `edgeVolts` | the motion stream's `poseAt`, `probe` |
+| Manage Cameras | rig | `moved-apps`: close it in a trigger test of the foveas | every camera runs free | frame counts |
+| Multi-Fovea | rig | close it while it tours and records | disarmed and released, the file reads back | `instanceExits`, the file |
+| Mirror Dynamics | rig, eye | close it as far on as the light lets it: Scan needs one LED in a dim room | disarmed and released, every camera runs free; the row names the step | `step`, frame counts |
+| Seven apps on the rig | rig | another process holds a fovea; open; it lets go; Retry | the failure is named, then it opens | `status`, `ready` |
 | Any two apps | eye | switch while the first one's output is on | the closing window does not flash "Mirror output is off" | the window |
 | Manual Control | rig | `kills`: close its window, kill its process, three times each; quit | acked, or `died` and the janitor disarms; Reopen starts it with the output off | `instanceExits` |
 | Any app | eye | open it while another program has the controller; free it; Home; open again | the failure is named, then it opens | the page |
@@ -65,6 +72,8 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 |---|---|
 | Any session or node | `every-app-opens`, that app |
 | State, commands, claims | `write-path`, `measure-writes` |
+| Halt, steering, planner limits | `halt`, `planner-edge`, `write-path` |
+| How an app opens and closes | `moved-apps`, `visit-rig`, `kills` |
 | MirrorLink's scan or vergence | `mirror-link`, `mirror-link-edges`, `write-path` |
 | Process, window or switch | `visits`, `opens`, `visit-rig`, `kills` |
 | Motion, firmware, controller | `mirror-link`, `multi-fovea`, `manual-control`, Mirror Dynamics |
@@ -73,6 +82,19 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Recorder, file format | `mirror-link`, `manual-control`, Viewer |
 | Window, view | `opens`, its pictures |
 | Release | everything |
+
+## A checkpoint of several heads
+
+One checkout is built per head, and this folder runs against each: `FOVEA_CHECKOUT=<checkout> node acceptance/run.mjs <scripts>`. A row that needs more than a head has prints `SKIP` and why. Stop at the first head that fails. The minutes are estimates until a run prints its own.
+
+| Order | Head | Scripts | Minutes |
+|---|---|---|---|
+| 1 | `step4/write-path` | every script but `planner-edge`, `halt`, `mirror-link-views`, `moved-apps` | 16 |
+| 2 | `step5/app-shape` | `visits opens mirror-link mirror-link-edges mirror-link-views write-path measure-writes moved-apps multi-fovea calibrate-drift` | 16 |
+| 3 | `step6/planner-edge` | `planner-edge manual-control mirror-link` | 4 |
+| 4 | `step6/halt-once` | `halt write-path disparity-scope split-tracking` | 5 |
+
+Compare the seconds per script, and the figures of `measure-writes` and of `mirror-link`'s drags, between 1 and 2. The merged head then takes every script, about 27 minutes.
 
 ## Missing from the Agent API
 
@@ -85,6 +107,7 @@ The scripts do all but the simulated rig through trusted code, `/execute/main` o
 | A simulated rig for a development launch | the no-rig row; the rig rows without the rig | `FOVEA_DATA_PATH_RIG=sim`: the fake cameras and `fovea-fw-sim` of `app/test/visit-leaks/host.ts` |
 | Reload a window, or crash its page | `visit-rig` | none: a fault put in on purpose |
 | How a process ended | `visit-rig`, `kills` | `GET /exits`: the main process's record |
+| The motion stream's limits, poses and clamps | `planner-edge` | `limits` per lane in the controller's `motion` telemetry |
 | Move a control on the page | `measure-writes` | none: a patch by the Agent skips the window's own channel |
 | When each message came | `measure-writes` | the worst gap per topic in `perfSnapshot`'s control meter |
 | Reopen after a crash | `kills` | none new: launch the same app again, if it may replace a dead instance |
