@@ -1,9 +1,10 @@
 # A warm rig host
 
-Status: **deferred** until opening each camera once is measured on the rig and sessions are made per
-visit ([stream-graph step 7](../spec/orchestration/stream-graph.md)). Two parts that hold without a
-warm host are built: [an open opens each camera once](../spec/orchestration/orchestrator-runtime.md#registry),
-and [a drain ends with a verdict](../spec/application/windows.md#instances).
+Status: **rejected**. [One process hosts one visit of one app](../spec/orchestration/sessions.md#visit),
+so what a visit leaves behind ends with its process, and nothing has to prove it gone. Two parts that
+hold without a warm host are built: [an open opens each camera once](../spec/orchestration/orchestrator-runtime.md#registry),
+and [a drain ends with a verdict](../spec/application/windows.md#instances). The rest is kept as the record
+of what was measured.
 
 Today every app gets a new orchestrator process. Cameras are opened again, about 4.3 s pass
 before the streams start on the rig (table below), and MAIN holds the next app back until the old process is
@@ -128,8 +129,8 @@ came back empty in every visit, but nothing checks them.
 
 ## Soak {#soak}
 
-`app/test/warm-switch-soak.mjs` runs the production bundle with synthetic cameras and the simulated
-firmware, and visits every app in rotation in one process.
+The soak ran the production bundle with synthetic cameras and the simulated firmware, and visited every
+app in rotation in one process. Its successor, `app/test/visit-leaks.mjs`, gives each app its own.
 
 500 visits, 2026-12-26, 10 min, every visit from an app that had shown its picture or its first screen:
 

@@ -1,10 +1,11 @@
-// Opens, uses and ends apps, each in a process of its own, and says what each leaves behind. No hardware.
-//   node test/warm-switch-soak.mjs [<app>,<app>...]      from app/; every app without a list
+// A leak detector: opens, uses and ends apps, each in a process of its own, and says what each
+// leaves behind before that process ends. No hardware.
+//   node test/visit-leaks.mjs [<app>,<app>...]      from app/; every app without a list
 //   BRIEF=1 measures nothing (acceptance/apps/every-app-opens.mjs); NO_CONTROLLER=1 only opens
 //   FOUND=armed  every open finds the foveas as a killed scan left them; FOUND=stuck: and they stay so;
 //   FOUND=refusing: only the right one, and it stays so; FOUND=held: another program holds the right one
 //   JOBS=<n>  processes at a time, 3
-// spec: docs/proposals/warm-host.md#soak
+// spec: docs/spec/orchestration/sessions.md#visit
 
 import { build } from "esbuild";
 import { spawn } from "node:child_process";
@@ -14,7 +15,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { generateAgentContracts } from "../scripts/generate-agent-contracts.mjs";
 
-const app = resolve(import.meta.dirname, ".."), dir = join(app, "node_modules/.cache/warm-switch-soak");
+const app = resolve(import.meta.dirname, ".."), dir = join(app, "node_modules/.cache/visit-leaks");
 /** Calibrate Dynamics opens no camera before its rig checks are done. */
 const APPS = ["single-capture", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
   "calibrate-intrinsic", "calibrate-drift", ...(process.env.BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"];
@@ -29,7 +30,7 @@ rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
 await build({
-  entryPoints: { orchestrator, "capture-worker": capture, "vision-worker": vision, "calibrate-dynamics-frame-worker": frames, "calibrate-rig-solver-worker": solver, host: "test/warm-host/host.ts" },
+  entryPoints: { orchestrator, "capture-worker": capture, "vision-worker": vision, "calibrate-dynamics-frame-worker": frames, "calibrate-rig-solver-worker": solver, host: "test/visit-leaks/host.ts" },
   absWorkingDir: app, outdir: dir, bundle: true, platform: "node", format: "esm", external, logLevel: "error",
   alias: Object.fromEntries(Object.entries(alias).map(([name, path]) => [name, join(app, path)])),
 });

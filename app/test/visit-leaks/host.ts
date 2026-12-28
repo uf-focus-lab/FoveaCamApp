@@ -1,7 +1,7 @@
-// The production orchestrator bundle in one node process, as a warm host would run it:
+// The production orchestrator bundle in one node process:
 // Aravis's fake camera under three serials, the firmware simulator as the controller, and
 // this file as MAIN and as every app window. Prints one JSON line per app visit.
-// Run by ../warm-switch-soak.mjs. spec: docs/proposals/warm-host.md#soak
+// Run by ../visit-leaks.mjs. spec: docs/spec/orchestration/sessions.md#visit
 
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -156,7 +156,7 @@ const portPair = () => { const a = new Port(), b = new Port(); a.peer = b; b.pee
 
 let windows = 0;
 function openWindow(session: string) {
-  const windowId = `soak-${++windows}`, [mine, theirs] = portPair(), [rings] = portPair();
+  const windowId = `visit-${++windows}`, [mine, theirs] = portPair(), [rings] = portPair();
   toHost({ type: "channel:connect", windowId, caller: { class: "app", app: FOVEA_APP } }, [theirs, rings]);
   const channel = new Channel({ post: (d) => mine.postMessage(d), onMessage: (cb) => mine.on("message", (e) => cb(e.data)), close: () => mine.close() });
   const state: Record<string, any> = {}, telemetry: Record<string, any> = {};
@@ -257,7 +257,7 @@ async function idling(ms: number) {
 }
 const snapshots = async () => Object.fromEntries((await agent({ kind: "sessions" }) as { name: string }[]).map((s) => [s.name, s]));
 
-// ---- the soak -----------------------------------------------------------------------------
+// ---- the visit ----------------------------------------------------------------------------
 
 process.parentPort = parent as never;
 // As MAIN has them from the Welcome window's probe.

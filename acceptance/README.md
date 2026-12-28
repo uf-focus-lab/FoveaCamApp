@@ -63,5 +63,5 @@ The scripts do the first two through `/execute/main`, trusted code. Most rows fi
 |---|---|---|
 | Close an app | all rig rows | `DELETE /instances/{id}`: drain as its window's close does, answer when it is gone |
 | A picture of a window | six eye rows | `GET /instances/{id}/picture`: a JPEG of the app's window |
-| A simulated rig for a development launch | the no-rig row; the rig rows without the rig | `FOVEA_DATA_PATH_RIG=sim`: the fake cameras and `fovea-fw-sim` of `app/test/warm-host/host.ts` |
+| A simulated rig for a development launch | the no-rig row; the rig rows without the rig | `FOVEA_DATA_PATH_RIG=sim`: the fake cameras and `fovea-fw-sim` of `app/test/visit-leaks/host.ts` |
 | Reopen after a crash | one eye row | none new: launch the same app again, if it may replace a dead instance |

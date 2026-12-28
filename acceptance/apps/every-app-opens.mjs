@@ -17,7 +17,7 @@ const EXPECTED = /No controller connected$|exposures closer than the \d+ µs sen
 const LATE = "multi-fovea: Motion fault: Late: Trigger already fired";
 
 async function fly(env, ...apps) {
-  const { stdout } = await promisify(execFile)(process.execPath, [join(ROOT, "app/test/warm-switch-soak.mjs"), ...apps.length ? [apps.join()] : []],
+  const { stdout } = await promisify(execFile)(process.execPath, [join(ROOT, "app/test/visit-leaks.mjs"), ...apps.length ? [apps.join()] : []],
     { cwd: join(ROOT, "app"), env: { ...process.env, ...env, BRIEF: "1" }, maxBuffer: 1 << 26, timeout: 180_000 });
   return stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).filter(({ at }) => at === "visit");
 }
