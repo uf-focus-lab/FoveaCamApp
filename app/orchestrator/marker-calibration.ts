@@ -92,7 +92,7 @@ export function stopTriple(trackers: Roles<Tracker> | null): null {
   return null;
 }
 
-/** Retarget one live tracker to a new marker id ; the session owns its `targetId` state. */
+/** Retarget one live tracker to a new marker id; the session owns its `targetId` state. */
 export function retarget(trackers: Roles<Tracker> | null, role: Role, id: number): void {
   if (trackers) trackers[role].targetId = id;
 }

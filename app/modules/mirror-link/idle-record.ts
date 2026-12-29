@@ -14,7 +14,9 @@ export function createIdleRecord(motion: () => Pick<MotionSession, "lease"> | nu
   /** The still aim last sent to each eye; null when it has none. */
   const aims: Record<Eye, Point2d | null> = { L: null, R: null };
   let tell: (record: Idle) => void = () => {};
-  let told = "", sending = false;
+  let told = "";
+  /** Targets under way: until each has landed, the shortfall is of the next target and the aim of the last. */
+  let sending = 0;
 
   function now(): Idle {
     const lease = motion()?.lease;
@@ -37,20 +39,33 @@ export function createIdleRecord(motion: () => Pick<MotionSession, "lease"> | nu
 
   /** Sends these eyes a target, a still aim or a track (null), and answers as `follow` does. A refused one leaves the last. */
   function send(targets: Partial<Record<Eye, Point2d | null>>, follow: () => boolean): boolean {
-    sending = true;
+    sending++;
     try {
       const sent = follow();
       if (sent) Object.assign(aims, targets);
       return sent;
     } finally {
-      sending = false;
+      sending--;
+      changed();
+    }
+  }
+
+  /** `play` starts a scan on this eye, which then has no still aim; a refused one leaves the last. */
+  async function scan<T extends { refusal: unknown }>(eye: Eye, play: () => Promise<T>): Promise<T> {
+    sending++;
+    try {
+      const played = await play();
+      if (!played.refusal) aims[eye] = null;
+      return played;
+    } finally {
+      sending--;
       changed();
     }
   }
 
   return {
-    changed, send,
-    /** These eyes have no still aim any more: a scan took them, or they were halted. */
+    changed, send, scan,
+    /** These eyes have no still aim any more: they were halted or let go. */
     left(eyes: readonly Eye[] = EYES): void {
       for (const eye of eyes) aims[eye] = null;
       changed();

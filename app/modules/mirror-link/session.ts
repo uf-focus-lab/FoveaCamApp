@@ -232,7 +232,6 @@ async function openVisit(
     if (gainsChanged) gains.applySoon(() => scan.flies);
   }
 
-
   // --- chip decoders (spec §reader) ----------------------------------------
 
   const decoders = createDecoders({

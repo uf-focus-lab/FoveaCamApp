@@ -64,3 +64,18 @@ it("says each eye's aim beside it, and an aim that moved though both eyes reach 
   idle.left(["R"]);
   expect(told).toEqual([{ L: null, R: null }, AIM, { ...AIM, L: edge }, { L: edge, R: null }]);
 });
+
+it("says an eye a scan takes from past its edge has no aim, never that it reached it; a refused scan leaves it", async () => {
+  const { is, idle, told } = make(), start = (refusal: object | null) => idle.scan("L", async () => {
+    if (!refusal) is.short = { L: zero, R: zero };
+    idle.changed();
+    return { refusal };
+  });
+  is.short = { L: edge, R: zero };
+  idle.send(AIM, () => true);
+  told();
+  await start({});
+  expect(told()).toEqual([]);
+  await start(null);
+  expect(told()).toEqual([[null, zero]]);
+});

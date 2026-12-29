@@ -181,6 +181,20 @@ describe("MirrorLink's settings", () => {
     expect(saved().zigzag_amp_manual).toEqual({ L: none, R: none });
   });
 
+  it.each([true, false])("keep the amplitudes set by hand in one write with the link (%s), also on disk", (linked) => {
+    const { state, settings, write, saved } = make();
+    settings.takeDefaults(FOV);
+    write("scan_synced", !linked);
+    const own = { ...state.scan_profiles.R, scan_amp: .7, zigzag_amp_x: 1.7 };
+    // Both are in the state before the first watcher hears of either.
+    state.scan_profiles = { L: state.scan_profiles.L, R: own };
+    write("scan_synced", linked);
+    write("scan_profiles", state.scan_profiles);
+    expect(state.scan_profiles.R).toMatchObject({ scan_amp: .7, zigzag_amp_x: 1.7 });
+    expect(state.scan_profiles.L.scan_amp === .7).toBe(linked);
+    expect(saved()).toMatchObject({ scan_amp_manual: true, zigzag_amp_manual: { L: { zigzag_amp_x: linked }, R: { zigzag_amp_x: true } } });
+  });
+
   it("split into two copies, and link again from the side named", () => {
     const { state, settings, write, scan, saved } = make();
     scan({ L: { scan_hz: 22.2 } });

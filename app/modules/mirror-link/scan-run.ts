@@ -58,7 +58,7 @@ const START_LEAD_NS = 30_000_000n;
 export interface ScanRunDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "telemetry" | "stateRevision">;
   pose: Pick<Pose, "eyeCenter" | "aim" | "tracked">;
-  idle: Pick<IdleRecord, "left">;
+  idle: Pick<IdleRecord, "scan">;
   settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate" | "takeLimits">;
   drawing: Pick<Drawing, "refusals" | "setRefusal" | "drawSoon" | "drawScanGeometry">;
   vergence: Pick<VergenceRun, "flown" | "stay" | "sync" | "stopAutomatic">;
@@ -255,11 +255,10 @@ export function createScanRun(deps: ScanRunDeps) {
         const plan = plans[side];
         const center = eyeCenter(side);
         const anchorNs = lane.anchorFor(side, plan, referenceNs);
-        const played = await lane.play(side, plan, center, { phaseAnchorNs: anchorNs }, null);
+        const played = await deps.idle.scan(side, () => lane.play(side, plan, center, { phaseAnchorNs: anchorNs }, null));
         setRefusal(side, played.refusal);
         if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
         streamed = true;
-        deps.idle.left([side]);
         drawn[side] = { applied: played.applied, center, anchorNs };
       }
       deps.wiring.holdCameras();

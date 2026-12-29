@@ -102,16 +102,22 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     setScanProfiles({ L: limit("L"), R: limit("R") }, by);
   }
 
-  /** Takes a write of `scan_profiles`, the operator's or an accessory's. */
-  function editScanProfiles(written: Record<Eye, ScanProfile>, by: Author): void {
+  /** What a write of `scan_profiles` asks for, and whose linked eyes share. An amplitude it changes is set by hand. */
+  function readWritten(written: Record<Eye, ScanProfile>): { next: Record<Eye, ScanProfile>; eye: Eye } {
     const before = normalized(profiles), next = normalized(written);
     for (const side of EYES) {
       for (const key of ZIGZAG_AMPLITUDE_KEYS)
         if (next[side][key] !== before[side][key]) zigzagAmplitudeManual[side][key] = true;
       if (next[side].scan_amp !== before[side].scan_amp) amplitudeManual = true;
     }
+    return { next, eye: changedEye(next, before) };
+  }
+
+  /** Takes a write of `scan_profiles`, the operator's or an accessory's. */
+  function editScanProfiles(written: Record<Eye, ScanProfile>, by: Author): void {
+    const { next, eye } = readWritten(written);
     if (s.state.scan_synced) {
-      const eye = changedEye(next, before), manual = zigzagAmplitudeManual[eye];
+      const manual = zigzagAmplitudeManual[eye];
       zigzagAmplitudeManual = { L: { ...manual }, R: { ...manual } };
       acceptScanProfiles(splitScanProfiles(next[eye]), by);
     } else acceptScanProfiles(next, by);
@@ -270,7 +276,8 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
 
   const watch: SessionDefinition<typeof mirrorLink>["watch"] = {
     scan_synced(synced, _key, by) {
-      syncScanProfiles(synced, changedEye(normalized(s.state.scan_profiles), normalized(profiles)), by);
+      // The same patch may have written the profiles, whose own watcher comes later.
+      syncScanProfiles(synced, readWritten(s.state.scan_profiles).eye, by);
     },
     scan_profiles(written, _key, by) {
       editScanProfiles(written, by);

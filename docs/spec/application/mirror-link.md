@@ -295,6 +295,7 @@ per tick.
 `scan_phase` into `[0, 2π)` and every window through
 `clampWindow` (`0 ≤ w0 < w1 ≤ 1`, `w1 − w0 ≥ 0.005`). A mode outside
 `ellipse | zigzag | sawtooth` leaves the one before.
+**Named limit: a scripted scan amplitude past the lens range is refused by the planner (`Range`), not cut.**
 
 ## Scan lifecycle {#lifecycle}
 
