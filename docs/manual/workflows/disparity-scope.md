@@ -135,7 +135,7 @@ The drawer's columns, left to right:
   **disabled** (auto-vergence is already off there; the slider is the way
   back).
 
-  The **Loop** panel reads out live Status, Pan X / Y, Verge, commanded
+  The **Loop** panel reads out live Status, Pan X, Pan Y, Verge, commanded
   Distance and V-Shift. A warning glyph beside the status marks a refused
   mirror command or planner fault; hover it for the name. The ↺
   **reset** zeroes the loop state — under auto the eyes re-converge fresh;

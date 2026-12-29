@@ -574,8 +574,12 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
               icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span>
           </div>
           <div>
-            <span>Pan&nbsp;X&nbsp;/&nbsp;Y</span>
-            <span>{{ degrees(pidPanX).toFixed(3) }}&deg; / {{ degrees(pidPanY).toFixed(3) }}&deg;</span>
+            <span>Pan&nbsp;X</span>
+            <span>{{ degrees(pidPanX).toFixed(3) }}&deg;</span>
+          </div>
+          <div>
+            <span>Pan&nbsp;Y</span>
+            <span>{{ degrees(pidPanY).toFixed(3) }}&deg;</span>
           </div>
           <div><span>Verge</span><span>{{ degrees(pidVerge).toFixed(4) }}&deg;</span></div>
           <div>
