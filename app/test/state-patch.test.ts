@@ -68,15 +68,15 @@ describe("a patch", () => {
 
   it("is stale after a command set its value, by the command's caller, but not after what the session set later", async () => {
     let late = () => {};
-    session.command("setTrackerType", async ({ type }, ctx) => {
+    session.command("armCenter", async (_eye, ctx) => {
       session.setState("gains", { ...session.state.gains, kp: 0.9 }, callerOf(ctx));
       await new Promise<void>((resolve) => (late = resolve));
-      session.setState("tracker_type", type);
+      session.setState("tracker_type", "kcf");
     });
     const [a, b] = createEndpointPair(), server = new Channel(a), client = new Channel(b);
     session.attach(server);
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
-    const done = client.request(topic.command("split-tracking", "setTrackerType"), { type: "kcf" });
+    const done = client.request(topic.command("split-tracking", "armCenter"), { eye: "L" });
     await flush();
     await expect(agentPatch({ "gains.kp": 0.2 }, revision)).rejects.toMatchObject({ code: "stale", message: expect.stringContaining("the operator") });
     late();
@@ -181,8 +181,8 @@ it("a command's caller is the window that called, or whom its context names; wit
   expect(callerOf({ by: peer("strip") })).toEqual(peer("strip"));
   expect(() => callerOf({})).toThrow("needs to know its caller");
   const called = vi.fn();
-  session.command("setTrackerType", async (_type, ctx) => called(callerOf(ctx)));
-  await agent.request({ kind: "command", session: "split-tracking", command: "setTrackerType", argument: { type: "kcf" } });
+  session.command("armCenter", async (_eye, ctx) => called(callerOf(ctx)));
+  await agent.request({ kind: "command", session: "split-tracking", command: "armCenter", argument: { eye: "L" } });
   expect(called).toHaveBeenCalledWith({ kind: "agent", name: "Agent" });
 });
 
