@@ -14,17 +14,17 @@ it("the drift is what the marker's angle has over the mirror's raw angle, with t
   expect(markerDrift({ x: 0, y: 0 }, null, saved.L)).toBeNull();
 });
 
-it("Update takes the asked eyes that hold their marker, and leaves the others as saved", () => {
-  const both = { L: true, R: true };
-  expect(updatedDrifts("ALL", both, measured, saved)).toEqual(measured);
-  expect(updatedDrifts("L", both, measured, saved)).toEqual({ L: measured.L, R: saved.R });
-  expect(updatedDrifts("R", both, measured, saved)).toEqual({ L: saved.L, R: measured.R });
-  expect(updatedDrifts("ALL", { L: false, R: true }, measured, saved)).toEqual({ L: saved.L, R: measured.R });
+it("Update takes the asked eyes that were measured, and leaves the others as saved", () => {
+  expect(updatedDrifts("ALL", measured, saved)).toEqual(measured);
+  expect(updatedDrifts("L", measured, saved)).toEqual({ L: measured.L, R: saved.R });
+  expect(updatedDrifts("R", measured, saved)).toEqual({ L: saved.L, R: measured.R });
+  expect(updatedDrifts("ALL", { L: null, R: measured.R }, saved)).toEqual({ L: saved.L, R: measured.R });
 });
 
-it("backlog: Update of a locked eye without a wide marker stores null and erases the saved drift", () => {
-  const unseen = { L: markerDrift(null, { x: 0, y: 0 }, saved.L), R: measured.R };
-  expect(updatedDrifts("L", { L: true, R: true }, unseen, saved)).toEqual({ L: null, R: saved.R });
+it("Update with no asked eye measured stores nothing: a marker the wide camera does not see erases no drift", () => {
+  const unseen = markerDrift(null, { x: 0, y: 0 }, saved.L);
+  expect(updatedDrifts("ALL", { L: unseen, R: unseen }, saved)).toBeNull();
+  expect(updatedDrifts("L", { L: unseen, R: measured.R }, saved)).toBeNull();
 });
 
 it("the controller's steering is in force; the host's stands for it only where they agree or one is missing", () => {

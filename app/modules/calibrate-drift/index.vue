@@ -25,7 +25,7 @@ import CrossHair from "@src/graphics/CrossHair.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
-import { driftUpdatable } from "./drift-gate";
+import { driftUpdatable, noMarker } from "./drift-gate";
 import type { Point2d } from "core/Geometry";
 
 const app_config = await useAppConfig();
@@ -90,10 +90,10 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       </template>
       <template v-else>
         <div class="actions">
-          <UiButton :disabled="!updatable.L" title="Save the left drift" @click="update('L')">Save L</UiButton>
-          <UiButton variant="primary" :disabled="!updatable.L || !updatable.R" title="Save both drifts"
+          <UiButton :disabled="!updatable.L" :title="noMarker('L', telemetry.detection) ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
+          <UiButton variant="primary" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
-          <UiButton :disabled="!updatable.R" title="Save the right drift" @click="update('R')">Save R</UiButton>
+          <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
           <PendingWrites :count="pendingWrites" />
         </div>
         <Drift :drift="telemetry.saved.L">Saved L</Drift>
