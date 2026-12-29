@@ -13,8 +13,6 @@
 // `armTrigger`; `holdTriggeredCameras` composes both.
 // spec: docs/spec/application/mirror-link.md#exposure-windows
 
-import { errorLine } from "./util/errors.js";
-
 /** The subset of a leased `Camera` the override touches. */
 export interface TimingCamera {
   frame_rate_enable: boolean;
@@ -216,44 +214,6 @@ export function applyTriggeredTiming(
   if (readoutOverlap) allowReadoutOverlap(cam);
   cam.exposure = clamp(pulseUs, cam.exposure_range);
   return { exposure_mode: "Timed", exposure_us: cam.exposure, frame_rate: cam.frame_rate };
-}
-
-/**
- * Restore {@link snapshotTiming}'s values verbatim: the exposure MODE first (so
- * a Timed exposure is writable again), then TriggerActivation and
- * TriggerOverlap, then the two-sided exposure write around the frame rate (the
- * ceiling moves with the rate), and `exposure_auto` LAST so a `Continuous` mode
- * never re-drives the intermediate writes. Run BEFORE `disarmTrigger`.
- *
- * Best-effort PER FEATURE: every write runs in its own `try`, so one refused
- * node (a lease mid-release, a model quirk) never skips the rest.
- * @returns one line per write that failed (empty when everything landed).
- */
-export function restoreTiming(cam: TimingCamera, snap: TimingSnapshot): string[] {
-  const failed: string[] = [];
-  const step = (name: string, write: () => void): void => {
-    try {
-      write();
-    } catch (e) {
-      failed.push(`${name}: ${errorLine(e)}`);
-    }
-  };
-  const mode = snap.exposure_mode;
-  if (mode !== null)
-    step("ExposureMode", () => {
-      if (!trySetExposureMode(cam, mode)) cam.setFeature("ExposureMode", mode);
-    });
-  const activation = snap.trigger_activation;
-  if (activation !== null)
-    step("TriggerActivation", () => cam.setFeature("TriggerActivation", activation));
-  const overlap = snap.trigger_overlap;
-  if (overlap !== null) step("TriggerOverlap", () => cam.setFeature("TriggerOverlap", overlap));
-  step("exposure", () => void (cam.exposure = clamp(snap.exposure, cam.exposure_range)));
-  step("frame_rate", () => void (cam.frame_rate = clamp(snap.frame_rate, cam.frame_rate_range)));
-  step("frame_rate_enable", () => void (cam.frame_rate_enable = snap.frame_rate_enable));
-  step("exposure", () => void (cam.exposure = clamp(snap.exposure, cam.exposure_range)));
-  step("exposure_auto", () => void (cam.exposure_auto = snap.exposure_auto));
-  return failed;
 }
 
 /** One exposure: it opens `tOffsetUs` after the period's anchor and lasts `pulseUs`. */

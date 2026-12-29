@@ -9,10 +9,9 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { RawRing } from "./graph";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import type { CameraLease } from "@orchestrator/registry";
-import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
+import { holdExposure } from "@orchestrator/camera-settings";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
-import { exposureMismatch, restoreTiming, snapshotTiming } from "@lib/camera-timing";
 import { checkEnvelope, checkPoseWithin } from "./aim";
 import { detectSpots, type Spot } from "./analysis";
 import type { LiveEye, LiveSettings, VoltagePair } from "./study";
@@ -134,35 +133,15 @@ export async function locateWideLed(lease: CameraLease, openRing: () => { ring: 
   if (!format || format.channels !== 1 || (format.dtype !== "U8" && format.dtype !== "U16"))
     throw new Error("Wide LED alignment requires a monochrome or Bayer camera format");
   const reader = createRequire(import.meta.url)(readerAddonPath()) as VisionShmReader;
-  if (camera.getFeature("TriggerMode") !== "Off")
-    throw new Error("Release the wide camera's trigger before LED alignment");
-  const old = snapshotTiming(camera);
-  const gain = camera.gain_available ? camera.gain : undefined;
-  const auto = camera.gain_auto_available ? camera.gain_auto : undefined;
-  recordCameraSettings(camera.serial, { ...old, trigger_activation: null, trigger_overlap: null, gain, gain_auto: auto });
+  const hold = holdExposure(lease);
   const cleanup: Array<() => void> = [];
   let problem: unknown;
   try {
-    const pulseUs = 500_000 / settings.hz;
-    await lease.reconfigure(() => {
-      if (old.exposure_mode !== null && old.exposure_mode !== "Timed" && !camera.setExposureMode("Timed"))
-        throw new Error("Wide camera refused timed exposure");
-      if (camera.exposure_auto !== "Off") camera.exposure_auto = "Off";
-      if (auto !== undefined && auto !== "Off") camera.gain_auto = "Off";
-      // The wide image devotes fewer pixels to the LED than the foveas and
-      // uses a short integration to discriminate flashes from static highlights.
-      if (gain !== undefined && Math.max(12, settings.gainDb) > gain)
-        camera.gain = Math.min(camera.gain_range.max, Math.max(12, settings.gainDb));
-      camera.exposure = pulseUs;
-      if (exposureMismatch(camera.exposure, pulseUs)) throw new Error("Wide camera refused a half-period LED exposure");
-      const fps = samplingRate(settings.hz, camera.frame_rate_range);
-      if (fps !== undefined) {
-        if (!camera.frame_rate_enable) camera.frame_rate_enable = true;
-        camera.frame_rate = fps;
-      }
-      if (camera.exposure_auto !== "Off" || (auto !== undefined && camera.gain_auto !== "Off"))
-        throw new Error("Wide camera refused fixed exposure or gain");
-    });
+    // The wide image devotes fewer pixels to the LED than the foveas and
+    // uses a short integration to discriminate flashes from static highlights.
+    await hold.set(500_000 / settings.hz, Math.max(camera.gain_available ? camera.gain : 0, 12, settings.gainDb),
+      range => samplingRate(settings.hz, range));
+    signal.throwIfAborted();
     const { ring: { spec, shmName }, close } = openRing();
     cleanup.push(close);
     const handle = reader.open(shmName);
@@ -172,8 +151,7 @@ export async function locateWideLed(lease: CameraLease, openRing: () => { ring: 
     const max = 2 ** spec.significantBits - 1;
     const bytes = spec.dtype === "U8" ? new Uint8Array(n) : undefined;
     const periodMs = 1_000 / Math.max(1, camera.frame_rate);
-    // Discard in-flight frames at the old exposure before fencing the ring.
-    await sleep(Math.max(2 * periodMs, old.exposure / 1000) + 50, undefined, { signal });
+    await sleep(2 * periodMs + 50, undefined, { signal });
     let next = reader.latestSeq(handle) + 1n;
     const deadline = performance.now() + Math.max(1000, 8 * periodMs);
     const frames: DynamicsRaster[] = [];
@@ -226,32 +204,7 @@ export async function locateWideLed(lease: CameraLease, openRing: () => { ring: 
     for (const close of cleanup.reverse()) {
       try { close(); } catch (error) { failures.push(error); }
     }
-    try {
-      await lease.reconfigure(() => {
-        const failed = restoreTiming(camera, { ...old,
-          exposure_mode: old.exposure_mode === "Timed" ? null : old.exposure_mode,
-          trigger_activation: null, trigger_overlap: null,
-        });
-        if (gain !== undefined) {
-          try { if (camera.gain !== gain) camera.gain = gain; }
-          catch (error) { failed.push(String(error)); }
-        }
-        if (auto !== undefined) {
-          try { if (camera.gain_auto !== auto) camera.gain_auto = auto; }
-          catch (error) { failed.push(String(error)); }
-        }
-        if (camera.frame_rate_enable !== old.frame_rate_enable || camera.exposure_auto !== old.exposure_auto ||
-            (old.exposure_mode !== null && camera.getExposureMode() !== old.exposure_mode) ||
-            (old.exposure_auto === "Off" && exposureMismatch(camera.exposure, old.exposure)))
-          failed.push("Camera timing readback differs from the original");
-        if (auto !== undefined && camera.gain_auto !== auto) failed.push("Camera gain mode was not restored");
-        if (gain !== undefined && (auto === undefined || auto === "Off") && !(Math.abs(camera.gain - gain) <= 0.1))
-          failed.push("Camera gain readback differs from the original");
-        if (failed.length) throw new Error(failed.join(", "));
-      });
-      cameraSettingsRestored(camera.serial, ["exposure_mode", "trigger_activation", "trigger_overlap",
-        "frame_rate_enable", "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto"]);
-    } catch (error) { failures.push(error); }
+    failures.push(...await hold.restore());
     if (failures.length)
       throw new AggregateError(problem ? [problem, ...failures] : failures, "Could not restore wide camera after LED alignment");
   }

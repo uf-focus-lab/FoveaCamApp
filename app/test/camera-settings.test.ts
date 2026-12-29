@@ -69,8 +69,11 @@ describe("overridden camera settings", () => {
     expect([camera.exposure, camera.frame_rate, camera.gain]).toEqual([100_000, 9.5, 6]);
     await hold.set(33_333, 0);
     expect(camera.frame_rate).toBeCloseTo(28.5, 1);
+    camera.frame_rate_enable = false;
+    await hold.set(50_000, 0, ({ max }) => max / 4);
+    expect([camera.frame_rate_enable, camera.frame_rate]).toEqual([true, 15]);
     expect(await hold.restore()).toEqual([]);
-    expect([camera.exposure, camera.frame_rate, camera.gain]).toEqual([8_000, 40, 47.994]);
+    expect([camera.exposure, camera.frame_rate_enable, camera.frame_rate, camera.gain]).toEqual([8_000, false, 40, 47.994]);
     expect(stored.has("L")).toBe(false);
   });
 });

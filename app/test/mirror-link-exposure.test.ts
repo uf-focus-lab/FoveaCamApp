@@ -18,10 +18,12 @@ import {
   exposureMismatch,
   readoutSpacingUs,
   readTimingLimits,
-  restoreTiming,
   snapshotTiming,
   type TimingCamera,
 } from "@lib/camera-timing";
+import { restoreCameraSettings, type SettingsCamera } from "@orchestrator/camera-settings";
+
+const restoreTiming = (camera: TimingCamera, snap: ReturnType<typeof snapshotTiming>) => restoreCameraSettings(camera as SettingsCamera, snap);
 
 /** Exposure ceiling while frame-rate control is ON: one period minus the
  *  readout gap; free-running (or triggered) the camera allows 30 s. */
@@ -225,7 +227,7 @@ describe("snapshot + restore", () => {
     ] as const)
       for (const modes of [["Timed", "TriggerWidth"], ["Timed"]]) {
         const cam = new FakeCamera(modes).seed(enable, rate, exposure, auto, {
-          TriggerActivation: "FallingEdge",
+          TriggerActivation: "FallingEdge", TriggerMode: "On",
         });
         const snap = snapshotTiming(cam);
         expect(snap.exposure_mode).toBe("Timed");
@@ -239,64 +241,12 @@ describe("snapshot + restore", () => {
       }
   });
 
-  it("restores the mode FIRST, TriggerActivation next, exposure twice around the rate, exposure_auto LAST", () => {
-    const cam = new FakeCamera();
-    const snap = snapshotTiming(cam);
-    applyTriggeredTiming(cam, { pulseUs: 10_000, preferTriggerWidth: true });
-    cam.writes.length = 0;
-    restoreTiming(cam, snap);
-    expect(cam.writes).toEqual([
-      "ExposureMode=Timed",
-      "TriggerActivation=RisingEdge",
-      "exposure",
-      "frame_rate",
-      "frame_rate_enable",
-      "exposure",
-      "exposure_auto",
-    ]);
-    // The exposure writes landed in Timed mode (TriggerWidth makes it read-only).
-    expect(cam.violations).toEqual([]);
-    expect(cam.exposure_auto).toBe("Continuous");
-  });
-
-  it("skips nodes the model lacks (null in the snapshot, never written back)", () => {
-    const cam = new FakeCamera(undefined, undefined, new Set(["ExposureMode", "TriggerActivation"]));
-    const snap = snapshotTiming(cam);
-    expect(snap.exposure_mode).toBeNull();
-    expect(snap.trigger_activation).toBeNull();
-    applyTriggeredTiming(cam, { pulseUs: 10_000, preferTriggerWidth: false });
-    cam.writes.length = 0;
-    restoreTiming(cam, snap);
-    expect(cam.writes.some((w) => w.startsWith("ExposureMode") || w.startsWith("TriggerActivation"))).toBe(
-      false,
-    );
-  });
-
-  it("falls back to the generic feature write when setExposureMode refuses the saved mode", () => {
-    const cam = new FakeCamera(["Timed", "TriggerWidth"]).seed(false, 30, 12_000, "Off", {
-      ExposureMode: "TriggerControlled",
-    });
-    const snap = snapshotTiming(cam);
-    // Restore the exposure writes in Timed: seed the fake back to Timed after apply.
-    applyTriggeredTiming(cam, { pulseUs: 10_000, preferTriggerWidth: true });
-    cam.writes.length = 0;
-    try {
-      restoreTiming(cam, snap);
-    } catch {
-      // the fake's exposure guard may complain; only the mode write matters here
-    }
-    expect(cam.writes.slice(0, 2)).toEqual([
-      "ExposureMode=TriggerControlled",
-      "ExposureMode=TriggerControlled",
-    ]);
-    expect(cam.features.ExposureMode).toBe("TriggerControlled");
-  });
 });
 
 describe("TriggerOverlap = ReadOut", () => {
   it("is set in both modes where the node exists, and restored verbatim", () => {
     for (const modes of [["Timed", "TriggerWidth"], ["Timed"]]) {
-      const cam = new FakeCamera(modes).seed(true, 30, 12_000, "Off", { TriggerOverlap: "Off" });
+      const cam = new FakeCamera(modes).seed(true, 30, 12_000, "Off", { TriggerOverlap: "Off", TriggerMode: "On" });
       const snap = snapshotTiming(cam);
       expect(snap.trigger_overlap).toBe("Off");
       applyTriggeredTiming(cam, { pulseUs: 10_000, preferTriggerWidth: true });
@@ -326,9 +276,9 @@ describe("TriggerOverlap = ReadOut", () => {
   });
 });
 
-describe("restoreTiming — best-effort per feature", () => {
+describe("restore — best-effort per feature", () => {
   it("keeps writing after a refused feature and returns the failures", () => {
-    const cam = new FakeCamera().seed(true, 30, 12_000, "Continuous", { TriggerOverlap: "Off" });
+    const cam = new FakeCamera().seed(true, 30, 12_000, "Continuous", { TriggerOverlap: "Off", TriggerMode: "On" });
     const snap = snapshotTiming(cam);
     applyTriggeredTiming(cam, { pulseUs: 10_000, preferTriggerWidth: true });
     const orig = cam.setFeature.bind(cam);
