@@ -212,6 +212,23 @@ describe("MirrorLink's settings", () => {
     expect(saved().display_profiles).toEqual({ L: right, R: right });
   });
 
+  it("take a direct write of the displays as an edit: saved, and named by what it changed", () => {
+    const { state, settings, saved } = make(), { L, R } = state.display_profiles;
+    state.display_profiles = { L: { ...L, preview_gain: 6 }, R };
+    expect(settings.editDisplays(state.display_profiles, by)).toEqual({ rectifyChanged: false, gainsChanged: true });
+    expect(saved().display_profiles).toEqual(state.display_profiles);
+    expect(settings.editDisplays(state.display_profiles, by)).toEqual({ rectifyChanged: false, gainsChanged: false });
+  });
+
+  it.each([
+    ["the left eye alone", { L: 6 }, 6], ["the right eye alone", { R: 7 }, 7], ["both", { L: 6, R: 7 }, 6],
+  ])("linked, a direct write of the displays that changes %s reaches both", (_what, gains: { L?: number; R?: number }, taken) => {
+    const { state, settings } = make(), { L, R } = state.display_profiles;
+    state.display_profiles = { L: { ...L, preview_gain: gains.L ?? null }, R: { ...R, preview_gain: gains.R ?? null } };
+    settings.editDisplays(state.display_profiles, by);
+    expect([state.display_profiles.L.preview_gain, state.display_profiles.R.preview_gain]).toEqual([taken, taken]);
+  });
+
   it("name what a display edit changed", () => {
     const { state, settings } = make();
     const { rectify } = state.display_profiles.L;

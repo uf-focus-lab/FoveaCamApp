@@ -22,8 +22,8 @@ export type GainContext = "preview" | ScanMode;
 export type Flies = Record<Eye, ScanMode> | null;
 
 export interface GainRunDeps {
-  s: Pick<ServerSession<typeof mirrorLink>, "state" | "setState" | "telemetry">;
-  settings: Pick<ScanSettings, "tell" | "setDisplayProfiles" | "saveDisplay">;
+  s: Pick<ServerSession<typeof mirrorLink>, "state" | "telemetry">;
+  settings: Pick<ScanSettings, "setDisplayProfiles" | "saveDisplay">;
   cameras(): Record<Eye, { camera: GainCamera & { serial: string }; reconfigure(write: () => void): Promise<unknown> }> | null;
   /** Told before and after a write: a picture exposed during it may show either gain. */
   writing(side: Eye): void;
@@ -73,7 +73,6 @@ export function createGainRun({ s, settings, cameras, writing, queue }: GainRunD
         profiles[side].scan_gains[mode] ??= seed;
     }
     settings.setDisplayProfiles(profiles);
-    s.setState("gain", profiles.L.preview_gain);
     return EYES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]);
   }
 
@@ -112,7 +111,6 @@ export function createGainRun({ s, settings, cameras, writing, queue }: GainRunD
       finally { writing(side); }
       written[side] = want;
     });
-    if (side === "L") settings.tell("gain", want);
   }
 
   /** Both eyes' gain for what each does. */

@@ -45,6 +45,10 @@ import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, type EyeScanPlan } from "./scan-program";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 
+/** Whose settings linked eyes share after a write: the eye it changed, the left when both or none. */
+const changedEye = (next: Record<Eye, object>, before: Record<Eye, object>): Eye =>
+  same(next.L, before.L) && !same(next.R, before.R) ? "R" : "L";
+
 /** A window from whatever a client wrote, clamped (spec §exposure-windows). */
 const windowFrom = (v: unknown): [number, number] =>
   Array.isArray(v) && v.length === 2
@@ -322,20 +326,16 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     });
   }
 
+  /** The displays last taken: a direct write is in the state before it is seen here. */
+  let display = s.state.display_profiles;
   function setDisplayProfiles(profiles: Record<Eye, EyeDisplayProfile>, by?: Author): void {
     tell("display_profiles", profiles, by);
-    const left = profiles.L;
-    tell("preview_gain", left.preview_gain);
-    tell("scan_gains", left.scan_gains);
-    tell("output_invert", left.output_invert);
-    tell("rectify", left.rectify);
+    display = s.state.display_profiles;
   }
 
-  /** Sets one eye's display, or both linked; answers what changed for the cameras and views. */
-  function editDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked = s.state.display_synced): { rectifyChanged: boolean; gainsChanged: boolean } {
-    const before = s.state.display_profiles;
-    const profile = normalizeDisplayProfile(patch, before[side]);
-    const profiles = linked ? { L: profile, R: structuredClone(profile) } : { ...before, [side]: profile };
+  /** Takes both eyes' displays; answers what changed for the cameras and views. */
+  function takeDisplay(profiles: Record<Eye, EyeDisplayProfile>, by: Author): { rectifyChanged: boolean; gainsChanged: boolean } {
+    const before = display;
     setDisplayProfiles(profiles, by);
     saveDisplay();
     return {
@@ -343,6 +343,21 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
       gainsChanged: EYES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
         Object.keys(before[eye].scan_gains).some(mode => before[eye].scan_gains[mode as ScanMode] !== profiles[eye].scan_gains[mode as ScanMode])),
     };
+  }
+
+  /** Sets one eye's display, or both linked. */
+  function editDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked = s.state.display_synced) {
+    const now = s.state.display_profiles, profile = normalizeDisplayProfile(patch, now[side]);
+    return takeDisplay(linked ? { L: profile, R: structuredClone(profile) } : { ...now, [side]: profile }, by);
+  }
+
+  /** Takes a direct write of `display_profiles`. */
+  function editDisplays(profiles: Record<Eye, EyeDisplayProfile>, by: Author) {
+    const read = (from: Record<Eye, EyeDisplayProfile>) => ({ L: normalizeDisplayProfile(from.L, display.L), R: normalizeDisplayProfile(from.R, display.R) });
+    const next = read(profiles);
+    if (!s.state.display_synced) return takeDisplay(next, by);
+    const profile = next[changedEye(next, read(display))];
+    return takeDisplay({ L: profile, R: structuredClone(profile) }, by);
   }
 
   const watch: SessionDefinition<typeof mirrorLink>["watch"] = {
@@ -424,7 +439,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     enter, tell, preferences, load, takeEdits, takeDefaults, limitRate, watch,
     scanMode, patternParams, planFor,
     editScanProfiles, reconcileScanProfiles, setScanLinked, resetZigzagAmplitude,
-    setDisplayProfiles, editDisplay, saveDisplay,
+    setDisplayProfiles, editDisplay, editDisplays, saveDisplay,
   };
 }
 

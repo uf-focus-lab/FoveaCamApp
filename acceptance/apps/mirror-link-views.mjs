@@ -5,7 +5,7 @@ import { open, sleep } from "../lib.mjs";
 const MODES = ["ellipse", "zigzag", "sawtooth"];
 
 export default async function ({ row, eye }) {
-  const app = await open("mirror-link"), { scan_profiles, snake_lock, rectify } = (await app.snapshot()).state;
+  const app = await open("mirror-link"), { scan_profiles, snake_lock, display_profiles } = (await app.snapshot()).state;
   await app.output(true);
   await app.command("steer", { x: 840, y: 575 });
   await app.patch({ snake_lock: { L: true, R: true } });
@@ -27,7 +27,7 @@ export default async function ({ row, eye }) {
     await pattern(MODES[0]);
     if (await app.command("startScan") !== true) throw new Error(`the scan did not start: ${JSON.stringify((await app.telemetry()).scan_blocked)}`);
     for (const on of [true, false]) {
-      await app.patch({ rectify: on });
+      await app.patch({ "display_profiles.L.rectify": on, "display_profiles.R.rectify": on });
       for (const mode of MODES) {
         await pattern(mode);
         if (!(await app.telemetry()).perf.motion.running) await app.command("startScan");
@@ -36,6 +36,6 @@ export default async function ({ row, eye }) {
     }
   } finally {
     await app.command("stopScan");
-    await app.patch({ scan_profiles, snake_lock, rectify });
+    await app.patch({ scan_profiles, snake_lock, display_profiles });
   }
 }

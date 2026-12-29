@@ -32,8 +32,8 @@ function make({ previewL = 4 as number | null, range = { min: 0, max: 24 } } = {
   let leases: ReturnType<NonNullable<GainRunDeps["cameras"]>> = { L: lease("L", 3), R: lease("R", 5) };
   const queued: (() => Promise<void>)[] = [];
   const gains = createGainRun({
-    s: { state, setState: (key: string, value: unknown) => void (state[key] = value), telemetry() {} } as any,
-    settings: { tell: () => {}, setDisplayProfiles: p => void (state.display_profiles = p), saveDisplay() {} },
+    s: { state, telemetry() {} } as any,
+    settings: { setDisplayProfiles: p => void (state.display_profiles = p), saveDisplay() {} },
     cameras: () => leases,
     writing: side => void calls.push(["writing", side]),
     queue: async op => void queued.push(op),

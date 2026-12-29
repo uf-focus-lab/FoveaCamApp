@@ -92,14 +92,18 @@ export type ScanRefusal = { fault: string; keys: string[]; detail?: string };
 export type ScanMode = "ellipse" | "sawtooth" | "zigzag";
 export type RingViewMode = "off" | "polar" | "binary" | "segments";
 export type DecoderKind = "pixels" | "checker";
+/** `view`: the histogram stage the drawer shows (spec §ring-views); "off" builds no strips. */
 export type DecoderEyeOptions = { enabled: boolean; kind?: DecoderKind; algorithm?: LinearDecoderAlgorithm; view: RingViewMode };
 /** Where an eye has the target, in px of the wide picture, and how well it matches there. */
 export type VergencePlace = { x: number; y: number; score: number };
 export type ScanGains = Record<ScanMode, number | null>;
 export type EyeDisplayProfile = {
+  /** Idle and targeting, dB; independent of each scan pattern's gain. */
   preview_gain: number | null;
   scan_gains: ScanGains;
+  /** Of the displayed picture only. */
   output_invert: boolean;
+  /** Shows the eye in the wide view's frame, warped with the mirror's nominal (scan center) pose (spec §views). */
   rectify: boolean;
 };
 export type EyeDisplayPatch = Partial<Omit<EyeDisplayProfile, "scan_gains">> & { scan_gains?: Partial<ScanGains> };
@@ -192,12 +196,6 @@ export const mirrorLink = defineContract({
     baseline: 200, // stereo baseline (mm)
     verge: 0, // verge slider (0 → ∞ distance)
     shift: 0, // vertical toe shift (deg, SHIFT_RANGE_DEG = ±VSHIFT_LIMIT_DEG) — +s raises L, lowers R
-    /** Compatibility alias for the currently applied preview/scan gain (dB,
-     *  BOTH eyes). New controls edit preview_gain and scan_gains directly. */
-    gain: null as number | null,
-    /** Idle/targeting gain; independent of each scan pattern's gain. */
-    preview_gain: null as number | null,
-    scan_gains: { ellipse: null, sawtooth: null, zigzag: null } as ScanGains,
     display_synced: true as boolean,
     display_profiles: {
       L: structuredClone(DEFAULT_EYE_DISPLAY_PROFILE),
@@ -214,9 +212,6 @@ export const mirrorLink = defineContract({
       L: { enabled: false, kind: "pixels", algorithm: "adaptive", view: "off" },
       R: { enabled: false, kind: "pixels", algorithm: "adaptive", view: "off" },
     } as { L: DecoderEyeOptions; R: DecoderEyeOptions },
-    /** Which histogram stage the drawer shows (spec §ring-views). "off" stops
-     *  the worker building strips at all. */
-    ring_view: "off" as "off" | "polar" | "binary" | "segments",
     /** Auto-vergence ON/OFF (spec §targeting). Session-local intent, like the
      *  scan: the loop's nodes exist only while this is set. */
     auto_vergence: false as boolean,
@@ -243,8 +238,6 @@ export const mirrorLink = defineContract({
     scan_mode: "ellipse" as ScanMode,
     ...DEFAULT_ZIGZAG_PROFILE,
     alternating: false as boolean,
-    /** Brightness inversion of the displayed fovea raster only. */
-    output_invert: false as boolean,
     /** Schedule phase (rad, [0, 2π)): shifts the mirror and the exposures
      *  together against the run's phase reference. */
     scan_phase: 0,
@@ -261,10 +254,7 @@ export const mirrorLink = defineContract({
     /** Per-eye scan-specific pipe ids (raster stack, alternating difference)
      *  the views bind while the scan runs; null binds the rectify or raw pipe. */
     scanPipes: { L: null, R: null } as { L: string | null; R: string | null },
-    /** Rectify the fovea views into the wide view's frame with the mirrors'
-     *  NOMINAL (scan center) pose (spec §views). Default ON. */
-    rectify: true as boolean,
-    /** The per-eye rectified (homography undistort) pipe ids while `rectify`
+    /** The per-eye rectified (homography undistort) pipe ids while its `rectify`
      *  is on, the triple leased and calibrated; null otherwise — the views
      *  and the ring reader then bind the raw convert pipes (spec §views). */
     rectifyPipes: { L: null, R: null } as {

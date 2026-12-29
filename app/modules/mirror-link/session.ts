@@ -29,7 +29,7 @@ import {
 import { report } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
-import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
+import { ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import { createEyeLane } from "./eye-lane";
 import { createScanLock } from "./scan-lock";
@@ -217,13 +217,19 @@ async function openVisit(
   const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
 
   function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
-    const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
+    showDisplay(settings.editDisplay(side, patch, by, linked));
+  }
+
+  /** Brings the views and the cameras to the displays taken, on the scan ops' chain: a rectification
+   *  moves the scan pipes, and a gain must not interleave with an arm or a restore on its lease (spec §gain). */
+  function showDisplay({ rectifyChanged, gainsChanged }: ReturnType<ScanSettings["editDisplay"]>): void {
     if (rectifyChanged) void queueScanOp(async () => {
       const failure = syncRectify();
       if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
     });
     if (gainsChanged) gains.applySoon(() => scan.flies);
   }
+
 
   // --- chip decoders (spec §reader) ----------------------------------------
 
@@ -317,31 +323,16 @@ async function openVisit(
         lock.sync();
       });
     },
-    // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
-    // drag must never interleave with an apply/restore on the same lease.
-    gain(dB, _key, by) {
-      if (!validGain(dB)) return;
-      const mode = scan.flies?.L ?? "preview";
-      patchDisplay("L", mode === "preview"
-        ? { preview_gain: dB }
-        : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
-    },
-    preview_gain(dB, _key, by) { patchDisplay("L", { preview_gain: dB }, by); },
-    scan_gains(gains, _key, by) { patchDisplay("L", { scan_gains: gains }, by); },
-    output_invert(value, _key, by) { patchDisplay("L", { output_invert: value }, by); },
-    // Strips are built only while a histogram stage is on screen.
-    ring_view(view, _key, by) {
-      s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}}, by);
-      pushRingEnabled();
-    },
     decoder_eyes() {
       preferences.save("linear_algorithms");
       syncDecoderNode();
     },
-    // Rectification (spec §views): on the scan ops' chain, since it moves
-    // the scan pipes. Both directions idempotent, no-ops without a triple
-    // (the opening builds it from the state).
-    rectify(value, _key, by) { patchDisplay("L", { rectify: value }, by); },
+    display_profiles(profiles, _key, by) { showDisplay(settings.editDisplays(profiles, by)); },
+    display_synced(_linked, _key, by) {
+      showDisplay(settings.editDisplays(s.state.display_profiles, by));
+      // Linked eyes share one gain range, unlinked ones have their own.
+      gains.applySoon(() => scan.flies);
+    },
   });
 
   scope.defer(preferences.flush);
@@ -518,7 +509,7 @@ async function openVisit(
         if (linked === s.state.display_synced) return;
         const by = callerOf(ctx);
         s.setState("display_synced", linked, by);
-        if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
+        if (linked) patchDisplay(source, {}, by, true);
         saveDisplay();
         void queueScanOp(() => gains.apply(scan.flies));
       },

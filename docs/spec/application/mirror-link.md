@@ -163,7 +163,7 @@ is published: the wide pipe payload already carries it.
 
 ## Ring views {#ring-views}
 
-`state.ring_view` (`off` | `polar` | `binary` | `segments`, default `off`, persisted)
+`decoder_eyes.{L,R}.view` (`off` | `polar` | `binary` | `segments`, default `off`)
 selects a per-eye histogram of the reader's own intermediates, drawn in the CENTER column
 of the main view, directly under the scan row — the column is shorter than L/R by their
 PosViews, and the rings belong under the wide tile they were measured from. The strips
@@ -267,7 +267,7 @@ fraction from it; nothing is derived from the authored blanks.
 **Phase.** `scan_phase` (rad, `[0, 2π)`) offsets the eye's phase anchor, so the
 path and its exposures move together (§actuation).
 
-**Invert brightness** (`output_invert`) swaps black and white in the displayed L/R
+**Invert brightness** (`display_profiles.{L,R}.output_invert`) swaps black and white in the displayed L/R
 raster only. It does not change geometry, camera pixels, capture data, decoding or
 overlays.
 
@@ -438,13 +438,14 @@ configuration documents.
 Sources: `gain-run.ts` (what each eye's gain is, and when it is written) and `gain.ts` (pure over a
 `Camera`-shaped seam), unit-tested with a fake.
 
-Gain values remain shared **per pattern**, rather than per eye. `preview_gain` drives both
-foveas while idle/targeting; `scan_gains` holds per-pattern values. Each
+Each eye's gains are in `display_profiles.{L,R}`: `preview_gain` while idle/targeting, `scan_gains`
+per pattern. `display_synced` links the eyes: a write that changes one eye reaches both, one that changes
+both takes the left's. Each
 running eye applies its own active pattern's entry before its scan starts. Different
 patterns can therefore use different gains. An edit to one eye reconfigures only that
-camera; an explicit shared pattern-gain edit applies to the eyes using that pattern. Every stop,
+camera. Every stop,
 abort or failed start restores preview gain. Editing an inactive profile never changes the
-camera currently in use. `gain` remains a compatibility alias for the effective profile.
+camera currently in use.
 
 At activation each eye's gain/auto mode is snapshotted. Missing profiles seed from the live
 L camera; the shared range is the
@@ -490,8 +491,7 @@ own role's input, result rate, latest-frame skips and worker utilization.
 The reader is an OPTIONAL NODE, DEFAULT OFF. Canonical per-eye settings are
 `state.decoder_eyes = {L:{enabled:false,view:"off"},R:{enabled:false,view:"off"}}`.
 Each eye's node exists only while its decoder is enabled; disabling one eye
-terminates only that worker and disconnects only that input. A `ring_view` write updates
-both eyes. Each role receives its own applied profile, mode, debug setting and
+terminates only that worker and disconnects only that input. Each role receives its own applied profile, mode, debug setting and
 profile revision, derived from its scan lane and `telemetry.scan_eyes`.
 
 `buildRingNode()` reconciles the per-eye workers and graph rows. Each decoder
@@ -1245,8 +1245,6 @@ saved settings, the defaults from the lenses and the cameras' gains are filled i
 before `ready`, only edits, and what would send one shows it: the mirror pads, the checker capture, the link buttons
 and the display toggles are off, titled "Waiting for the cameras"; so are the Snake's amplitude sliders, edits
 included, for their right-click asks the session for the preset; and a click on a fovea picture opens no inspector.
-Limit: a gain edited that early through the whole of `display_profiles` is lost;
-through `preview_gain` it holds.
 
 ## Rig pass {#rig}
 
