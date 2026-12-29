@@ -463,7 +463,7 @@ function handleKeydown(e: KeyboardEvent) {
     background-color: color-mix(in srgb, var(--range-slider-fill, currentColor) 22%, transparent);
   }
   &[aria-disabled="true"] :is(.infill, .cursor-line, .track-marks) { opacity: .55; }
-  .cursor-line { background-color: currentColor; }
+  .cursor-line { background: currentColor; }
   .step-mark,
   .detent {
     --mark-height: 4px;
@@ -515,7 +515,8 @@ function handleKeydown(e: KeyboardEvent) {
       opacity: 1;
     }
   }
-  .intent:has(> .label) .cursor-line {
+  // Behind text only its ends show.
+  .intent:not(:has(> .track-marks:first-child)) .cursor-line {
     background: linear-gradient(currentColor 0 16%, transparent 16% 84%, currentColor 84%);
   }
   .readout {
