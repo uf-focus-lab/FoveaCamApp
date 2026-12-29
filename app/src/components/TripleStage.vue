@@ -4,7 +4,7 @@ import type { Point2d } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
 import type { FrameFeed } from "@lib/orchestrator/client";
 import StreamView from "./StreamView.vue";
-import UiIcon from "@src/ui/UiIcon.vue";
+import DrawerHandle from "./DrawerHandle.vue";
 
 type Role = "L" | "C" | "R";
 type Pointer = { x: number; y: number; width: number; height: number; buttons: number } | null;
@@ -102,15 +102,9 @@ function key(e: KeyboardEvent) {
       </div>
     </div>
     <section v-if="$slots.dock" class="dock">
-      <div class="dock-bar">
-        <div class="dock-header"><slot name="dock-header" /></div>
-        <button type="button" class="grip" :aria-expanded="open" aria-label="Controls"
-          :title="open ? 'Drag to resize, click to close' : 'Open controls'"
-          @pointerdown="grab" @pointermove="move" @pointerup="release" @pointercancel="release" @keydown="key">
-          <UiIcon :name="open ? 'chevron-down' : 'chevron-up'" />
-        </button>
-        <span></span>
-      </div>
+      <DrawerHandle :open="open" class="grip" aria-label="Controls"
+        :title="open ? 'Drag to resize, click to close' : 'Open controls'"
+        @pointerdown="grab" @pointermove="move" @pointerup="release" @pointercancel="release" @keydown="key" />
       <div v-if="open" class="dock-body" :style="{ blockSize: height + 'px' }"><slot name="dock" /></div>
     </section>
   </div>
@@ -131,7 +125,7 @@ function key(e: KeyboardEvent) {
   grid-auto-flow: column;
   gap: 8px 16px;
   min-block-size: 0;
-  padding: 0 16px 8px;
+  padding: 0 16px 28px; /* the dock's handle */
 }
 .column { display: contents; }
 .cell {
@@ -153,39 +147,10 @@ function key(e: KeyboardEvent) {
   min-inline-size: 0;
 }
 .dock {
-  border-block-start: 1px solid var(--border);
-  background: var(--bg-panel-alt);
+  position: relative;
+  background: var(--bg-chrome);
 }
-.dock-bar {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 12px;
-  block-size: 28px;
-  padding-inline: 12px;
-}
-.dock-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-inline-size: 0;
-  font-variant-numeric: tabular-nums;
-}
-.grip {
-  display: grid;
-  place-items: center;
-  inline-size: 48px;
-  block-size: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: ns-resize;
-  touch-action: none;
-}
-.grip:hover { background: var(--tint-2); color: var(--text); }
-.grip:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
+.grip { touch-action: none; }
 .dock-body {
   overflow: auto;
   padding: 4px 16px 12px;

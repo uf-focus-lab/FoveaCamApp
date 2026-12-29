@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faGripLines, faChevronUp } from "@fortawesome/free-solid-svg-icons";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import DrawerHandle from "./DrawerHandle.vue";
 
 const props = defineProps<{
   modelValue?: number;
@@ -111,18 +110,14 @@ function activate(e: MouseEvent) {
 
 <template>
   <div class="drawer" ref="drawer" :style="{ maxHeight: `${maxHeight}px` }">
-    <button
-      type="button"
+    <DrawerHandle
       class="drawer-button"
-      :class="expanded ? 'grab-area' : 'edge-button'"
-      :aria-expanded="expanded"
+      :open="expanded"
       :aria-label="`${expanded ? 'Hide' : 'Show'} ${label || 'controls'}`"
       :title="expanded ? 'Drag to resize or click to close' : 'Open controls (Ctrl + `)'"
       @mousedown.left="startDrag"
       @click="activate"
-    >
-      <Icon :icon="expanded ? faGripLines : faChevronUp" />
-    </button>
+    />
     <div v-if="expanded" class="drawer-scroll">
       <div class="drawer-content">
         <slot></slot>
@@ -148,52 +143,5 @@ function activate(e: MouseEvent) {
   // Keep the slot in normal flow and contain its vertical margins.
   display: flow-root;
   padding-bottom: 10px;
-}
-
-.drawer-button {
-  position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  color: var(--text);
-  font: inherit;
-  font-size: 0.8em;
-
-  &:focus-visible {
-    z-index: 1;
-    outline: 2px solid var(--accent-bright);
-    outline-offset: -2px;
-  }
-}
-
-.edge-button {
-  cursor: pointer;
-  min-width: 3em;
-  min-height: 2em;
-  border-radius: 0.5em 0.5em 0 0;
-  background: color-mix(in srgb, var(--bg-chrome) 40%, transparent);
-
-  &:hover,
-  &:focus-visible {
-    background: var(--bg-chrome);
-  }
-}
-
-.grab-area {
-  cursor: ns-resize;
-  width: 100%;
-  height: 1em;
-  background: var(--bg-app);
-  border-block: 0.5px solid var(--tint-8);
-  user-select: none;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--bg-chrome);
-  }
 }
 </style>
