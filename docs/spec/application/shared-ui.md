@@ -27,6 +27,8 @@ Start from the original window and preserve its layout, specialized content, and
 
 In every app, arrow keys move a mirror pad (`UiPosView`) only while it shows its focus ring. Tab brings the ring. A mouse press takes it away, and the keys then do nothing. A step is 5 V, 0.5 V with Ctrl or Command, 50 V with Shift. Holding a key is a drag: the steps add up, and letting go of it, or losing the focus, is the release.
 
+A pad whose pose is unknown (`pos` null) stands at its size, dimmed, without marker or readouts, and takes no input. A drag ends when the pose becomes unknown.
+
 ## Input reset
 
 When focus is on an enabled slider, slider thumb, or dial with a declared `neutral` value, Backspace or Delete restores that value through the normal update path. Right-click also restores the same value. Resetting a two-thumb slider restores both ends. Text inputs, including numeric fields and dial readouts, use Backspace and Delete for text editing. Provide reset targets from the control's declared default.

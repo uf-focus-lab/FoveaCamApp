@@ -55,3 +55,22 @@ describe("PosView", () => {
     expect(html).not.toContain("<line");
   });
 });
+
+describe("UiPosView", () => {
+  const pad = async (pos: { x: number; y: number } | null) =>
+    render((await import("@src/ui/UiPosView.vue")).default, { pos, lim: 100, interactive: true });
+
+  it("draws the marker and readouts at a known pose", async () => {
+    const html = await pad({ x: 10, y: -5 });
+    expect(html).toContain("pos-marker");
+    expect(html).toContain("+10.0 V");
+    expect(html).not.toContain("is-disabled");
+  });
+
+  it("stands dimmed, without marker, readouts or a tab stop, while the pose is unknown", async () => {
+    const html = await pad(null);
+    expect(html).toContain("is-disabled");
+    expect(html).toContain("Position unknown");
+    for (const part of ["pos-marker", "pos-reading", "tabindex"]) expect(html).not.toContain(part);
+  });
+});

@@ -13,7 +13,8 @@ const gridSpan = gridIntervals + 2 * gridMargin;
 const defaultGuardband = gridMargin / gridSpan;
 
 const props = withDefaults(defineProps<{
-  pos: Position;
+  /** null: no known pose, so the pad stands dimmed without a marker and takes no input. */
+  pos: Position | null;
   lim?: number;
   unit?: string;
   digits?: number;
@@ -50,11 +51,12 @@ const guardband = computed(() => {
 });
 const fineRatio = computed(() => props.relativeFineRatio > 0 && props.relativeFineRatio <= 1 ? props.relativeFineRatio : .25);
 const precision = computed(() => Number.isFinite(props.digits) ? clamp(Math.trunc(props.digits), 0, 6) : 1);
-const enabled = computed(() => props.interactive && !props.disabled);
+const known = computed(() => props.pos !== null);
+const enabled = computed(() => props.interactive && !props.disabled && known.value);
 const ySign = computed(() => props.yDirection === 'up' ? -1 : 1);
 const steer = frameLatest((pos: Position) => emit('move', pos));
 /** The marker follows the pointer, and hands over to the mirror after the release. */
-const demanded = useLocalEcho<Position>(() => props.pos, steer.push, {
+const demanded = useLocalEcho<Position>(() => props.pos ?? { x: 0, y: 0 }, steer.push, {
   settleMs: 250, held: () => pointerId.value !== undefined,
 });
 const value = computed(() => ({ x: finite(demanded.value.x), y: finite(demanded.value.y) }));
@@ -290,11 +292,11 @@ function keydown(event: KeyboardEvent) {
   <div class="ui-pos-view" :data-tone="tone"
     :style="{ '--pos-accent': color, '--pos-guardband': guardband, '--pos-radius': `${defaultGuardband * 100}%` }"
     :class="{ 'is-interactive': enabled, 'is-aiming': aim, 'is-dragging': pointerId !== undefined,
-      'is-disabled': disabled, 'at-limit': limitReached }">
+      'is-disabled': disabled || !known, 'at-limit': limitReached }">
     <div class="pos-layout">
       <div ref="pad" class="pos-pad" :class="{ 'has-ring': ring }"
         :role="interactive ? 'group' : 'img'" :tabindex="enabled ? 0 : undefined"
-        :aria-label="label" :aria-describedby="descriptionId" :aria-disabled="disabled || undefined"
+        :aria-label="label" :aria-describedby="descriptionId" :aria-disabled="disabled || (interactive && !known) || undefined"
         :aria-keyshortcuts="enabled ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
         @pointerenter="hover" @pointermove="hover" @pointerleave="leave"
         @pointerdown="start" @lostpointercapture="cancel" @contextmenu="contextMenu" @keydown="keydown" @keyup="keyup" @focus="focus" @blur="blur">
@@ -320,7 +322,7 @@ function keydown(event: KeyboardEvent) {
           <path class="pos-travel-corners" :d="travelCorners" />
         </svg>
       </div>
-      <div v-for="rail in rails" :key="rail.side" class="pos-rail" :class="`pos-rail--${rail.side}`"
+      <div v-for="rail in known ? rails : []" :key="rail.side" class="pos-rail" :class="`pos-rail--${rail.side}`"
         :style="{ '--at': rail.at }" aria-hidden="true">
         <span class="pos-notching" />
         <span class="pos-reading" :title="`${rail.axis} ${rail.text}`.trim()">
@@ -328,7 +330,7 @@ function keydown(event: KeyboardEvent) {
         </span>
       </div>
       <div class="pos-aim-layer" aria-hidden="true">
-        <span class="pos-marker" :style="place(padFractions(point))" />
+        <span v-if="known" class="pos-marker" :style="place(padFractions(point))" />
         <svg v-if="reticleAt" class="pos-reticle" :style="place(reticleAt)" viewBox="0 0 34 34">
           <path class="pos-keyline" :d="cursorLines" />
           <path :d="cursorLines" />
@@ -339,7 +341,7 @@ function keydown(event: KeyboardEvent) {
         </svg>
       </div>
     </div>
-    <span :id="descriptionId" class="pos-sr">{{ description(value) }}.<template v-if="enabled"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments. Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
+    <span :id="descriptionId" class="pos-sr">{{ known ? description(value) : 'Position unknown' }}.<template v-if="enabled"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments. Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
     <span v-if="interactive" class="pos-sr" role="status">{{ announcement }}</span>
   </div>
 </template>

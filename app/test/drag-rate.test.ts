@@ -167,6 +167,24 @@ async function pad() {
   };
 }
 
+it("UiPosView lets go when the pose becomes unknown mid-drag, and takes no press without one", async () => {
+  const { default: Pad } = await import("@src/ui/UiPosView.vue");
+  const told: (number | string)[] = [];
+  const bound = reactive<{ pos: { x: number; y: number } | null }>({ pos: { x: 0, y: 0 } });
+  const { app, find } = await mount(Pad, () => ({ ...bound, lim: 100, interactive: true,
+    onMove: ({ x }: { x: number }) => { told.push(x); }, onEnd: (reason: string) => { told.push(reason); } }));
+  const el = find("onPointerdown");
+  el.props.onPointerdown(pointer(5000));
+  bound.pos = null;
+  await nextTick();
+  expect(told).toEqual([expect.closeTo(20, 6), "cancel"]);
+  fire("pointermove", pointer(2000));
+  el.props.onPointerdown(pointer(1000));
+  runFrame();
+  expect(told).toHaveLength(2);
+  app.unmount();
+});
+
 it("UiPosView adds up arrow steps of 5, 0.5 with Ctrl and 50 with Shift, and ends them when the key goes up", async () => {
   const { app, told, focus, key, up } = await pad();
   focus(true);

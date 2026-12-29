@@ -12,7 +12,7 @@ const interactive = computed(() => !!instance?.vnode.props?.onSelect);
 
 <template>
   <div class="position-pad-slot">
-    <UiPosView v-if="pos" :pos="pos" :lim="lim" :color="color" :unit="unit" :label="ariaLabel"
+    <UiPosView :pos="pos" :lim="lim" :color="color" :unit="unit" :label="ariaLabel"
       :interactive="interactive" :disabled="disabled" @move="emit('select', $event)" @end="emit('select', null)">
       <slot />
       <template #top><slot name="top" /></template>
