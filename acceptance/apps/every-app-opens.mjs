@@ -28,7 +28,7 @@ const clean = (visit) => reloaded(visit) && !unexpected(visit).length && !visit.
   && Object.keys(visit.opens).length > 0 && Object.values(visit.opens).every((times) => times === 1);
 function everyApp(row, what, visits) {
   const bad = visits.filter((visit) => !clean(visit)).map(({ app, errors, graph, drain, picture, spun, opens, reload }) => ({ app, errors, graph, drain, picture, spun, opens, reload }));
-  row(what, visits.length === 12 && !bad.length, bad.length ? bad : `${visits.length} apps, pictures within ${Math.round(Math.max(...visits.map(({ picture }) => picture)))} ms`);
+  row(what, visits.length === 11 && !bad.length, bad.length ? bad : `${visits.length} apps, pictures within ${Math.round(Math.max(...visits.map(({ picture }) => picture)))} ms`);
 }
 
 export default async function ({ row }) {

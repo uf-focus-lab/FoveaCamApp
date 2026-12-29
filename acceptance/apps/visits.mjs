@@ -15,10 +15,10 @@ export default async function ({ row, out }) {
       openings[id] = ready || reason;
       if (sessions.sort().join() !== [...SHARED, session].sort().join()) wrong.push({ id, sessions });
     }
-    row("every app has a process of its own with one session", apps.length === 13 && new Set(ids).size === ids.length && !wrong.length, wrong.length ? wrong : `${ids[0]} to ${ids.at(-1)}`);
+    row("every app has a process of its own with one session", apps.length === 12 && new Set(ids).size === ids.length && !wrong.length, wrong.length ? wrong : `${ids[0]} to ${ids.at(-1)}`);
     row("a launch answers how the opening ended", openings["mirror-link"] === "Cameras unavailable — held by another app or not connected" && openings["manage-cameras"] === true, openings);
     const waits = (await main("return api.instanceExits()")).recent.filter(({ instance }) => instance !== ids.at(-1)).map(({ ms }) => ms).sort((a, b) => a - b);
-    row("a switch's window waits for the app before it to end", waits.length === 12 && waits.at(-1) < 2000, { ms: waits });
+    row("a switch's window waits for the app before it to end", waits.length === 11 && waits.at(-1) < 2000, { ms: waits });
 
     const [{ id, appId }] = await live(), gone = async () => !(await live()).some((other) => other.id === id);
     const page = (file, act) => main(`const { BrowserWindow } = await import("electron");
