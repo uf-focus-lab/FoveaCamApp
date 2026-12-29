@@ -36,9 +36,8 @@ function format(v?: number | bigint) {
   border: 1px solid var(--text-dim);
   .row {
     .cell {
-      //   width: 2em;
-      //   height: 2em;
-      //   line-height: 2em;
+      min-inline-size: 10ch;
+      font-variant-numeric: tabular-nums;
       text-align: right;
       padding: 0.2em 0.5em;
       border: 1px solid var(--text-bright);
