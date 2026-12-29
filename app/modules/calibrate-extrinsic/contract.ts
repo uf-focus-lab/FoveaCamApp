@@ -72,7 +72,7 @@ export const calibrateExtrinsic = defineContract({
     step: "CAL" as "CAL" | "FIN" | "PRV",
     targetId: { L: 1, C: 0, R: 2 },
     /** Per-eye PID-node OVERRIDE slots (reusable fragment,
-     *  `@lib/orchestrator/pid-override-contract`): a CAL-step drag on `PosView`
+     *  `@lib/orchestrator/pid-override-contract`): a CAL-step drag on a pad
      *  pins that eye's servo output at the dragged pose (control law held reset);
      *  the renderer reads it back via `usePidOverride`. Two named instances
      *  because each eye is a separate PID node — `applyPidOverride` stays generic. */
@@ -113,7 +113,7 @@ export const calibrateExtrinsic = defineContract({
      *  tracker holds no target (intrinsics are guaranteed loaded while the
      *  session runs — activation fails closed without them). */
     center_angle: null as Point2d | null,
-    /** LIVE modelled mirror pose (the PosView record head) — fed at a fixed
+    /** LIVE modelled mirror pose (the pads' marker) — fed at a fixed
      *  throttle from the motion node, so the head tracks servo motion + drags
      *  in realtime. Null = no controller bound. */
     mirror: null as { left: Pos; right: Pos } | null,

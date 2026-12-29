@@ -375,7 +375,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   });
   calibrate();
 
-  // LIVE mirror pose telemetry: the PosView record head tracks the modelled
+  // LIVE mirror pose telemetry: the pads' marker tracks the modelled
   // mirror pose at a fixed throttle; deduped so an idle mirror publishes
   // nothing. Doubles as the detection-freshness ticker and applies the raw
   // calibration for a newly active controller.

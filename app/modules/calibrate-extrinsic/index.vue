@@ -41,7 +41,8 @@ import {
   overlayActiveForRole,
   type OverlayState,
 } from "@lib/calibration-overlay";
-import PosView, { type Pos } from "@src/components/PosView.vue";
+import PosPad, { type Pos } from "@src/components/PosPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import MarkerDetection from "./MarkerDetection.vue";
 import PlatformStrip from "./PlatformStrip.vue";
 import { blocks, platformOf } from "./sequence-view";
@@ -133,8 +134,8 @@ async function capture() {
 }
 watch(running, () => { captureFault.value = null; });
 
-// The PosView record head follows the LIVE modelled mirror pose (session
-// `mirror` telemetry, fed at a fixed throttle); headless, and no drag, until the app is open.
+// The pad's marker follows the LIVE modelled mirror pose (session
+// `mirror` telemetry, fed at a fixed throttle); none, and no drag, until the app is open.
 const livePos = computed(() => (telemetry.ready && telemetry.mirror) || { left: null, right: null });
 const pendingWrites = usePendingWrites();
 /** Differential drive range of one mirror axis (V). */
@@ -142,7 +143,7 @@ const mirrorRange = useMirrorVoltRange();
 
 const hover_record = ref<number | null>(null);
 
-// Per-eye PID-node override proxies (CAL visual servo): dragging a PosView pins
+// Per-eye PID-node override proxies (CAL visual servo): dragging a pad pins
 // that eye's servo output; release emits null → the proxy releases (seeded resume).
 const overrideL = usePidOverride<typeof calibrateExtrinsic, Pos>(session, {
   stateKey: "pidOverrideL",
@@ -197,13 +198,13 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-        <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
-          <PosView
+        <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
+          <PosPad
+            class="ui-controls native-controls"
             :pos="livePos.left"
             :lim="mirrorRange"
             :color="THEME.L"
-            style="width: 100%"
-            :font-size="12"
+            aria-label="Left mirror position"
             @select="(p) => (overrideL.value = p)"
           >
             <Line2D
@@ -211,7 +212,7 @@ function bbox(points: Point2d[]): string {
               :focus="hover_record"
               :focus-color="THEME.L"
             />
-          </PosView>
+          </PosPad>
         </MirrorPad>
       </div>
       <div class="view">
@@ -272,13 +273,13 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-        <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
-          <PosView
+        <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
+          <PosPad
+            class="ui-controls native-controls"
             :pos="livePos.right"
             :lim="mirrorRange"
             :color="THEME.R"
-            style="width: 100%"
-            :font-size="12"
+            aria-label="Right mirror position"
             @select="(p) => (overrideR.value = p)"
           >
             <Line2D
@@ -286,7 +287,7 @@ function bbox(points: Point2d[]): string {
               :focus="hover_record"
               :focus-color="THEME.R"
             />
-          </PosView>
+          </PosPad>
         </MirrorPad>
       </div>
     </div>
@@ -384,20 +385,13 @@ function bbox(points: Point2d[]): string {
         </div>
       </div>
     </template>
-    <NavBack @back="session.call('setStep', { step: 'CAL' })">
+    <NavBack class="ui-controls native-controls" @back="session.call('setStep', { step: 'CAL' })">
       <span>Back to Calibration</span>
       <div style="flex-grow: 1"></div>
-      <button :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">
-        Preview Results
-      </button>
+      <UiButton :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">Preview Results</UiButton>
       <!-- Never saveable without a successful fit over captured
            records (the session gates the command identically). -->
-      <button
-        :disabled="!telemetry.finalized || telemetry.records.length === 0"
-        @click="session.call('confirm', undefined)"
-      >
-        Confirm and Save
-      </button>
+      <UiButton variant="primary" :disabled="!telemetry.finalized || telemetry.records.length === 0" @click="session.call('confirm', undefined)">Confirm and Save</UiButton>
       <PendingWrites :count="pendingWrites" />
     </NavBack>
   </div>
@@ -408,7 +402,7 @@ function bbox(points: Point2d[]): string {
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
-        <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
+        <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" aria-label="Left mirror position" />
       </MirrorPad>
     </div>
     <div class="view">
@@ -434,13 +428,13 @@ function bbox(points: Point2d[]): string {
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
-        <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />
+        <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" aria-label="Right mirror position" />
       </MirrorPad>
     </div>
-    <NavBack @back="session.call('setStep', { step: 'FIN' })">
+    <NavBack class="ui-controls native-controls" @back="session.call('setStep', { step: 'FIN' })">
       <span>Back to Summarize</span>
       <div style="flex-grow: 1"></div>
-      <button :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</button>
+      <UiButton variant="primary" :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</UiButton>
       <PendingWrites :count="pendingWrites" />
     </NavBack>
   </div>
