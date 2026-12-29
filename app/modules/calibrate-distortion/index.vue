@@ -90,7 +90,7 @@ function toMat(H: number[]) {
       >
         <template #title>
           <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.L" state="warning" :title="refusalTitle(telemetry.refused.L)" />
+          <StateGlyph v-if="telemetry.refused.L" state="fault" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.L?.points ?? []"
@@ -146,7 +146,7 @@ function toMat(H: number[]) {
       >
         <template #title>
           <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.R" state="warning" :title="refusalTitle(telemetry.refused.R)" />
+          <StateGlyph v-if="telemetry.refused.R" state="fault" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.R?.points ?? []"

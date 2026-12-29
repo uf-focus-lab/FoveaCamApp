@@ -560,7 +560,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
           <legend>Loop</legend>
           <div>
             <span>Status</span>
-            <span :title="mark?.title"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
+            <span :class="{ fault: telemetry.fault?.state === 'fault' }" :title="mark?.title"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
               :title="mark?.title" /><StateGlyph class="fault-glyph" :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
               icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span>
           </div>
@@ -660,6 +660,10 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     width: 30vw;
     height: 22.5vw;
   }
+}
+
+.fault {
+  color: var(--danger-text);
 }
 
 .fault-glyph {

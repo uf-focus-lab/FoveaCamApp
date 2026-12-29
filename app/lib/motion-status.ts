@@ -153,7 +153,7 @@ export function statusView(status: MotionStatus): StatusView {
     : kind === "waiting" && detail ? detail
     : TITLE[kind];
   return {
-    state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : kind === "waiting" ? fault ? "fault" : "decide" : "warning",
+    state: kind === "output" || kind === "halted" || kind === "refused" || kind === "failed" ? "fault" : kind === "waiting" ? fault ? "fault" : "decide" : "warning",
     kind,
     eye: eye ?? null,
     text: eye ? `${eye} ${named}` : named,

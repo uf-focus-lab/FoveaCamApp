@@ -1,15 +1,15 @@
 <script setup lang="ts">
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// Around an eye's volts pad: whether its last target was refused, else how far short of it the eye stops.
+// Around an eye's volts pad: why it is off, whether its last target was refused, else how far short of it the eye stops.
 import { computed } from "vue";
 import { shortText, type MirrorRefusal, type Short } from "@lib/mirror-refusal";
 import { refusalTitle } from "./controller-status";
 import StateGlyph from "./StateGlyph.vue";
 
-const props = defineProps<{ refused?: MirrorRefusal | null; short: Short | null }>();
+const props = defineProps<{ refused?: MirrorRefusal | null; short: Short | null; /** Why the pad is off. */ waiting?: string }>();
 const short = computed(() => (props.refused ? undefined : shortText(props.short)));
-const title = computed(() => refusalTitle(props.refused ?? null)
+const title = computed(() => props.waiting ?? refusalTitle(props.refused ?? null)
   ?? (short.value && `Target beyond the mirror range · ${short.value} short`));
 </script>
 

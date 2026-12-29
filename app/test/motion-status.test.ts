@@ -4,7 +4,7 @@ import { isHalt, MotionStatusError, statusOf, statusView } from "@lib/motion-sta
 describe("statusView", () => {
   it("names a refused eye by its planner fault", () => {
     expect(statusView({ kind: "refused", eye: "L", fault: "Accel" }))
-      .toMatchObject({ state: "warning", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });
+      .toMatchObject({ state: "fault", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });
   });
 
   it("names every precondition by its kind", () => {

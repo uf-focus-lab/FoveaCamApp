@@ -31,6 +31,7 @@ import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
 import { usePatched } from "@src/composables/liveInput";
 import MirrorPad from "@src/components/MirrorPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PosPad, { type Pos } from "@src/components/PosPad.vue";
@@ -206,7 +207,7 @@ const drawer_height = ref(0);
             :r="L.stroke * 3" :fill="THEME.L" />
         </template>
       </StreamView>
-      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
@@ -214,6 +215,7 @@ const drawer_height = ref(0);
           unit="V"
           aria-label="Left mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => onSteer('L', p)"
         />
@@ -252,7 +254,7 @@ const drawer_height = ref(0);
             :r="R.stroke * 3" :fill="THEME.R" />
         </template>
       </StreamView>
-      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
@@ -260,6 +262,7 @@ const drawer_height = ref(0);
           unit="V"
           aria-label="Right mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => onSteer('R', p)"
         />

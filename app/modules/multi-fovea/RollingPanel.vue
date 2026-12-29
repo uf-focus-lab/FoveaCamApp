@@ -383,7 +383,7 @@ async function reseed() {
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_LABEL[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
-                <StateGlyph v-if="row.pending" :state="error ? 'warning' : 'pending'" :size="11"
+                <StateGlyph v-if="row.pending" :state="error ? 'fault' : 'pending'" :size="11"
                   :title="error ? 'Not applied · ' + error : 'Updating'" />
                 <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
               </span>

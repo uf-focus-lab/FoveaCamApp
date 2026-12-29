@@ -20,6 +20,8 @@ describe("tour button", () => {
     expect(state({ phase: "running" }, failed).mark).toEqual({ state: "fault", title: "Left camera failed: gone · No exposures" });
     expect(state({ phase: "running" }, { stalls: ["No exposures"] }).mark).toEqual({ state: "warning", title: "No exposures" });
     expect(state({ phase: "running", fault: TOUR_STOPPED }).mark?.state).toBe("fault");
+    expect(state({ phase: "running", fault: "Accel" }).mark?.state).toBe("fault");
+    expect(state({ phase: "idle" }, { refused: "No target" }).mark).toEqual({ state: "fault", title: "No target" });
     expect(state({ phase: "running" }).mark).toBeUndefined();
     expect(state({ phase: "idle" }, failed)).toMatchObject({ button: { icon: "play", action: "play" }, mark: { state: "fault" } });
   });

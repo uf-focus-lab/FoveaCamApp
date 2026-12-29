@@ -25,7 +25,8 @@ import { chipGridDecoderCells } from "@lib/chip-grid-geometry";
 import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { pointInDecoderCell } from "@lib/decoder-psf";
 import type { Pos } from "@lib/eyes";
-import { isHalt } from "@lib/motion-status";
+import { isHalt, type StatusView } from "@lib/motion-status";
+import { waitingForCameras } from "@src/components/not-ready";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -146,7 +147,7 @@ const stroke = computed(() => strokeFor(frameC.value?.shape));
 
 // Wide-view drags place the shared target; each voltage pad aims its own eye.
 /** Why a control that commands the session is off. */
-const waiting = computed(() => telemetry.ready ? undefined : "Waiting for the cameras");
+const waiting = computed(() => waitingForCameras(telemetry));
 const target = useLocalEcho<Pos>(() => telemetry.target, px => session.call("steer", px),
   { same: withinPixel, settleMs: 100 });
 const dragInteraction = mirrorDragInteraction({
@@ -470,6 +471,8 @@ const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
 const shortRows = computed(() => shortWindows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
 const scanSettling = computed(() => eyes.some(settling));
+const toneOf = ({ state }: StatusView) => state === "fault" ? "fault" : "warn";
+const isMarked = (tone: string) => tone === "warn" || tone === "fault";
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
@@ -509,7 +512,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       return `${side} ${patternLabel(p.scan_mode)} · ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return { text: `idle — ${reason.text}`, tone: "warn", title: `${reason.title} · Start re-checks` };
+      return { text: `idle — ${reason.text}`, tone: toneOf(reason), title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
@@ -525,8 +528,8 @@ const scanStatus = computed(() => {
   return summary;
 });
 const failed = computed(() => failedCameras(telemetry.stream_faults));
-const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : "warning");
-const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn" || shortRows.value.some(Boolean));
+const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
+const scanMarked = computed(() => preparing.value || scanSettling.value || isMarked(scanStatus.value.tone) || shortRows.value.some(Boolean));
 const flightShown = computed(() => !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the
@@ -631,10 +634,10 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
     const reason = telemetry.vergence_blocked;
     if (!engaged.value)
       return reason
-        ? { text: `off — ${reason.text}`, tone: "warn", title: reason.title }
+        ? { text: `off — ${reason.text}`, tone: toneOf(reason), title: reason.title }
         : { text: "off", tone: "muted", title: vergenceHint.value };
     const halt = telemetry.scan_blocked;
-    if (halt && isHalt(halt)) return { text: halt.text, tone: "warn", title: halt.title };
+    if (halt && isHalt(halt)) return { text: halt.text, tone: toneOf(halt), title: halt.title };
     const score = (m: { score: number } | null): string =>
       m ? m.score.toFixed(2) : "—";
     const scores = `L ${score(telemetry.vergence_places.L)} · R ${score(telemetry.vergence_places.R)}`;
@@ -1003,7 +1006,7 @@ const statusR = computed(() => ringStatus("R"));
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
             <span class="status-text">Vergence: {{ vergenceStatus.text }}</span>
-            <StateGlyph :class="{ hidden: vergenceStatus.tone !== 'warn' }" state="warning" :title="vergenceStatus.title" />
+            <StateGlyph :class="{ hidden: !isMarked(vergenceStatus.tone) }" :state="vergenceStatus.tone === 'fault' ? 'fault' : 'warning'" :title="vergenceStatus.title" />
             <StateGlyph :class="{ hidden: !repeating }" :state="REPEATING.state" :icon="REPEATING.icon" :title="REPEATING.title" />
           </div>
         </div>
@@ -1459,7 +1462,7 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 // ONE status vocabulary across the drawer (scan + vergence): `muted` = nothing
-// running, `ok` = healthy, `warn` = the operator must look, `dim`
+// running, `ok` = healthy, `warn` = the operator must look, `fault` = halted or refused, `dim`
 // rides `ok` for a deliberate, expected pause.
 .scan-status,
 .vergence-status {
@@ -1474,6 +1477,9 @@ const statusR = computed(() => ringStatus("R"));
   }
   &.warn {
     color: var(--warn);
+  }
+  &.fault {
+    color: var(--danger-text);
   }
 }
 
