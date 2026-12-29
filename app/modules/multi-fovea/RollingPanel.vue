@@ -7,9 +7,10 @@ import type { FrameFeed, Session } from "@lib/orchestrator/client";
 import { surface } from "@lib/surface/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { targetFaultTitle } from "./fault-title";
-import { tourState } from "./tour-state";
+import { markText, tourState } from "./tour-state";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -404,12 +405,14 @@ async function reseed() {
         <UiButton class="tour" :class="{ running: tour.button.running }" :icon="tour.button.icon" variant="quiet" :pending="tour.button.pending"
           :disabled="!tour.button.action && !tour.button.pending" :aria-label="tour.button.title" :title="tour.button.title"
           @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()" />
-        <StateGlyph :class="{ hidden: !tour.mark }" :state="tour.mark?.state ?? 'warning'" :title="tour.mark?.title" />
+        <span class="tour-status">
+        <MotionStatusTag :status="tour.mark ? { ...tour.mark, text: recovering ? '' : markText(tour.mark, status) } : null" />
         <span class="recovery" :class="{ hidden: !recovering }">
           <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
             :disabled="!recovering" @click="revert" />
           <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="error ? 'Retry · ' + error : 'Retry'"
             :disabled="!recovering" @click="retry" />
+        </span>
         </span>
         <template v-if="current">
           <strong>Target <b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
@@ -519,7 +522,11 @@ b { color: var(--tint); }
 .tour { flex: none; --ui-control-height: 24px; width: 24px; padding-inline: 0; margin-left: -6px; }
 .tour.running { color: var(--ok); }
 .target-id { display: flex; align-items: center; gap: 3px; }
-.recovery { flex: none; gap: 0; --ui-control-height: 24px; }
+/* The mark's name and the recovery share their place. */
+.tour-status { flex: none; display: grid; align-items: center; font-size: 11px; }
+.tour-status > * { grid-area: 1 / 1; }
+.tour-status :deep(.motion-status-tag) { margin: 0; }
+.recovery { margin-inline-start: 20px; flex: none; gap: 0; --ui-control-height: 24px; }
 .recovery > * { width: 24px; padding-inline: 0; }
 .hidden { visibility: hidden; }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; }

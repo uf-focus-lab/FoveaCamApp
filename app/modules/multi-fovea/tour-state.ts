@@ -41,3 +41,7 @@ export function tourState({ rolling, ready, refused, held, cameraFaults, stalls 
       ...cameraFaults, ...stalls, fault && tourFaultTitle(fault, faultDetail)),
   };
 }
+
+/** The name of a halt, as beside a picture; other marks keep to their tooltip. */
+export const markText = (mark: TourMark | undefined, { fault, faultDetail }: Pick<RollingTelemetry, "fault" | "faultDetail">): string =>
+  !fault || !awaitsStart(fault) || mark?.title !== tourFaultTitle(fault, faultDetail) ? "" : fault === TOUR_WAITING ? "waiting" : "halted";
