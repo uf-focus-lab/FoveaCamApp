@@ -15,7 +15,8 @@ const KEEP = `{ ${liveObjects("Motion.Motion")}
     globalThis.stream = found.find((motion) => { try { return motion.poseAt(process.hrtime.bigint()); } catch { return false; } }) ?? found[0]; }
   { ${withField("shortfallListeners")} globalThis.lease = found.find((lease) => !lease.released); }
   { ${withField("exposureListeners")} globalThis.node = found.find((o) => o.bound); globalThis.device = globalThis.node?.bound; }
-  if (!globalThis.stream || !globalThis.lease || !globalThis.device) throw new Error("no stream, lease or controller");`;
+  if (!globalThis.stream || !globalThis.lease || !globalThis.device) throw new Error("no stream, lease or controller");
+  globalThis.told = []; globalThis.lease.onFault(({ kind, lane, detail, value }) => globalThis.told.push({ kind, lane, detail, value, at: globalThis.stream.poseAt(process.hrtime.bigint()).left.volts }));`;
 const READ = `const { faults, clamps, lanes } = globalThis.stream.probe(), { left, right } = globalThis.stream.poseAt(process.hrtime.bigint());
   const { L, R } = globalThis.lease.shortfall, of = (eye, short, { limits }) => ({ flown: eye.volts, angles: eye.angles, short, edge: limits.edgeVolts, range: limits.rangeVolts });
   return { faults, clamps, L: of(left, L, lanes[0]), R: of(right, R, lanes[1]) };`;
@@ -194,8 +195,9 @@ async function splitTracking({ row, eye }) {
   const outside = await watch(), outsideAt = await app.volts();
   await app.execute(RANGE(0));
   row("a tracker that asks past the range: its pad says refused and no shortfall", outside.some(({ pad }) => pad[0]) && outside.every(({ refused, pad }) => pad[1] === null && pad[0] === refused), { refused: outside.filter(({ pad }) => pad[0]).length, short: outside.filter(({ pad }) => pad[1] !== null).length, told: outside.filter((one) => one.short !== null).length, tracking: outside.filter((one) => one.tracking).length, of: 20, volts: outsideAt.map((v) => +v.toFixed(2)) });
-  const to = await app.execute(READ);
-  row("Split Tracking: no fault, nothing clamped", to.faults === from.faults && to.clamps === from.clamps, { faults: to.faults - from.faults, beforeTheCut: unforced.faults - from.faults, clamps: to.clamps - from.clamps, status: (await app.telemetry()).motion_status });
+  const to = await app.execute(READ), told = await app.execute("return JSON.parse(JSON.stringify(globalThis.told, (key, value) => typeof value === 'bigint' ? String(value) : value));");
+  // At the cut the planner may refuse a servo's aim once itself: `plan`, Range.
+  row("Split Tracking: no fault but a refused aim at the cut, nothing clamped", unforced.faults === from.faults && told.every(({ kind, detail }) => kind === "plan" && detail === "Range") && to.clamps === from.clamps, { beforeTheCut: unforced.faults - from.faults, faults: to.faults - from.faults, told, clamps: to.clamps - from.clamps });
 }
 
 async function extrinsic({ row, eye }) {
