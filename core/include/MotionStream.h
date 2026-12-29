@@ -549,9 +549,9 @@ public:
 
   // A brick's OUT port feeding track `id` (TRACK_TAG) or the follow
   // setpoint of `eyes` (SETPOINT_TAG) on its link thread, without JS.
-  // Releasing the link detaches it; close() releases every link. A halt or a
-  // hold ends the setpoint links of its eyes for good: motion resumes only by a
-  // new command or a new link.
+  // Releasing the link detaches it; close() releases every link. A halt, a
+  // hold or a stop of the planner's own (hostStale) ends the setpoint links of
+  // its eyes for good: motion resumes only by a new command or a new link.
   LinkPtr linkTrack(uint32_t id, const PortPipe::OutPort &source);
   LinkPtr linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source);
   // A brick's IN port (EXPOSURE_TAG) receiving an event for every exposure
@@ -638,7 +638,9 @@ private:
   // What the eyes stand on now: the follows of `programs`, or nothing. As in
   // the planner, a request claimed before a stop changes nothing after it.
   void stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program, 2> *programs = nullptr);
-  void stop(uint8_t eyes, const ClaimCounts &of);
+  // What every stop of the eyes does, whoever makes it: ends their setpoint
+  // links and takes back what was asked before. Its claims, for the planner.
+  ClaimCounts stop(uint8_t eyes);
   // The planner dropped `program`: eye `e` stands on it no more, unless a
   // newer one took its place.
   void dropped(int e, const Program &program);
@@ -649,7 +651,6 @@ private:
   Fault reach(int e, Target target, Vec2 *shortVolts = nullptr) const;
   // The first of `eyes` that cannot reach its aim; no fault when all can.
   Refusal unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts = nullptr) const;
-  void revokeSetpoints(uint8_t eyes);
 
   const Controller::Link::Ptr link_;
   HostClock &host_;

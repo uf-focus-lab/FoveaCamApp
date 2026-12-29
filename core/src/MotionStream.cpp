@@ -339,12 +339,6 @@ Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts)
   return {};
 }
 
-void Stream::revokeSetpoints(uint8_t eyes) {
-  for (int e = 0; e < 2; e++)
-    if (eyes & (1 << e))
-      ++revoked_[e];
-}
-
 Followed Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
   Followed out;
   static_cast<Refusal &>(out) = unreachable(eyes, aim, out.shortVolts);
@@ -371,12 +365,17 @@ void Stream::stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program
     }
 }
 
-void Stream::stop(uint8_t eyes, const ClaimCounts &of) {
+ClaimCounts Stream::stop(uint8_t eyes) {
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      ++revoked_[e];
+  const ClaimCounts of = claim(eyes).of;
   std::scoped_lock lk(configMtx_);
   for (int e = 0; e < 2; e++)
     if (stopped_.movable(eyes, of) & (1 << e))
       standing_[e].reset();
   stopped_.halt(eyes, of);
+  return of;
 }
 
 void Stream::dropped(int e, const Program &program) {
@@ -426,10 +425,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 }
 
 void Stream::halt(uint8_t eyes) {
-  revokeSetpoints(eyes);
-  const ClaimCounts of = claim(eyes).of;
-  stop(eyes, of);
-  post([eyes, of](Planner &p) {
+  post([eyes, of = stop(eyes)](Planner &p) {
     p.halts.halt(eyes, of);
     if (eyes == (LEFT | RIGHT)) {
       p.giveUpWaiting(true);
@@ -442,10 +438,7 @@ void Stream::halt(uint8_t eyes) {
 }
 
 void Stream::hold(uint8_t eyes) {
-  revokeSetpoints(eyes);
-  const ClaimCounts of = claim(eyes).of;
-  stop(eyes, of);
-  post([eyes, of](Planner &p) {
+  post([eyes, of = stop(eyes)](Planner &p) {
     if (const uint8_t held = p.halts.movable(eyes, of)) {
       p.halts.halt(held, of);
       p.hold(held);

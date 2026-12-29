@@ -9,6 +9,8 @@
 // stalled host, the output switched off and on.
 #include "scenarios.h"
 
+#include "PortPipe.h"
+
 #include <algorithm>
 #include <cinttypes>
 #include <cstdarg>
@@ -348,7 +350,81 @@ void lateSetpoint(Rig &rig, Report &report, bool hold, uint8_t eyes, int step, i
   }
 }
 
+// A native servo's OUT port, whose link delivers at the call.
+struct Servo {
+  struct Wire : PortPipe::Link {
+    explicit Wire(std::shared_ptr<void> to) : sink(std::move(to)) {}
+    PortPipe::LinkStats stats() const override { return {.open = bool(sink)}; }
+    void release() override { sink.reset(); }
+    void relink(PortPipe::InPort::Ptr in) override { sink = in->sink; }
+    std::shared_ptr<void> sink;
+  };
+  PortPipe::OutPort port;
+  std::shared_ptr<Wire> wire;
+
+  Servo() {
+    port.nodeId = port.name = "servo";
+    port.tag = SETPOINT_TAG;
+    port.payload = std::type_index(typeid(Setpoint::Ptr));
+    port.connect = [this](const PortPipe::InPort &in, const PortPipe::LinkOptions &) { return wire = std::make_shared<Wire>(in.sink); };
+  }
+  void send(Vec2 volts, int64_t atNs) {
+    auto s = Setpoint::create();
+    s->value[0] = s->value[1] = volts;
+    s->atNs = atNs;
+    (*std::static_pointer_cast<std::function<void(const Setpoint::Ptr &)>>(wire->sink))(s);
+  }
+};
+
+// A servo sends every 10 ms, the host dead or not. What stops an eye ends the
+// servo's link: only a command, or a new link, moves the eye again.
+void servoAfterStop(Rig &rig, Report &report, bool stale) {
+  constexpr uint8_t BOTH = LEFT | RIGHT;
+  Motion::Stream &s = rig.stream();
+  Servo servo;
+  s.linkSetpoint(BOTH, servo.port);
+  double volts = 10;
+  std::function<void()> send = [&] {
+    servo.send({volts += 0.2, 0}, rig.now());
+    rig.world.at(rig.now() + 10 * MS, send);
+  };
+  send();
+  rig.world.run(300 * MS);
+  const auto at = [&] { return s.poseAt(rig.now())->eyes[0].d.x / Protocol::Limits::D_PER_VOLT; };
+  report.expect(at() > 12, "the servo does not drive the eye");
+  if (stale) {
+    rig.responsive = false;
+    rig.world.runUntil([&] { return !rig.faults.empty(); }, 3 * SEC);
+    report.expect(!rig.faults.empty() && rig.faults[0].kind == "hostStale", "no hostStale fault");
+  } else
+    s.halt(BOTH);
+  rig.world.run(50 * MS);
+  uint32_t sent = 0;
+  rig.world.relay = [&](const Frame &f) {
+    sent += f.toController && f.segments;
+    return Fate::Pass;
+  };
+  const auto moves = [&](const char *when, int64_t forNs) {
+    const double from = at();
+    const uint32_t before = sent;
+    rig.world.run(forNs);
+    report.say("%s: %u segment packets, moved %.2f V", when, sent - before, at() - from);
+    return sent != before || std::abs(at() - from) > 0.05;
+  };
+  if (stale) {
+    report.expect(!moves("host away", 400 * MS), "it moves with the host away");
+    rig.responsive = true;
+    s.hostAlive();
+    rig.world.link().hostAlive();
+  }
+  report.expect(!moves("host back", 500 * MS), "it moves without a command");
+  s.linkSetpoint(BOTH, servo.port);
+  report.expect(moves("linked anew", 300 * MS), "a new link moves nothing");
+}
+
 void addLateSetpoints(std::vector<Scenario> &out) {
+  for (const bool stale : {false, true})
+    out.push_back({std::string("servo/") + (stale ? "host-stale" : "halt"), {}, [stale](Rig &rig, Report &report) { servoAfterStop(rig, report, stale); }});
   for (const bool hold : {false, true})
     for (const auto &[name, eyes] : {std::pair("both", uint8_t(LEFT | RIGHT)), std::pair("left", LEFT)})
       for (const int step : {0, 1, 2})

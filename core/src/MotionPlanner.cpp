@@ -467,9 +467,7 @@ void Stream::Planner::hostGate(int64_t nowNs) {
 
 void Stream::Planner::stopBoth(const char *kind, const std::string &why) {
   const auto stop = [&] {
-    const ClaimCounts of = s.claim(LEFT | RIGHT).of;
-    halts.halt(LEFT | RIGHT, of);
-    s.stop(LEFT | RIGHT, of);
+    halts.halt(LEFT | RIGHT, s.stop(LEFT | RIGHT));
   };
   // Before the fault, for whoever hears it asks for the shortfall; after it,
   // for what was asked by one who had not heard.
