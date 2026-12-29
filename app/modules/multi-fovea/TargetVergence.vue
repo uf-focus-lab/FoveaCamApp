@@ -2,7 +2,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
 import UiButton from "@src/ui/UiButton.vue";
-import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { DEFAULT_VERGENCE, type TargetDefinition, type VergenceSettings } from "./planner/targets";
@@ -10,6 +9,8 @@ import { DEFAULT_VERGENCE, type TargetDefinition, type VergenceSettings } from "
 const props = defineProps<{
   target: TargetDefinition; status: string; reason?: string; distanceMm?: number | null;
 }>();
+/** What a distance starts from when it is no longer infinite. */
+const FINITE_DISTANCE_MM = 5000;
 const expanded = ref(true);
 const bodyId = useId();
 const settingsId = useId();
@@ -33,9 +34,8 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 <template>
   <section class="vergence">
     <div class="bar">
-      <button type="button" class="disclosure" :aria-expanded="expanded" :aria-controls="bodyId" @click="expanded = !expanded">
-        <UiIcon :name="expanded ? 'chevron-down' : 'chevron-right'" /> Vergence
-      </button>
+      <UiButton class="disclosure" variant="quiet" :icon="expanded ? 'chevron-down' : 'chevron-right'"
+        :aria-expanded="expanded" :aria-controls="bodyId" @click="expanded = !expanded">Vergence</UiButton>
       <label>Auto
         <UiToggle label="Auto vergence" :model-value="!!target.autoVergence" :disabled="!!autoBlocked && !target.autoVergence"
           :title="!target.autoVergence && autoBlocked || 'Auto vergence'" @update:model-value="target.autoVergence = $event" />
@@ -49,13 +49,14 @@ function setParameter(key: keyof VergenceSettings, value: number) {
         <label class="distance">
           <span aria-hidden="true">∞</span>
           <UiToggle label="Infinite distance" :model-value="target.distanceMm === null" :disabled="manualDisabled"
-            @update:model-value="target.distanceMm = $event ? null : 5000" />
+            @update:model-value="target.distanceMm = $event ? null : FINITE_DISTANCE_MM" />
         </label>
-        <UiNumberField v-if="target.distanceMm !== null" v-model="target.distanceMm" label="Distance"
-          :min="1" :max="1000000" :digits="0" :step="100" unit="mm" :disabled="manualDisabled" />
+        <UiNumberField :class="{ hidden: target.distanceMm === null }" :model-value="target.distanceMm ?? FINITE_DISTANCE_MM" label="Distance"
+          :min="1" :max="1000000" :digits="0" :step="100" unit="mm" :disabled="manualDisabled || target.distanceMm === null"
+          @update:model-value="target.distanceMm = $event" />
       </div>
-      <div v-if="target.enabled && target.autoVergence" class="row status" :title="reason">
-        <span>{{ status }}</span>
+      <div class="row status" :class="{ hidden: !target.enabled || !target.autoVergence }" :title="reason">
+        <span>{{ status }}&nbsp;</span>
         <span v-if="distanceMm != null">{{ (distanceMm / 1000).toFixed(2) }} m</span>
       </div>
     </div>
@@ -72,11 +73,10 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 
 <style scoped>
 .vergence { border-block: 1px solid var(--border); }
-.bar, .row, label, .disclosure { display: flex; align-items: center; gap: 6px; }
+.bar, .row, label { display: flex; align-items: center; gap: 6px; }
 .bar { min-height: 36px; }
-.disclosure { flex: 1; align-self: stretch; border: 0; background: none; padding: 0;
-  cursor: pointer; color: inherit; font: inherit; font-weight: 600; }
-.disclosure svg { color: var(--text-muted); }
+.disclosure { flex: 1; justify-content: flex-start; padding-inline: 0; font-weight: 600; }
+.hidden { visibility: hidden; }
 .body { display: grid; gap: 6px; padding-bottom: 8px; }
 .row > :first-child { margin-right: auto; }
 .row :deep(.number) { width: 100px; }

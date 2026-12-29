@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import type { Session } from "@lib/orchestrator/client";
-import UiIcon from "@src/ui/UiIcon.vue";
+import UiButton from "@src/ui/UiButton.vue";
 import UiPosView from "@src/ui/UiPosView.vue";
 import type { MultiFoveaContract } from "./contract";
 import { mirrors, useMirrorScope } from "./mirror-paths";
@@ -58,9 +58,8 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
       </div>
     </div>
     <div class="path-tools">
-      <button class="disclosure" type="button" title="Volts over time" :aria-expanded="showTime" @click="showTime = !showTime">
-        <UiIcon :name="showTime ? 'chevron-down' : 'chevron-right'" /> V / t
-      </button>
+      <UiButton class="disclosure" variant="quiet" :icon="showTime ? 'chevron-down' : 'chevron-right'" title="Volts over time"
+        :aria-expanded="showTime" @click="showTime = !showTime">V / t</UiButton>
       <small title="Full scale · tour loop">{{ scope ? "±" + limit + " V · " + ms(scope.spanUs) + " ms" : "—" }}</small>
     </div>
     <template v-if="showTime">
@@ -124,10 +123,8 @@ path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: ro
 .intended { stroke-width: 2.5; stroke-linecap: butt; opacity: .9; }
 .pad :deep(.pos-marker) { display: none; }
 .blank .pad :deep(.pos-rail) { visibility: hidden; }
-.path-tools, .disclosure { display: flex; align-items: center; gap: 6px; }
+.path-tools { display: flex; align-items: center; gap: 6px; }
 .path-tools { justify-content: space-between; min-height: 28px; }
-.disclosure { cursor: pointer; border: 0; background: none; padding: 0 2px;
-  font: inherit; font-size: 11px; font-weight: 600; color: var(--text-strong); }
-.disclosure svg { width: 12px; height: 12px; color: var(--text-muted); }
+.disclosure { padding: 0 2px; font-size: 11px; font-weight: 600; color: var(--text-strong); }
 small { color: var(--text-muted); font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
 </style>
