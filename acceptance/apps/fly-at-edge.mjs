@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { liveObjects, open, page, sleep } from "../lib.mjs";
 
-const NEAR_V = 0.05, NEAR_DEG = 0.1, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"], ORIGIN = { x: 0, y: 0 };
+const NEAR_V = 0.05, NEAR_DEG = 0.07, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"], ORIGIN = { x: 0, y: 0 };
 const DEG = 180 / Math.PI, WIDE_EDGE = { x: 30, y: 575 }, WIDE_CENTRE = { x: 840, y: 575 };
 
 /** The live objects of the app that have `own` as a field of theirs. */
@@ -32,6 +32,10 @@ const RANGE = (volts) => `const { node, stream } = globalThis, { left } = stream
   const t0 = performance.now(), film = [];
   while (performance.now() - t0 < 700) { const { left, right } = stream.poseAt(process.hrtime.bigint()); film.push([left.volts.x, left.volts.y, right.volts.x, right.volts.y]); await new Promise((next) => setTimeout(next, 2)); }
   return film;`;
+/** A pad's badge: degrees short of an asked angle, volts short of asked volts. */
+const badges = (id) => page(id, `return await w.webContents.executeJavaScript('[...document.querySelectorAll(".pad-frame")].map((pad) => pad.querySelector(".short")?.textContent.trim() ?? null)', true)`);
+/** An eye asked for volts says the volts left, as its badge does. */
+const saysVolts = (told, { short: { x, y } }, badge) => Math.abs(told?.volts - Math.hypot(x, y)) < NEAR_V && badge === `short${told.volts.toFixed(told.volts < 1 ? 2 : 1)} V`;
 const shown = ({ x, y }) => `${x.toFixed(2)}, ${y.toFixed(2)}`;
 
 /** What is wrong with an eye's place: it is flown at `asked` cut at the edge on each axis, and its shortfall is the rest. */
@@ -80,6 +84,11 @@ async function manualControl({ row, eye }) {
   const first = (await read()).at, passed = EYES.find((e) => first[e].short.x !== 0) ?? "none", other = passed === "L" ? "R" : "L";
   single.push(...await place("+X near", 0.9 * reach.x, 0, 700, { ...none, [passed]: true }), ...await place("-X near", -0.9 * reach.x, 0, 700, { ...none, [other]: true }));
   row("Manual Control: one eye past its range, the other goes on", passed !== "none" && !single.length, single.length ? single : seen.splice(0).join("; "));
+  // Just past the edge of the eye that reaches it first.
+  await steer(k * reach.x, 0);
+  const atEdge = (await read()).at, least = EYES.reduce((a, b) => (atEdge[a].angles.x < atEdge[b].angles.x ? a : b)), small = [];
+  for (const past of [0.03, 0.07, 0.2]) { const ask = atEdge[least].angles.x + past / DEG; await steer(ask, atEdge[least].angles.y); const now = await read(); small.push({ eye: least, past, short: now.short[least], volts: +now.at[least].short.x.toFixed(2), flownDeg: +(Math.hypot(ask - now.at[least].angles.x, atEdge[least].angles.y - now.at[least].angles.y) * DEG).toFixed(4) }); }
+  row("a small shortfall reads right", small.every(({ short, flownDeg }) => Math.abs(short - flownDeg) < 0.01), small);
   await steer(0.02, 0.01);
   const back = await read();
   row("back inside, the shortfall is gone", EYES.every((e) => back.short[e] === null && !misplaced(back.at[e], back.volt[e]).length && back.at[e].short.x === 0), back.short);
@@ -99,6 +108,17 @@ async function manualControl({ row, eye }) {
       { granted, ...Object.fromEntries(EYES.map((e, i) => [e, { edges: all.map((r) => +r.at[e].edge.toFixed(3)), flown: all.map((r) => shown(r.at[e].flown)), deg: all.map((r) => +(r.short[e] ?? 0).toFixed(3)), movedV: [down, up].map((film) => [+span(film, 2 * i).toFixed(3), +span(film, 2 * i + 1).toFixed(3)]) }])) });
   }
 
+  for (const side of ["l", "r"]) await app.command("splitEye", { side, volt: { x: 160, y: 10 } });
+  await sleep(SETTLE_MS);
+  await app.execute(RANGE(130));
+  await sleep(200);
+  const pinned = await read(), told = await badges("manual-control");
+  await eye("manual-control", "manual-control-pinned");
+  await app.execute(RANGE(0));
+  await sleep(200);
+  row("pinned eyes past a tighter range say volts", EYES.every((e, i) => saysVolts(pinned.short[e], pinned.at[e], told[i]) && !misplaced(pinned.at[e], pinned.volt[e]).length), Object.fromEntries(EYES.map((e, i) => [e, { flown: shown(pinned.at[e].flown), short: shown(pinned.at[e].short), says: pinned.short[e], badge: told[i] }])));
+
+  await steer(k * reach.x, 0.3 * reach.y);
   await app.output(false);
   await sleep(SETTLE_MS);
   const off = (await app.telemetry()).short;
@@ -164,7 +184,8 @@ async function splitTracking({ row, eye }) {
   await both({ x: edge + 20, y: 12 });
   await eye("split-tracking", "split-tracking-short");
   const at = await app.execute(READ), { short, volt } = await app.telemetry();
-  row("Split Tracking past the range: at the edge, 20 V short, and said", EYES.every((e) => Math.abs(at[e].short.x - (edge + 20 - at[e].edge)) < NEAR_V && short[e] !== null && !misplaced(at[e], volt[e]).length), Object.fromEntries(EYES.map((e) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), deg: short[e] }])));
+  const said = await badges("split-tracking");
+  row("Split Tracking past the range: at the edge, 20 V short, and said", EYES.every((e, i) => Math.abs(at[e].short.x - (edge + 20 - at[e].edge)) < NEAR_V && saysVolts(short[e], at[e], said[i]) && !misplaced(at[e], volt[e]).length), Object.fromEntries(EYES.map((e, i) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), says: short[e], badge: said[i] }])));
   const pads = () => page("split-tracking", `return await w.webContents.executeJavaScript('[...document.querySelectorAll(".pad-frame")].map((pad) => [pad.classList.contains("ui-refused"), pad.querySelector(".short")?.textContent ?? null])', true)`);
   const watch = async () => {
     const seen = [];
@@ -215,7 +236,8 @@ async function extrinsic({ row, eye }) {
   await sleep(SETTLE_MS + 300);
   await eye("calibrate-extrinsic", "extrinsic-short");
   const at = await app.execute(READ), { short, preview } = await app.telemetry();
-  row("Extrinsic Preview past the range: at the edge, and said", EYES.every((e) => inside[e] === null && short[e] !== null && !misplaced(at[e], preview.pos[e]).length), Object.fromEntries(EYES.map((e) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), deg: short[e] }])));
+  const told = await badges("calibrate-extrinsic");
+  row("Extrinsic Preview past the range: at the edge, and said", EYES.every((e, i) => inside[e] === null && saysVolts(short[e], at[e], told[i]) && !misplaced(at[e], preview.pos[e]).length), Object.fromEntries(EYES.map((e, i) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), says: short[e], badge: told[i] }])));
   const left = {};
   for (const step of ["FIN", "CAL"]) {
     await app.command("setStep", { step });
