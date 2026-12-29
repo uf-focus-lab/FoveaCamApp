@@ -29,4 +29,5 @@ const mat = computed(() => makeMat(props.record.data, [props.record.height, prop
   background: var(--tint-2);
 }
 .record-chip > :deep(.confirm-area:hover) { background: var(--tint-4); }
+.record-chip > :deep(.confirm-area[aria-expanded="true"]) { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 </style>

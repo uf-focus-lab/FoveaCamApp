@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useTemplateRef } from "vue";
+import { ref, useTemplateRef, watch } from "vue";
 import UiIcon from "./UiIcon.vue";
 import UiPopover from "./UiPopover.vue";
 
@@ -28,7 +28,24 @@ function toggle() {
   closing = false;
 }
 
-function confirm() {
+// The gesture that asked must not answer: neither a held key nor the second click of a double click.
+const freshOnly = (event: KeyboardEvent) => { if (event.repeat) event.preventDefault(); };
+
+// The question goes when its trigger moves away from it.
+const close = () => { open.value = false; };
+const scrolled = (event: Event) => { if ((event.target as Node).contains(trigger.value)) close(); };
+watch(open, (shown, _, onCleanup) => {
+  if (!shown) return;
+  document.addEventListener("scroll", scrolled, true);
+  document.addEventListener("fullscreenchange", close);
+  onCleanup(() => {
+    document.removeEventListener("scroll", scrolled, true);
+    document.removeEventListener("fullscreenchange", close);
+  });
+});
+
+function confirm(event: MouseEvent) {
+  if (event.detail > 1) return;
   open.value = false;
   emit("confirm");
 }
@@ -38,17 +55,17 @@ function confirm() {
 <template>
   <div v-if="$slots.default" ref="trigger" v-bind="$attrs" class="confirm-area" role="button" tabindex="0" aria-haspopup="dialog"
     :title="title ?? action" :aria-label="action" :aria-disabled="disabled || undefined"
-    @pointerdown="pressed" @click="toggle" @keydown.enter.space.self.prevent="toggle">
+    @pointerdown="pressed" @click="toggle" @keydown.enter.space.self.prevent="$event.repeat || toggle()">
     <slot />
   </div>
   <button v-else ref="trigger" v-bind="$attrs" type="button" class="ui-control ui-button ui-button--quiet confirm-trigger"
     :class="{ 'is-danger': danger }" :title="disabled && disabledReason ? disabledReason : title ?? action" :aria-label="action"
-    :disabled="disabled">
+    :disabled="disabled" @keydown.enter.space="freshOnly">
     <UiIcon :name="icon" />
   </button>
   <UiPopover v-model:open="open" :anchor="trigger" :label="action">
     <button type="button" class="ui-control ui-button confirm-action"
-      :class="danger ? 'is-danger' : 'ui-button--primary'" autofocus @click="confirm"><UiIcon v-if="$slots.default" :name="icon" />{{ action }}</button>
+      :class="danger ? 'is-danger' : 'ui-button--primary'" autofocus @keydown.enter.space="freshOnly" @click="confirm"><UiIcon v-if="$slots.default" :name="icon" />{{ action }}</button>
   </UiPopover>
 </template>
 
