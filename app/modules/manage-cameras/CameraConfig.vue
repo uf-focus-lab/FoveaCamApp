@@ -625,7 +625,7 @@ function cancelEdit(e?: Event) {
             role="status"
             aria-live="polite"
             :class="triggerReadout.tone"
-            :title="triggerReadout.title"
+            :title="`${triggerReadout.text} · ${triggerReadout.title}`"
           >
             {{ triggerReadout.text }}
           </span>
