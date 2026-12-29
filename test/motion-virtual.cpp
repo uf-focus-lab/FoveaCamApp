@@ -9,8 +9,7 @@
 // scenario runs twice in processes of their own, each at addresses of its own;
 // both must put the same bytes on the wire at the same times and report the
 // same exposures. Each ends with the stream closed and the host dead, the
-// mirrors at rest and their rail off. A known defect is `open`: it is counted
-// apart, and fails the run once it is gone.
+// mirrors at rest and their rail off.
 //
 //   motion-virtual [name or prefix]...         runs and checks
 //   motion-virtual --record <dir> [prefix]...  also keeps each wire transcript
@@ -74,7 +73,7 @@ Verdict runHere(const Scenario &s, const std::string &record) {
   v.failures = uint32_t(report.failures.size());
   v.ended = true;
   v.cpuS = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  std::printf("%s %s: %s [%.1f s in %.0f ms]\n", s.open == !v.failures ? "FAIL" : s.open ? "open" : "pass", s.name.c_str(),
+  std::printf("%s %s: %s [%.1f s in %.0f ms]\n", v.failures ? "FAIL" : "pass", s.name.c_str(),
               report.text.c_str(), v.virtualS, v.cpuS * 1e3);
   for (const std::string &f : report.failures)
     std::printf("     %s\n", f.c_str());
@@ -122,8 +121,7 @@ void show(const Run &run) {
   std::ifstream in(run.log);
   bool own = false;
   for (std::string line; std::getline(in, line);) {
-    own |= line.rfind("pass ", 0) == 0 || line.rfind("FAIL ", 0) == 0 ||
-           line.rfind("open ", 0) == 0;
+    own |= line.rfind("pass ", 0) == 0 || line.rfind("FAIL ", 0) == 0;
     if (own || std::getenv("VERBOSE"))
       std::printf("%s\n", line.c_str());
   }
@@ -187,7 +185,7 @@ int main(int argc, char **argv) {
         finish(run);
     running--;
   }
-  size_t ran = 0, failed = 0, known = 0;
+  size_t ran = 0, failed = 0;
   double virtualS = 0;
   for (size_t i = 0; i < runs.size(); i += once ? 1 : 2, ran++) {
     const Verdict &v = runs[i].verdict;
@@ -195,16 +193,10 @@ int main(int argc, char **argv) {
     const bool same = once || (v.wire == runs[i + 1].verdict.wire && v.notes == runs[i + 1].verdict.notes);
     if (!same)
       std::printf("     its replay differs\n");
-    const bool open = runs[i].scenario->open;
-    if (open && !v.failures)
-      std::printf("     it passes: no longer open\n");
-    const bool wrong = !v.ended || open == !v.failures || !same;
-    failed += wrong;
-    known += open && !wrong;
+    failed += !v.ended || v.failures || !same;
     virtualS += v.virtualS;
   }
-  std::printf("%zu scenarios: %zu pass, %zu failed, %zu open; %.1f s of the rig in %.1f s\n", ran, ran - failed - known,
-              failed, known, virtualS,
+  std::printf("%zu scenarios: %zu pass, %zu failed; %.1f s of the rig in %.1f s\n", ran, ran - failed, failed, virtualS,
               std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
   if (!failed)
     std::filesystem::remove_all(logs);
