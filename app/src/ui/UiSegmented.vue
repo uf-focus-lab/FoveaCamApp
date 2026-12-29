@@ -5,7 +5,7 @@ import UiIcon from './UiIcon.vue';
 const model = defineModel<Value | null>({ required: true });
 const props = defineProps<{
   label: string;
-  options: readonly { value: Value; label: string; icon?: string; iconOnly?: boolean; disabled?: boolean; popoverTarget?: string }[];
+  options: readonly { value: Value; label: string; icon?: string; iconOnly?: boolean; title?: string; disabled?: boolean; popoverTarget?: string }[];
   allowEmpty?: boolean;
 }>();
 
@@ -40,7 +40,7 @@ function move(event: KeyboardEvent, value: Value) {
       class="ui-control" :class="{ 'is-selected': option.value === model }" :disabled="option.disabled"
       :aria-checked="allowEmpty ? undefined : option.value === model"
       :aria-pressed="allowEmpty ? option.value === model : undefined"
-      :aria-label="option.label" :title="option.iconOnly ? option.label : undefined"
+      :aria-label="option.label" :title="option.title ?? (option.iconOnly ? option.label : undefined)"
       :popovertarget="option.popoverTarget"
       :tabindex="option.value === tabValue ? 0 : -1"
       @click="choose(option.value)" @focus="lastFocused = option.value" @keydown="move($event, option.value)">
