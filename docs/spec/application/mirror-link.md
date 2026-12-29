@@ -22,6 +22,8 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`scan-run.ts`**: A scan starts, changes and ends as one ordered list of lease and camera calls. The hold on
   the cameras comes before the first is armed, and goes after they are restored.
+- **`exposure-watch.ts`**: A run's exposures are counted, and an eye that confirms none is warned of once.
+- **`scan-readouts.ts`**: What an eye flies becomes what the views, captures and accessories read.
 - **`scan-lock.ts`**: The optical lock moves only a Snake's phase anchor, never while an edit waits for its settle.
 - **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
 - **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
@@ -41,7 +43,6 @@ Still to do:
     needs `playEye`, `exposeEye`, `anchorFor`, `editing` and `settledNs`.
   - Session variables: `triple()`, `motion()`, `streamFaults()`, `focalPx`.
   - Shared: `queue`, `pose.tracked` (written), `s.stateRevision`.
-  - The part that can leave it: the exposure statistics and readouts (`onExposure`, `watchNoOk`, `publishReadouts`).
 
 ## Targeting {#targeting}
 

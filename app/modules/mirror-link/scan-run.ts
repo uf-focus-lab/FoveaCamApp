@@ -9,7 +9,6 @@ import type { ExposureRecord, ScanPhase } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  exposureFeasibility,
   readoutSpacingUs,
   UNKNOWN_LIMITS,
   type TimingLimits,
@@ -18,7 +17,6 @@ import {
 import { EYES, type Eye } from "@lib/eyes";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
-import { scanLimit } from "@lib/scan-limit";
 import { errorLine } from "@lib/util/errors";
 import { usToNs } from "@lib/util/time";
 import type { CalibratedTriple } from "@orchestrator/calibration";
@@ -29,18 +27,16 @@ import { endsPrograms, type MotionSession } from "@orchestrator/motion-session";
 import { same } from "@orchestrator/persist-keys";
 import type { ServerSession } from "@orchestrator/runtime";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { MotionTelemetry, ScanProfile, ScanRefusal, ScanTelemetry, mirrorLink } from "./contract";
+import type { ScanProfile, ScanRefusal, ScanTelemetry, mirrorLink } from "./contract";
 import type { Drawing } from "./drawing";
-import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
+import { createExposureWatch } from "./exposure-watch";
+import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
 import type { GainRun } from "./gain-run";
 import type { Pose } from "./pose";
-import { zigzagMetadata } from "./raster-timing";
-import { scanResidual } from "./residual";
 import { startRefusal, validateTiming } from "./scan-checks";
 import type { ScanLock } from "./scan-lock";
 import {
   appliedScan,
-  exposedSpan,
   keepWindows,
   nextSlotNs,
   refusalFor,
@@ -49,6 +45,7 @@ import {
   type AppliedScan,
   type EyeScanPlan,
 } from "./scan-program";
+import { eyeReadout, scanReadout } from "./scan-readouts";
 import type { ScanSettings } from "./scan-settings";
 import type { VergenceRun } from "./vergence-run";
 import type { Wiring } from "./wiring";
@@ -86,7 +83,7 @@ export interface ScanRunDeps {
 }
 
 export function createScanRun(deps: ScanRunDeps) {
-  const { s, pose, vergence, lock, readers, triple, motion, streamFaults, focalPx, queue, publishScanGeometry } = deps;
+  const { s, pose, vergence, lock, readers, triple, motion, focalPx, queue, publishScanGeometry } = deps;
   const { planFor, tell, limitRate } = deps.settings;
   const { refusals, setRefusal, drawSoon, drawScanGeometry } = deps.drawing;
   const { syncScanPipes, retireScanPipes } = deps.wiring;
@@ -116,36 +113,12 @@ export function createScanRun(deps: ScanRunDeps) {
   let activeScan: ScanTelemetry | null = null;
 
   // -- exposure records -----------------------------------------------------
-  const exposures = { ok: 0, late: 0, missed: 0, other: 0 };
-  let latenessUs = 0;
-  let stalled = false;
-  let warnedNoOk = false;
+  const watch = createExposureWatch({ streamFaults: deps.streamFaults });
   /** When the last edit was applied in full. */
   let settledNs = 0n;
   let warnedMismatch = false;
-  const lastOkNs: Partial<Record<Eye, bigint>> = {};
-  /** The run's first record per eye: an exposure was due by then. */
-  const firstRecordNs: Partial<Record<Eye, bigint>> = {};
-  const lastRecord: Partial<Record<Eye, object>> = {};
 
-  function resetRunStats(): void {
-    exposures.ok = exposures.late = exposures.missed = exposures.other = 0;
-    latenessUs = 0;
-    stalled = false;
-    warnedNoOk = warnedMismatch = false;
-    delete lastOkNs.L; delete lastOkNs.R;
-    delete firstRecordNs.L; delete firstRecordNs.R;
-    delete lastRecord.L; delete lastRecord.R;
-  }
-
-  function motionPerf(): MotionTelemetry {
-    return {
-      running: scanActive && run !== null,
-      exposures: { ...exposures },
-      lateness_us: latenessUs,
-      stalled: scanActive && stalled,
-    };
-  }
+  const motionPerf = () => watch.read(scanActive);
 
   function publishPerf(): void {
     s.telemetry({ perf: { motion: motionPerf() } });
@@ -154,46 +127,15 @@ export function createScanRun(deps: ScanRunDeps) {
   function onExposure(record: ExposureRecord): void {
     const side = record.cameras.find((c): c is Eye => c === "L" || c === "R");
     if (!run || !side || record.origin !== "request") return;
-    lastRecord[side] = {
-      id: record.id, request_id: record.requestId, occurrence: record.occurrence, status: record.status,
-      trigger_ns: record.triggerNs?.toString() ?? null, planned_open_us: record.plannedOpenUs.toString(),
-      pulse_us: record.pulseUs, calibration_id: record.calibrationId, profile: record.profile,
-    };
-    if (record.status === "Cancelled") return;
-    firstRecordNs[side] ??= hostNowNs();
     const eye = run.eyes[side];
-    const current = record.requestId !== null && eye.requests.includes(record.requestId);
-    if (current && eye.replacing) {
-      eye.replacing = false;
-      endSettling();
+    if (record.status !== "Cancelled" && record.requestId !== null && eye.requests.includes(record.requestId)) {
+      if (eye.replacing) {
+        eye.replacing = false;
+        endSettling();
+      }
+      if (record.status === "Ok") eye.lastOkTriggerNs = record.triggerNs ?? 0n;
     }
-    if (record.status === "Ok") {
-      exposures.ok++;
-      lastOkNs[side] = hostNowNs();
-      if (current) eye.lastOkTriggerNs = record.triggerNs ?? 0n;
-      latenessUs = Number(record.triggerUs - record.plannedOpenUs);
-      if (stalled) { stalled = false; publishPerf(); }
-    } else if (record.status === "Late") exposures.late++;
-    else if (record.status === "Timeout") exposures.missed++;
-    else exposures.other++;
-  }
-
-  /** An eye that is silent → `stalled` and one warning per run. */
-  function watchNoOk(): void {
-    if (!scanActive || !run || settlesPending > 0) return;
-    const host = hostNowNs();
-    const missing = EYES.filter(side => {
-      const eye = run!.eyes[side];
-      return isSilent(lastOkNs[side] ?? firstRecordNs[side], settledNs, host, eye.applied.periodUs);
-    });
-    stalled = missing.length > 0;
-    if (stalled && !warnedNoOk) {
-      warnedNoOk = true;
-      const faults = streamFaults();
-      const silent = missing.filter(side => !faults[side]);
-      if (silent.length)
-        report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${silent.join(" and ")} — check trigger/strobe cabling`, "warning");
-    }
+    if (watch.take(side, record)) publishPerf();
   }
 
   // -- camera programming (spec §exposure-windows) -------------------------
@@ -364,7 +306,8 @@ export function createScanRun(deps: ScanRunDeps) {
       await yieldTurn();
       if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
     };
-    resetRunStats();
+    watch.reset();
+    warnedMismatch = false;
     let streamed = false;
     centring = true;
     vergence.stay();
@@ -571,50 +514,19 @@ export function createScanRun(deps: ScanRunDeps) {
 
   /** Watch for missing exposures. */
   function tickScan(): void {
-    if (!run) return;
-    watchNoOk();
+    if (!scanActive || !run || settlesPending > 0) return;
+    watch.check({ L: run.eyes.L.applied.periodUs, R: run.eyes.R.applied.periodUs }, settledNs);
   }
 
   let splitReadouts: { L: ScanTelemetry | null; R: ScanTelemetry | null } = { L: null, R: null };
 
   function publishReadouts(): void {
     if (!run) return;
-    const current = run;
-    const readout = (side: Eye): ScanTelemetry => {
-      const { plan, applied, timing } = current.eyes[side];
-      const p = plan.profile;
-      const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, limitsOf(side))
-        .map(r => r.detail);
-      return {
-        mode: plan.mode, hz: plan.hz,
-        amp_deg: p.scan_mode === "zigzag" ? p.zigzag_amp_x : p.scan_amp,
-        period_us: applied.periodUs,
-        ...(p.scan_mode === "zigzag" ? { zigzag: zigzagMetadata(p) } : {}),
-        windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
-        batches: applied.batches,
-        drawn: { row_us: applied.timing.rowUs, pitch_us: applied.timing.rowUs + applied.timing.turnUs, limit_use: applied.timing.limitUse },
-        valid_fraction: applied.validFraction,
-        fastest: applied.timing.fastest,
-        residual: scanResidual({
-          reach: applied.timing.reach, span: exposedSpan(applied), focalPx: focalPx(side),
-          // The planner gives no spread for a repeating scan.
-          departures: [{ rad: applied.timing.residualRad, d: applied.timing.residualD }],
-        }),
-        limited_by: scanLimit(applied.timing),
-        exposure_mode: timing.exposure_mode,
-        exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
-        frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
-        mismatch: reasons.length > 0, mismatch_reason: reasons.length ? reasons.join("; ") : null,
-      };
-    };
-    splitReadouts = { L: readout("L"), R: readout("R") };
-    activeScan = {
-      ...splitReadouts.L!,
-      exposure_us: { L: splitReadouts.L!.exposure_us.L, R: splitReadouts.R!.exposure_us.R },
-      frame_rate: { L: splitReadouts.L!.frame_rate.L, R: splitReadouts.R!.frame_rate.R },
-      mismatch: !!(splitReadouts.L?.mismatch || splitReadouts.R?.mismatch),
-      mismatch_reason: [splitReadouts.L?.mismatch_reason, splitReadouts.R?.mismatch_reason].filter((x, i, a) => x && a.indexOf(x) === i).join("; ") || null,
-    };
+    const { eyes } = run;
+    const readout = (side: Eye) => eyeReadout(side, eyes[side], limitsOf(side), focalPx(side));
+    const both = { L: readout("L"), R: readout("R") };
+    splitReadouts = both;
+    activeScan = scanReadout(both);
     s.telemetry({ scan: activeScan, scan_eyes: splitReadouts });
     readers.sync();
     if (activeScan.mismatch && !warnedMismatch) {
@@ -764,7 +676,7 @@ export function createScanRun(deps: ScanRunDeps) {
     get readouts() { return { scan: activeScan, eyes: splitReadouts }; },
     start, stop, stopNow: stopScanNow, abort: abortScanNow, scheduleReplace,
     anchorFor, playEye, exposeEye, onExposure, onFault, motionPerf, tick: tickScan,
-    lastRecord: (side: Eye) => lastRecord[side],
+    lastRecord: watch.lastRecord,
     open() { scanAllowed = true; },
     /** No start succeeds from here on; one under way leaves. */
     close() {
