@@ -33,11 +33,13 @@ import "@src/ui/native-controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
 import PosPad from "@src/components/PosPad.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import UiButton from "@src/ui/UiButton.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
@@ -332,11 +334,14 @@ window.addEventListener("keydown", (e) => {
       />
       <StreamView
         class="stream"
-        :title="isSplit ? ROLE.C + ' — split (drag to reunify)' : ROLE.C"
+        :title="ROLE.C"
         :feed="frameC"
         :theme="THEME.C"
         v-model="cursor"
       >
+        <template #title>
+          <StateGlyph v-if="isSplit" state="warning" icon="unlink" title="Split: an eye is aimed on its own. Drag here to reunify" />
+        </template>
         <circle
           :cx="target.x"
           :cy="target.y"
@@ -485,16 +490,14 @@ window.addEventListener("keydown", (e) => {
             <span>Capture Stack</span>
             <span>{{ state.cap_stack }}</span>
           </RangeSlider>
-          <ConfigEntry>
-            <button :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</button>
-            <button
+          <div class="shots ui-controls native-controls">
+            <UiButton :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
+            <UiButton
               :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
               :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
               @click="runRaster"
-            >
-              {{ capturing ? "Abort" : "Raster Capture" }}
-            </button>
-          </ConfigEntry>
+            >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
+          </div>
           <!-- Capture Mode (spec §trigger-sync): intent selector — ALWAYS
                enabled (the session gates engagement). While intent is on but not
                engaged the ACTIVE option tints warn (intent ≠ effect cue) and the
@@ -602,7 +605,6 @@ window.addEventListener("keydown", (e) => {
   text-transform: uppercase;
   color: var(--color);
   opacity: 0;
-  transition: opacity 0.08s;
   pointer-events: none;
   &.on {
     opacity: 1;
@@ -620,6 +622,13 @@ window.addEventListener("keydown", (e) => {
   & > * {
     height: 2em;
   }
+}
+
+.shots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 1ch;
 }
 
 // Capture Mode block (spec §trigger-sync) — mirrors the disparity-scope drawer
