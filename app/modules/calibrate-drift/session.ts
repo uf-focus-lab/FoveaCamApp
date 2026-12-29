@@ -35,7 +35,7 @@ import { until } from "@orchestrator/until";
 import { calibrateDrift } from "./contract";
 import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate";
 import { createTileMatcher } from "./tile-matcher";
-import { gateOnLock, noMarker } from "./drift-gate";
+import { gateOnLock, updateRefusal } from "./drift-gate";
 import { markerDrift, storeDrift, updatedDrifts } from "./drift-store";
 
 /** The measured magnification of each eye, for this session and the next steering record it stores. */
@@ -333,8 +333,9 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
         const next = updatedDrifts(role, measuredDrifts(), saved);
         if (next) return store(next);
-        const missing = trackers && noMarker(role, { L: trackers.L.target, C: trackers.C.target, R: trackers.R.target });
-        if (missing) throw new ConnectorError("no_marker", `${missing}.`);
+        if (!trackers) throw new ConnectorError("not_ready", "The app is not ready.");
+        const { code, message } = updateRefusal(role, { L: trackers.L.target, C: trackers.C.target, R: trackers.R.target });
+        throw new ConnectorError(code, message);
       },
       async clearDrift({ role }) {
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");

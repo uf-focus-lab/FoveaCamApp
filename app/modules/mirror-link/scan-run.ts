@@ -187,7 +187,7 @@ export function createScanRun(deps: ScanRunDeps) {
       const stop = plannerStop(fault);
       const status: MotionStatus = stop ? { kind: "waiting", fault: stop }
         : { kind: fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped", detail: fault.detail };
-      void queue(() => abortScanNow(fault.detail, status));
+      void queue(() => abortScanNow(fault.detail, status, () => !!motion()?.halted));
       return;
     }
     if (fault.source !== "planner" || fault.kind !== "plan") return;
@@ -437,10 +437,11 @@ export function createScanRun(deps: ScanRunDeps) {
     }
   }
 
-  async function abortScanNow(reason: string, status: MotionStatus = { kind: "stopped", detail: reason }): Promise<void> {
+  /** `holds`: whether the status is still true once the cameras are restored. */
+  async function abortScanNow(reason: string, status: MotionStatus = { kind: "stopped", detail: reason }, holds = () => true): Promise<void> {
     if (!scanActive) return;
     await stopScanNow();
-    publishScanBlocked(status);
+    if (holds()) publishScanBlocked(status);
     report("mirror-link", reason, "warning");
   }
 

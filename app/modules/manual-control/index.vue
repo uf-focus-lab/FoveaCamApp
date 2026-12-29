@@ -186,7 +186,7 @@ const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
     const refused = telemetry.motion_status;
-    if (refused && refused.kind !== "waiting") return { text: `free-run — ${refused.text}`, tone: "warn", title: refused.title };
+    if (refused) return { text: `free-run — ${refused.text}`, tone: "warn", title: refused.title };
     const t = telemetry.trigger;
     if (t) {
       const title = `${t.frames} frames, ${t.rejects} rejects, ${t.timeouts} timeouts`;

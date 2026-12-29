@@ -125,6 +125,17 @@ describe("MotionNode binding", () => {
   });
 });
 
+it("a stop of the planner's own halts what was sent before its fault arrived; a closed stream has nothing to halt", () => {
+  const { follow, halt, emitFault } = motion();
+  node.acquire("app").follow("L", { volts: VOLTS });
+  expect(halt).not.toHaveBeenCalled();
+  emitFault(plannerFault({ lane: null, kind: "hostStale" }));
+  expect(halt.mock.calls).toEqual([[]]);
+  expect(halt.mock.invocationCallOrder[0]).toBeGreaterThan(follow.mock.invocationCallOrder[0]!);
+  emitFault(plannerFault({ lane: null, kind: "closed" }));
+  expect(halt).toHaveBeenCalledOnce();
+});
+
 describe("an eye stands from a halt until a command names it", () => {
   const PAIR = { volts: [{ x: 1, y: 0 }, { x: 2, y: 0 }] as [typeof VOLTS, typeof VOLTS] };
   const RING = { shape: { kind: "ring", periodUs: 10_000, ampRad: 1 } } as const;

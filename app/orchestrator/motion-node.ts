@@ -310,6 +310,7 @@ export class MotionNode {
     motion.onFault(fault => {
       if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
       if (endsPrograms(fault)) this.stand(plannerStop(fault));
+      if (plannerStop(fault)) motion.halt(); // the planner takes what is sent after its stop, and its fault arrives later
       this.judge(); // the planner may have stopped an eye by itself
       this.faultListeners.forEach(cb => cb(fault));
     });

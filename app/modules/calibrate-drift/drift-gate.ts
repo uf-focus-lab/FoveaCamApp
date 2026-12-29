@@ -52,3 +52,9 @@ export function noMarker(role: "L" | "R" | "ALL", seen: Record<"L" | "C" | "R", 
   const missing = (["L", "C", "R"] as const).filter((camera) => (camera === "C" || role === "ALL" || role === camera) && !seen[camera]);
   return missing.length ? `No marker on ${missing.join(", ")}` : null;
 }
+
+/** Why an update of `role` measured nothing; with every marker seen it is the mirror pose or a calibration that is missing. */
+export function updateRefusal(...[role, seen]: Parameters<typeof noMarker>): { code: "no_marker" | "not_ready"; message: string } {
+  const missing = noMarker(role, seen);
+  return missing ? { code: "no_marker", message: `${missing}.` } : { code: "not_ready", message: "The app is not ready." };
+}

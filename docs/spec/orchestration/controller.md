@@ -816,7 +816,8 @@ controller is back, and a lease's own `halt()` lets no eye stand, so a re-send m
 (`lease.stoppedBy`): null when the drivers went off, else the kind of the planner's own stop. The drivers take the place
 of a planner's stop, never the other way round. A planner's stop looks as `halted` does and says "Stopped: the app
 stalled." (`stoppedTitle`), but its status is `waiting`, for the output is on and the next command is
-taken. A servo is linked again by the command that wakes its eye; nothing links it by itself.
+taken. Its fault reaches the host later than the stop, and the planner takes what is sent in between, so the node halts
+the stream as the fault arrives. A servo is linked again by the command that wakes its eye; nothing links it by itself.
 
 While the mirror output is off a session shows `halted`. **What it shows
 follows the output; the mirrors wait for a command**: `halted` goes when the output is on again
