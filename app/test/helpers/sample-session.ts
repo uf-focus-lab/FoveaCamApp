@@ -26,9 +26,9 @@ const writable = (schema: object) => ({ schema, writable: true, description: "" 
 const METADATA: AgentContractMetadata = {
   session: "sample",
   source: import.meta.url,
-  state: { gains: writable(numbers("kp", "ki", "kd")), tile: writable(numbers("w", "h")), tracker_type: writable({ enum: ["hybrid", "kcf"] }) },
+  state: { gains: writable(numbers("kp", "ki", "kd")), tile: writable(numbers("w", "h")), tracker_type: writable({ type: "string", enum: ["hybrid", "kcf"] }) },
   telemetry: {},
-  commands: { arm: { argument: { type: "object", properties: { eye: { enum: ["L", "R"] } }, required: ["eye"], additionalProperties: false }, result: { type: "null" }, description: "", activation: "" } },
+  commands: { arm: { argument: { type: "object", properties: { eye: { type: "string", enum: ["L", "R"] } }, required: ["eye"], additionalProperties: false }, result: { type: "null" }, description: "", activation: "" } },
 };
 
 export class SampleSession extends ServerSession<typeof contract> {
