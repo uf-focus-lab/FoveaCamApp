@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as yieldTurn, setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
 import { errorMessage } from "@lib/util/errors";
 import type { Calibration, ExposureRecord, MirrorRecord } from "core/Motion";
@@ -277,6 +277,7 @@ export async function openHardwareRig(settings: LiveSettings,
           catch (error) {
             const { code } = error as { code?: string };
             if (code === "Superseded") {
+              await yieldTurn(); // the fault of a stop of the planner's own may still be on the way
               exposeSignal.throwIfAborted();
               throw ended ?? new Error("Exposure plan replaced by a newer mirror command");
             }

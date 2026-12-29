@@ -310,7 +310,7 @@ export class MotionNode {
     motion.onFault(fault => {
       if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
       if (endsPrograms(fault)) this.stand(plannerStop(fault));
-      if (plannerStop(fault)) motion.halt(); // the planner takes what is sent after its stop, and its fault arrives later
+      if (plannerStop(fault)) motion.halt(); // nothing sent before this fault arrived may fly on
       this.judge(); // the planner may have stopped an eye by itself
       this.faultListeners.forEach(cb => cb(fault));
     });
@@ -760,7 +760,13 @@ class MotionLeaseImpl implements MotionLease {
     const moving = this.moving(eye), only = moving.length < eyes.length ? moving[0] : undefined;
     const sent = !moving.length ? null : only ? partOf(target, only) : target;
     if (!sent) return [];
-    motion.follow(only ?? eye, sent);
+    try {
+      motion.follow(only ?? eye, sent);
+    } catch (error) {
+      // The planner stopped by itself and its fault is on the way: no target was refused, and the halt says the rest.
+      if ((error as { code?: unknown }).code === "Superseded") return [];
+      throw error;
+    }
     this.judge();
     this.engage();
     return moving;
