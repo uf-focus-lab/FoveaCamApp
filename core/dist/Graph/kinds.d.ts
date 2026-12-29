@@ -85,11 +85,6 @@ declare module "core/Graph" {
       params: { ratio?: number; dwidth?: number; dheight?: number; dsize?: { width: number; height: number } };
       output: true;
     };
-    "servo": {
-      inputs: readonly [track: string];
-      params: { gains: { kp: number; ki: number; kd: number }; goal: Point2d; radPerPx?: Point2d; maxStepRad?: number; run?: number; from?: Point2d; resume?: number };
-      output: false;
-    };
     "stereo": {
       inputs: readonly [left: string, right: string];
       params: { numDisparities?: number; blockSize?: number; minDisparity?: number; algorithm?: "sgbm" | "bm"; mode?: "sgbm" | "3way" | "hh"; matchScale?: 1 | 2 | 4; wls?: boolean; wlsLambda?: number; wlsSigma?: number };

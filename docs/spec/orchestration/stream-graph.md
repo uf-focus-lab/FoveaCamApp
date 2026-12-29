@@ -175,7 +175,6 @@ source is linked before the old one is let go. A node being read cannot be repla
 
 | Kind | Reads | Emits |
 |---|---|---|
-| `servo` | `track`, and the mirror pose linked to its `pose` port | the eye's own angle, by the law in `core/include/EyeServo.h`; no app declares one |
 | `marker-servo` | the eye's `marker`, the wide camera's `marker`, and the linked pose | the eye's own volts or angle; [the law](../application/calibration.md#marker-servo) |
 | `marker-aim` | the wide camera's `marker` | one angle for both eyes |
 | `template-match` | needle and strip | `match`; [the kernel](./vision.md) |
