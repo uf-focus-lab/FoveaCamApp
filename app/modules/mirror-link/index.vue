@@ -144,12 +144,14 @@ const size = computed(() => ({
 const stroke = computed(() => strokeFor(frameC.value?.shape));
 
 // Wide-view drags place the shared target; each voltage pad aims its own eye.
+/** Why a control that commands the session is off. */
+const waiting = computed(() => telemetry.ready ? undefined : "Waiting for the cameras");
 const target = useLocalEcho<Pos>(() => telemetry.target, px => session.call("steer", px),
   { same: withinPixel, settleMs: 100 });
 const dragInteraction = mirrorDragInteraction({
   isScanning: () => telemetry.scan !== null,
-  steer: (px) => { target.value = px; },
-  finishSteer: () => { void session.call("finishSteer", undefined); },
+  steer: (px) => { if (telemetry.ready) target.value = px; },
+  finishSteer: () => { if (telemetry.ready) void session.call("finishSteer", undefined); },
 });
 onBeforeUnmount(dragInteraction.cancel);
 function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
@@ -337,6 +339,7 @@ const inspectionClicks = { L: 0, R: 0 };
 let inspectorAvailable = true;
 onUnmounted(() => { inspectorAvailable = false; });
 async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, event: MouseEvent) {
+  if (!telemetry.ready) return;
   const both = event.metaKey || event.ctrlKey;
   const requests: Partial<Record<Eye, DecoderInspectionRequest>> = {};
   const clicks: Partial<Record<Eye, number>> = {};
@@ -562,7 +565,7 @@ async function toggleScan(event: MouseEvent): Promise<void> {
 // Chromium suppresses hover on a DISABLED button, so the explanation rides the
 // ROW instead.
 const scanHint = computed(() => {
-  if (!telemetry.ready) return "Waiting for the cameras";
+  if (waiting.value) return waiting.value;
   return stoppable.value
     ? "Stop the scan and restore the camera settings"
     : "Start the scan";
@@ -613,11 +616,9 @@ const dofSliderColor = computed(() =>
 const dofTitle = (what: string) => engaged.value ? `${what} · Auto Vergence continues from a drag` : what;
 
 const vergenceHint = computed(() =>
-  !telemetry.ready
-    ? "Waiting for the cameras"
-    : engaged.value
-      ? "Stop and hold the verge and shift reached"
-      : "Converge both foveas on the wide view's target",
+  waiting.value ?? (engaged.value
+    ? "Stop and hold the verge and shift reached"
+    : "Converge both foveas on the wide view's target"),
 );
 
 /** `hold: match ambiguous` says it already. */
@@ -704,9 +705,9 @@ const RING_VIEW_TITLE =
   "normalized ring with its threshold, or the decoded frame boundaries. " +
   "Segments enables MirrorLink packet decoding for this eye. All views use the same optical grid.";
 function rectifyTitle(side: Eye) {
-  return telemetry.ready && state.display_profiles[side].rectify && !state.rectifyPipes[side]
+  return waiting.value ?? (state.display_profiles[side].rectify && !state.rectifyPipes[side]
     ? "Rectification unavailable for this camera setup."
-    : "Rectify the fovea image using the nominal mirror pose.";
+    : "Rectify the fovea image using the nominal mirror pose.");
 }
 
 // Annotations are drawn in FOVEA FRAME px. The stroke scalar is hoisted per eye
@@ -937,6 +938,8 @@ const statusR = computed(() => ringStatus("R"));
           <PosPad
             :pos="telemetry.volt.L"
             @select="steerEye('L', $event)"
+            :disabled="!!waiting"
+            :title="waiting"
             :lim="voltRange"
             :color="THEME.L"
             aria-label="Left mirror position"
@@ -1011,9 +1014,9 @@ const statusR = computed(() => ringStatus("R"));
               <span>{{ mode === "preview" ? "Preview Gain" : "Scan Gain" }}</span>
               <span>{{ gainDisabled(side, mode) ? "—" : gains[side][mode].value.toFixed(1) + " dB" }}</span>
             </RangeSlider>
-            <div class="toggle-row">
+            <div class="toggle-row" :title="waiting">
               <span>Invert brightness</span>
-              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!telemetry.ready"
+              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!!waiting" :title="waiting ?? `${side} invert brightness`"
                 @update:model-value="patchDisplay(side, { output_invert: $event })" />
             </div>
             <div class="toggle-row" :title="rectifyTitle(side)">
@@ -1022,9 +1025,9 @@ const statusR = computed(() => ringStatus("R"));
                 @update:model-value="patchDisplay(side, { rectify: $event })" />
             </div>
           </div>
-          <div class="display-divider">
+          <div class="display-divider" :title="waiting">
             <UiButton class="join-profiles" :pressed="state.display_synced" :icon="state.display_synced ? 'link' : 'unlink'"
-              :title="state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye'"
+              :title="waiting ?? (state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye')"
               aria-label="Link gain and display controls" :disabled="!telemetry.ready" @click="toggleDisplaySync" />
           </div>
         </div>
@@ -1034,6 +1037,8 @@ const statusR = computed(() => ringStatus("R"));
           <PosPad
             :pos="telemetry.volt.R"
             @select="steerEye('R', $event)"
+            :disabled="!!waiting"
+            :title="waiting"
             :lim="voltRange"
             :color="THEME.R"
             aria-label="Right mirror position"
@@ -1089,7 +1094,7 @@ const statusR = computed(() => ringStatus("R"));
         <RingHistogram v-if="decoderKind('L') === 'pixels' && decoderViewL !== 'off' && eyeMode('L') === 'ellipse'" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
         <DecoderPsfPanel v-if="decoderKind('L') === 'checker'" :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
           :empty-reason="checkerReason('L')" />
-        <CheckerCaptureControls v-if="decoderKind('L') === 'checker'" eye="L" :max-samples="MAX_CHECKER_SAMPLES"
+        <CheckerCaptureControls v-if="decoderKind('L') === 'checker'" eye="L" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
           :model-value="checkerCounts.L.value" :armed="state.checker_capture.L.armed"
           :progress="telemetry.checker_collecting.L"
           @update:model-value="checkerCounts.L.value = $event"
@@ -1108,7 +1113,7 @@ const statusR = computed(() => ringStatus("R"));
         </div>
         <div class="scan-profiles">
           <div v-for="side in eyes" :key="side" class="scan-profile">
-            <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
+            <ScanPatternPane :waiting="waiting" :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
               :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
               :refused="geometry.scan_refused[side]"
@@ -1118,9 +1123,9 @@ const statusR = computed(() => ringStatus("R"));
               :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)"
               @reset-amplitude="resetZigzagAmplitude(side, $event)" />
           </div>
-          <div class="scan-divider">
+          <div class="scan-divider" :title="waiting">
             <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
-              :title="state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye'"
+              :title="waiting ?? (state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye')"
               aria-label="Link scan controls" :disabled="!telemetry.ready" @click="toggleScanSync" />
           </div>
         </div>
@@ -1154,7 +1159,7 @@ const statusR = computed(() => ringStatus("R"));
         <RingHistogram v-if="decoderKind('R') === 'pixels' && decoderViewR !== 'off' && eyeMode('R') === 'ellipse'" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
         <DecoderPsfPanel v-if="decoderKind('R') === 'checker'" :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
           :empty-reason="checkerReason('R')" />
-        <CheckerCaptureControls v-if="decoderKind('R') === 'checker'" eye="R" :max-samples="MAX_CHECKER_SAMPLES"
+        <CheckerCaptureControls v-if="decoderKind('R') === 'checker'" eye="R" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
           :model-value="checkerCounts.R.value" :armed="state.checker_capture.R.armed"
           :progress="telemetry.checker_collecting.R"
           @update:model-value="checkerCounts.R.value = $event"

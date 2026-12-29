@@ -9,6 +9,8 @@ defineProps<{
   eye: "L" | "R";
   maxSamples: number;
   progress: CheckerCollectionProgress | null;
+  /** Why the controls are off. */
+  waiting?: string;
 }>();
 const count = defineModel<number>({ required: true });
 const armed = defineModel<boolean>("armed", { required: true });
@@ -18,13 +20,13 @@ const armed = defineModel<boolean>("armed", { required: true });
   <div class="checker-capture">
     <div class="capture-row">
       <RangeSlider v-model="count" :aria-label="`${eye} checker sample count`" :min="1" :max="maxSamples"
-        :step="1" :neutral="DEFAULT_CHECKER_CAPTURE.count">
+        :step="1" :neutral="DEFAULT_CHECKER_CAPTURE.count" :disabled="!!waiting" :title="waiting">
         <span>Samples</span><span>{{ count }}</span>
       </RangeSlider>
-      <div class="arm-checker" title="Collect checker frames when saving a capture">
+      <div class="arm-checker" :title="waiting ?? 'Collect checker frames when saving a capture'">
         <span>Armed</span>
-        <UiToggle v-model="armed" :label="`Arm ${eye} checker collection`"
-          title="Collect checker frames when saving a capture" />
+        <UiToggle v-model="armed" :label="`Arm ${eye} checker collection`" :disabled="!!waiting"
+          :title="waiting ?? 'Collect checker frames when saving a capture'" />
       </div>
     </div>
     <div v-if="progress" role="status">{{ progress.count }} / {{ progress.total }} frames</div>

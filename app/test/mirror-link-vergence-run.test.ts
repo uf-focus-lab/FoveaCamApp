@@ -170,14 +170,16 @@ describe("start and stop", () => {
 });
 
 it("says the mirrors do not follow while the output is off, and for a moment after a pair found so", () => {
-  const { run, is, telemetry, answers } = make();
+  const { run, is, telemetry, node, answers } = make();
   const status = (found = {}) => { answers({ verge: .5 }, undefined, found); return telemetry.vergence_status; };
   run.start();
   expect(status()).toBe("hunting");
   is.halted = true;
   expect(status()).toBe("hold: mirrors not following");
   is.halted = false;
+  const { n } = node();
   expect(status({ verdict: "not following" })).toBe("hold: mirrors not following");
+  expect([node().n, telemetry.vergence_dof.verge]).toEqual([n, .5]);
   expect(status({ settled: true })).toBe("hold: mirrors not following");
   vi.advanceTimersByTime(100);
   expect(status({ settled: true })).toBe("tracking");

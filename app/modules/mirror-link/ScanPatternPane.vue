@@ -32,6 +32,8 @@ const props = defineProps<{
   maxHz?: number | null;
   zigzagAmplitudeDefault?: [number, number] | null;
   zigzagAmplitudeMax?: [number, number] | null;
+  /** Why the Snake's amplitude is off. */
+  waiting?: string;
 }>();
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch]; resetAmplitude: [0 | 1] }>();
 const state = computed(() => props.state);
@@ -61,7 +63,7 @@ const frequencyHint = computed(() => {
 </script>
 <template>
   <div class="scan-pattern">
-    <ZigzagControls v-if="zigzag" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed" :amplitude-default="zigzagAmplitudeDefault"
+    <ZigzagControls v-if="zigzag" :waiting="waiting" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed" :amplitude-default="zigzagAmplitudeDefault"
       :amplitude-max="zigzagAmplitudeMax" :refused="refused" @patch="emit('patch', $event)" @reset-amplitude="emit('resetAmplitude', $event)" />
     <template v-else>
       <div class="parameters">

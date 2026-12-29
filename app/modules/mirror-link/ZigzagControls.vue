@@ -23,6 +23,8 @@ const props = defineProps<{
   maxHz?: number | null;
   timed?: boolean;
   refused?: ScanRefusal | null;
+  /** Why the amplitude is off. */
+  waiting?: string;
 }>();
 const refusedKey = (key: string) =>
   props.refused?.keys.includes(key) ? refusedTitle(props.refused.fault, props.refused.detail) : null;
@@ -116,7 +118,7 @@ const axes = [
         unit="°" :model-value="state[key]" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax?.[axis] ?? SCAN_AMP_RANGE.max"
         :neutral="amplitudeDefault?.[axis] ?? defaults[key]" :step=".01"
         :class="{ 'ui-refused': refusedKey(key) }" :aria-invalid="invalid(key)"
-        :title="refusedKey(key) ?? 'Half the scan span in degrees. Right-click restores the field-of-view preset.'"
+        :disabled="!!waiting" :title="waiting ?? refusedKey(key) ?? 'Half the scan span in degrees. Right-click restores the field-of-view preset.'"
         @update:model-value="emit('patch', { [key]: $event })" @reset="emit('resetAmplitude', axis)" />
     </div>
     <div class="phase-row">

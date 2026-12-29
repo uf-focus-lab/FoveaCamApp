@@ -143,6 +143,15 @@ describe("rectification", () => {
     wiring.syncRectify();
     expect([...wiring.rectified]).toEqual([]);
   });
+
+  it("cleared, no view is left on a rectified pipe", () => {
+    const { wiring, state, took } = make();
+    state.display_profiles.L.rectify = true;
+    wiring.open();
+    wiring.syncRectify();
+    expect(took(wiring.clearRectify)).toEqual(["rectifyPipes null null"]);
+    expect([...wiring.rectified]).toEqual([]);
+  });
 });
 
 describe("a reader", () => {
