@@ -70,13 +70,13 @@ are refused, or for a track's later samples moved inward.
 **Named limit: the shortfall is that of the last follow accepted at its call.**
 One the planner then refuses from the lane's motion (a "plan" fault) still counts,
 though the eye goes on with the program before it, until the next command. A stop
-of the planner's own (`hostStale`, `closed`, a program dropped after repeated
-refusals) ends it like a halt, before its fault is told, and no setpoint
+of the planner's own (`hostStale`, `closed`)
+ends it like a halt, before its fault is told, and no setpoint
 claimed before a stop brings it back.
 
 **A halt, a hold, `hostStale` and `closed` end the setpoint links of their eyes:
 after one only a command or a new link moves them** (`Stream::stop`). This does not
-cover a dropped program or a disarm of the controller's own, which keep the links;
+cover a disarm of the controller's own, which keeps the links;
 the app halts on a disarm. A servo that went on
 sending while the host was stale moves nothing once the host answers; its app
 links it anew.

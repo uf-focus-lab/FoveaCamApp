@@ -365,7 +365,7 @@ void Stream::stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program
     if (taken & (1 << e)) {
       standing_[e].reset();
       if (programs)
-        standing_[e] = Standing{(*programs)[e].aim, (*programs)[e].follow};
+        standing_[e] = (*programs)[e].aim;
     }
 }
 
@@ -382,18 +382,11 @@ ClaimCounts Stream::stop(uint8_t eyes) {
   return of;
 }
 
-void Stream::dropped(int e, const Program &program) {
-  std::scoped_lock lk(configMtx_);
-  if (standing_[e] && standing_[e]->follow == program.follow)
-    standing_[e].reset();
-}
-
 Vec2 Stream::shortfall(int e) const {
   std::optional<Aim> aim;
   {
     std::scoped_lock lk(configMtx_);
-    if (standing_[e])
-      aim = standing_[e]->aim;
+    aim = standing_[e];
   }
   if (!aim || aim->track)
     return {};
@@ -402,11 +395,9 @@ Vec2 Stream::shortfall(int e) const {
 
 void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
   std::array<Program, 2> programs;
-  const uint64_t follow = nextFollow_++;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
     programs[e].aim = aim[e];
-    programs[e].follow = follow;
   }
   stand(claim.eyes, claim.of, &programs);
   post(

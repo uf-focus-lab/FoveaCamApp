@@ -548,7 +548,6 @@ void Stream::Planner::restart(int64_t host) {
     l.queue.restarted();
     l.resync = false;
     l.recalibrate = false;
-    l.repair.restarted();
     if (!l.halted)
       count(&Metrics::restarts);
     l.halted = false;

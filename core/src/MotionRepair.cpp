@@ -21,10 +21,8 @@ LaneRepair::Reply LaneRepair::reply(const SegmentPacket &packet, const Controlle
   const bool behindRetried = packet.replacement == retried_;
   if (ok && !packet.head && behindRetried && packet.sent <= refusedThrough_)
     return {Verdict::Restart, {}, true};
-  if (ok) {
-    refusals_ = 0;
+  if (ok)
     return {Verdict::Taken, std::exchange(lost_, {})};
-  }
   if (restarting || behindRetried)
     return {Verdict::Moot, {}};
   const bool lost = r.failure == Failure::Lost, rejected = r.failure == Failure::Rejected;
@@ -40,7 +38,6 @@ LaneRepair::Reply LaneRepair::reply(const SegmentPacket &packet, const Controlle
     refusedThrough_ = sends;
     return {Verdict::Retry, {}};
   }
-  refusals_ += rejected;
   return {Verdict::Restart, {}};
 }
 

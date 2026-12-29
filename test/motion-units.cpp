@@ -552,14 +552,6 @@ static void repair() {
     EXPECT(f.held.empty() && f.again.empty() && f.restart == !snapshot);
     EXPECT(snapshot ? f.takeBackFrom == 5000 : !f.takeBackFrom);
   }
-  {
-    LaneRepair r;
-    for (int i = 0; i < 4; i++)
-      EXPECT(reply(r, a, answer(Failure::Rejected, Status::Range)).verdict == V::Restart);
-    EXPECT(r.hopeless());
-    r.restarted();
-    EXPECT(!r.hopeless());
-  }
 }
 
 static void headLead() {
