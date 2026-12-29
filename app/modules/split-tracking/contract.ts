@@ -75,7 +75,7 @@ export const splitTracking = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
-    /** How far each eye stops short of what its pad asks for, degrees; null: it reaches it, or its servo has it. */
+    /** How far each eye stops short of what its pad asks for, volts; null: it reaches it, or its servo has it. */
     short: { ...NO_SHORT },
     /** Triple leased + trackers/servos wired. */
     ready: false as boolean,

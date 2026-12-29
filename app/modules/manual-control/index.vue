@@ -27,7 +27,7 @@ import { manualControl } from "./contract";
 import { sliceRect } from "./slice";
 import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
-import "@src/ui/controls.css";
+import "@src/ui/native-controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
@@ -303,6 +303,8 @@ window.addEventListener("keydown", (e) => {
           :lim="mirrorRange"
           :color="THEME.L"
           aria-label="Left mirror position"
+          :keyboard="false"
+          class="ui-controls native-controls"
           @select="(p) => dragEye('l', p)"
         >
           <Line2D
@@ -398,6 +400,8 @@ window.addEventListener("keydown", (e) => {
           :lim="mirrorRange"
           :color="THEME.R"
           aria-label="Right mirror position"
+          :keyboard="false"
+          class="ui-controls native-controls"
           @select="(p) => dragEye('r', p)"
         >
           <Line2D

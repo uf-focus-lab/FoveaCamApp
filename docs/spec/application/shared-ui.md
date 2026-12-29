@@ -19,7 +19,7 @@ Title-bar icons share one idle tone and a 24 × 24 px target (`TitleBarButton`).
 
 ## Drop-in replacements
 
-Legacy widgets give way to the library in `app/src/ui/` step by step: new code uses no bare `<button>`, `<input>` or `<select>` and no legacy shared widget, and a change to a view swaps those it holds where the swap is mechanical.
+Legacy widgets give way to the library in `app/src/ui/` step by step: new code uses no bare `<button>`, `<input>` or `<select>` and no legacy shared widget, and a change to a view swaps those it holds where the swap is mechanical. A swap never adds a way to move hardware that the old widget did not have: the pads of Manual Control and Split Tracking set `keyboard` to false.
 
 Start from the original window and preserve its layout, specialized content, and interaction semantics. Use a shared replacement only when it supports the original behavior and fits the space the control occupies. Retain the original control where it already communicates a specialized choice, including graphical anaglyph cards, fixed Settings and Profiler tabs, and inline text selectors. The component catalog can demonstrate proposals independently. Original components retain their established visual treatment and icons when reused.
 

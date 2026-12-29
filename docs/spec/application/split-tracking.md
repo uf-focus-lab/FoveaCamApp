@@ -39,6 +39,9 @@ the FIXED center tile — and a new run of the servo begins. Dragging one side n
 the other. An eye without its servo stands where its pad or its last run left it. (`armEye` is the single arm helper; the swap re-arm and a new tile
 also arm at the center.)
 
+**Named limit: an arm sent in the same moment as a steer arms on the picture from before the move**, and the servo then undoes
+the move. A click held 80 ms is fine; an instant one, as an Agent sends, is not. The fix belongs in the native servo.
+
 The **tile** (`state.tile`, default 512×512) is the tracker template ROI, always centered
 in the frame, drawn and labeled there. It is [patched](../orchestration/orchestrator-protocol.md#patch)
 (`tile.w`, `tile.h`), which re-arms both armed sides live. The drawer offers 64..1024 px; the session

@@ -28,9 +28,9 @@ import type { Point2d } from "core/Geometry";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
-import "@src/ui/controls.css";
 import { usePatched } from "@src/composables/liveInput";
 import MirrorPad from "@src/components/MirrorPad.vue";
+import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PosPad, { type Pos } from "@src/components/PosPad.vue";
 import Drawer from "@src/components/Drawer.vue";
@@ -212,6 +212,8 @@ const drawer_height = ref(0);
           :color="THEME.L"
           unit="V"
           aria-label="Left mirror position"
+          :keyboard="false"
+          class="ui-controls native-controls"
           @select="(p) => onSteer('L', p)"
         />
       </MirrorPad>
@@ -256,6 +258,8 @@ const drawer_height = ref(0);
           :color="THEME.R"
           unit="V"
           aria-label="Right mirror position"
+          :keyboard="false"
+          class="ui-controls native-controls"
           @select="(p) => onSteer('R', p)"
         />
       </MirrorPad>
@@ -300,9 +304,8 @@ const drawer_height = ref(0);
 
       <div class="field">
         <span class="label">Capture</span>
-        <button class="capture-btn" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture one frame of each camera'" @click="runCapture">
-          {{ capturing ? "Capturing…" : "Capture Frame" }}
-        </button>
+        <UiButton class="capture-btn" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture one frame of each camera'"
+          @click="runCapture">{{ capturing ? "Capturing…" : "Capture Frame" }}</UiButton>
       </div>
     </div>
   </Drawer>
@@ -435,14 +438,6 @@ const drawer_height = ref(0);
 
   .capture-btn {
     align-self: flex-start;
-    padding: 0.45em 1.1em;
-    border: none;
-    border-radius: 0.3em;
-    background: var(--tint-2);
-    color: var(--text);
-    cursor: pointer;
-    &:hover:not(:disabled) { filter: brightness(1.2); }
-    &:disabled { opacity: 0.5; cursor: not-allowed; }
   }
 }
 </style>

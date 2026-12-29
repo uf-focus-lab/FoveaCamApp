@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { plannedMap, type SteeringFit } from "@lib/motion-calibration";
 import { eyeRefusals, flownAt, flownVolts, mirrorRefusal, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
@@ -33,11 +34,11 @@ it("stops a volts target at the edge, unchanged when the edge is unknown", () =>
   expect(withinRange({ x: 9, y: 9 }, null)).toEqual({ x: 9, y: 9 });
 });
 
-it("says in degrees how far short an eye stops, for a target in volts or in angles", () => {
+it("says how far short an eye stops, in the unit of its target", () => {
   // A hundredth of a radian per volt, pointing 0.1 rad off at 0 V.
   const map = { volts: (a: { x: number; y: number }) => ({ x: 100 * (a.x - 0.1), y: 100 * a.y }), angle: (v: { x: number; y: number }) => ({ x: v.x / 100 + 0.1, y: v.y / 100 }) };
   const degrees = (rad: number) => expect.closeTo(rad * 180 / Math.PI, 9);
-  expect(shortBy({ x: 3, y: -4 }, { volts: { x: 13, y: -14 } }, map)).toEqual(degrees(0.05));
+  expect(shortBy({ x: 3, y: -4 }, { volts: { x: 13, y: -14 } }, map)).toEqual({ volts: 5 });
   expect(shortBy({ x: 3, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual(degrees(0.03));
   expect(shortBy({ x: 0, y: 0 }, { volts: { x: 5, y: 5 } }, map)).toBeNull();
   expect(flownAt({ x: 3, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual({ x: expect.closeTo(0.2, 9), y: 0 });
@@ -50,6 +51,16 @@ it("says no more than the shortfall where the two fits are no exact inverses", (
   expect(flownVolts({ x: 5, y: 0 }, { angles: { x: 1, y: 0 } }, map)).toEqual({ x: 95, y: 0 });
 });
 
-it("shows a shortfall in degrees, none that would read as zero", () => {
-  expect([null, 0.004, 0.25, 3.14].map(shortText)).toEqual([undefined, undefined, "0.25°", "3.1°"]);
+it.each([0.0012, 0.048])("says asked less flown for an angle %f rad past the edge of two cubic fits", (past) => {
+  // Each fit is the other's inverse only near the middle, as measured ones are.
+  const cubic = (gain: number, bend: number) => ({ predict: ({ x, y }: { x: number; y: number }) => ({ x: gain * x + bend * x ** 3, y: gain * y + bend * y ** 3 }) });
+  const fit = { A2V: cubic(1500, 1500 * 4.7), V2A: cubic(1 / 1500, -4.7 / 1500 ** 3) } as unknown as SteeringFit;
+  const map = plannedMap(fit, { x: 0.002, y: -0.001 }), edge = { x: 0.109, y: 0.02 }, asked = { x: edge.x + past, y: edge.y };
+  const from = map.volts(asked), to = map.volts(edge), back = map.angle(to);
+  expect(Math.hypot(back.x - edge.x, back.y - edge.y)).toBeGreaterThan(0.0006);
+  expect(shortBy({ x: from.x - to.x, y: from.y - to.y }, { angles: asked }, map)).toBeCloseTo(past * 180 / Math.PI, 5);
+});
+
+it("shows a shortfall with its unit, none that would read as zero", () => {
+  expect([null, 0.004, 0.25, 3.14, { volts: 0.004 }, { volts: 12 }].map(shortText)).toEqual([undefined, undefined, "0.25°", "3.1°", undefined, "12.0 V"]);
 });
