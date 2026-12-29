@@ -76,6 +76,15 @@ static void reserve() {
   EXPECT(r.outlasted() && r.us(1701 * MS) == 150'000);
 }
 
+// Two grants wait in the queue: a STATE read before the second overrides neither.
+static void askedProfile() {
+  AskedProfile p;
+  p.ask(Profile::Baseline, 10);
+  p.ask(Profile::Lifted, 20);
+  EXPECT(!p.reported(Profile::Baseline, 15) && p.now() == Profile::Lifted);
+  EXPECT(p.reported(Profile::Baseline, 20) && p.now() == Profile::Baseline);
+}
+
 static void claims() {
   constexpr uint8_t BOTH = LEFT | RIGHT;
   // A newer request takes its own eye and leaves the other.
@@ -1504,6 +1513,7 @@ int main() {
   markerServo();
   reserve();
   claims();
+  askedProfile();
   hostGate();
   starvedTour();
   trackStamps();

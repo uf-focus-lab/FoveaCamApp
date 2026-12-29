@@ -243,12 +243,13 @@ void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t re
   lastStateNs = received;
   const bool wentOff = enabled && !st.enabled;
   enabled = st.enabled != 0;
-  if (const auto said = Profile(st.profile); enabled && said <= Profile::Lifted && said != profile && asked >= grantedNs) {
-    {
+  if (const auto said = Profile(st.profile); enabled && said <= Profile::Lifted) {
+    const bool newest = [&] {
       std::scoped_lock lk(s.configMtx_);
-      s.askedProfile_ = said;
-    }
-    setProfile(said);
+      return s.askedProfile_.reported(said, asked);
+    }();
+    if (newest)
+      setProfile(said);
   }
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];

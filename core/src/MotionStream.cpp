@@ -259,15 +259,11 @@ void Stream::setCalibration(CalibrationInput calibration) {
 }
 
 void Stream::setProfile(Profile profile) {
-  const int64_t at = hostNow();
   {
     std::scoped_lock lk(configMtx_);
-    askedProfile_ = profile;
+    askedProfile_.ask(profile, hostNow());
   }
-  post([profile, at](Planner &p) {
-    p.grantedNs = at;
-    p.setProfile(profile);
-  });
+  post([profile](Planner &p) { p.setProfile(profile); });
 }
 
 uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {

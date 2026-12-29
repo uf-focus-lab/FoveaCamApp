@@ -365,6 +365,28 @@ struct FaultRecord {
   bool stop = false;
 };
 
+// The profile last asked for, which a STATE read since overrides.
+class AskedProfile {
+public:
+  void ask(Profile profile, int64_t atNs) {
+    profile_ = profile;
+    atNs_ = atNs;
+  }
+  // The controller runs `profile`, read at `readNs`: false when that is older
+  // than what was asked for.
+  bool reported(Profile profile, int64_t readNs) {
+    if (readNs < atNs_)
+      return false;
+    profile_ = profile;
+    return true;
+  }
+  Profile now() const { return profile_; }
+
+private:
+  Profile profile_ = Profile::Baseline;
+  int64_t atNs_ = 0;
+};
+
 struct EyePose {
   bool valid = false;
   bool held = false; // past the last queued segment
@@ -685,7 +707,7 @@ private:
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
   // `profile_` once the planner has taken the profile last asked for.
-  Profile askedProfile_ = Profile::Baseline;
+  AskedProfile askedProfile_;
   std::optional<Aim> standing_[2];
   Halts stopped_;
   std::map<uint32_t, TrackInput> tracks_;

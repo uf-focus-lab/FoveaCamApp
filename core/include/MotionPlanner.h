@@ -257,7 +257,6 @@ struct Stream::Planner : TriggerSchedule::Host {
   // its splice resumes the tour.
   bool resumable = false;
   Profile profile = Profile::Baseline;
-  int64_t grantedNs = 0;
   HeadLead headLead;
   double planCostUs = 0;
   // Cost of the trials of requests the next replan applies.
