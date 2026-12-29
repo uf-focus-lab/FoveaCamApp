@@ -44,7 +44,7 @@ function make({ camera = true } = {}) {
   } as any;
   let set: any = null, answer: (r: VergenceResult) => void = () => {};
   const pose = createPose({
-    idle: { send: (_eyes, _still, follow) => follow() },
+    idle: { send: (_targets, follow) => follow() },
     s, triple: () => triple, motion: () => motion,
     engaged: () => run.engaged, looping: () => run.looping, scanning: () => false,
   });

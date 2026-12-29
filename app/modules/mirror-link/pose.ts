@@ -153,12 +153,10 @@ export function createPose({ s, triple, motion, engaged, looping, scanning, idle
     }
     const h = heldDof();
     const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
+    const { l: L, r: R } = centerAngles();
     if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-      idle.send(EYES, true, () => m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) }));
-    else {
-      const A = centerAngles();
-      idle.send(EYES, true, () => m.follow("both", { angles: [A.l, A.r] }));
-    }
+      idle.send({ L, R }, () => m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) }));
+    else idle.send({ L, R }, () => m.follow("both", { angles: [L, R] }));
   }
 
   /** Gives the idle lanes to the tracks, which stand on the held pose until the
@@ -166,7 +164,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning, idle
   function followLoop(m: MotionSession): void {
     if (!m.aimable) return;
     restTracks(m.lease, { ray: pose.targetAngle, ...heldDof(), baselineMm: s.state.baseline, turn: eyeTrim });
-    const taken = EYES.map(eye => idle.send([eye], false, () => m.follow(eye, { track: TRACK[eye] })));
+    const taken = EYES.map(eye => idle.send({ [eye]: null }, () => m.follow(eye, { track: TRACK[eye] })));
     pose.tracked = taken.every(Boolean);
   }
 
