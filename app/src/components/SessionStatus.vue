@@ -27,12 +27,15 @@ watch(
 </script>
 
 <template>
-  <div v-if="error && !closed" class="session-error ui-controls native-controls">
-    <span role="alert">{{ error }}</span>
-    <div class="actions">
-      <UiButton v-if="name && status?.reopen" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" @click="reopenSession(name)" />
-      <UiButton icon="close" variant="quiet" title="Close" aria-label="Close" @click="closed = true" />
-    </div>
+  <div v-if="error" class="session-error ui-controls native-controls" :class="{ closed }">
+    <UiButton v-if="closed" icon="error" variant="quiet" :title="error" :aria-label="error" @click="closed = false" />
+    <template v-else>
+      <span role="alert">{{ error }}</span>
+      <div class="actions">
+        <UiButton v-if="name && status?.reopen" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" @click="reopenSession(name)" />
+        <UiButton icon="close" variant="quiet" title="Close" aria-label="Close" @click="closed = true" />
+      </div>
+    </template>
   </div>
 </template>
 
@@ -55,6 +58,12 @@ watch(
   color: var(--danger-text);
   text-align: center;
   font-size: 0.9em;
+}
+
+/* Its glyph alone, which opens it again. */
+.closed {
+  margin-inline: auto 0.5em;
+  padding: 0;
 }
 
 /* Out of the flow: the reason stays where it is, with Retry or without. */
