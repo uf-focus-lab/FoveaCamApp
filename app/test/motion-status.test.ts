@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { isHalt, MotionStatusError, statusOf, statusView } from "@lib/motion-status";
+import { isHalt, MotionStatusError, statusOf, statusOver, statusView } from "@lib/motion-status";
 
 describe("statusView", () => {
+  it("stands over the eye it names, over both when it names none", () => {
+    const over = (status: Parameters<typeof statusView>[0]) => (["L", "R"] as const).map((eye) => statusOver(statusView(status), eye)?.text);
+    expect(over({ kind: "refused", eye: "L", fault: "Range" })).toEqual(["L Range", undefined]);
+    expect(over({ kind: "halted" })).toEqual(["halted", "halted"]);
+  });
+
   it("names a refused eye by its planner fault", () => {
     expect(statusView({ kind: "refused", eye: "L", fault: "Accel" }))
       .toMatchObject({ state: "fault", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });

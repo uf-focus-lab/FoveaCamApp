@@ -141,6 +141,10 @@ const TITLE: Record<MotionStatusKind, string> = {
   failed: "Failed",
 };
 
+/** What an eye's own view shows of a status: not what names the other eye. */
+export const statusOver = (status: StatusView | null, eye: Eye): StatusView | null =>
+  status && (status.eye ?? eye) === eye ? status : null;
+
 export function statusView(status: MotionStatus): StatusView {
   const { kind, eye, fault, detail } = status;
   const named = kind === "refused" && fault ? fault

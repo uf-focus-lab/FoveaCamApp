@@ -7,6 +7,7 @@ import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { refusalOf } from "@lib/mirror-refusal";
+import { statusOver } from "@lib/motion-status";
 import { useTripleBaseline } from "@lib/triple-baseline";
 import { useSession, usePipeView, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -82,7 +83,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 
 <template>
   <TripleStage class="ui-controls native-controls" :streams="streams" :points="points" dock-key="calibrate-drift">
-    <template #caption="{ role }"><FollowTag v-if="role !== 'C'" :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
+    <template #caption="{ role }"><FollowTag v-if="role !== 'C'" :status="statusOver(telemetry.motion_status, role)" @follow="session.call('follow', undefined)" /></template>
     <template #overlay="{ role }">
       <ResidualArrows v-if="role === 'C'" :residuals="telemetry.selfCalibration.residuals" />
     </template>

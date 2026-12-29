@@ -107,7 +107,7 @@ function display(value: number, digits = precision.value) {
   const rounded = round(value, digits);
   return `${rounded > 0 ? '+' : rounded < 0 ? '−' : ''}${Math.abs(rounded).toFixed(digits)}`;
 }
-function coordinate(value: number) { return `${display(value)}${props.unit ? ` ${props.unit}` : ''}`; }
+function coordinate(value: number) { return `${display(value)}${props.unit === '°' ? '°' : props.unit ? ` ${props.unit}` : ''}`; }
 function percentage(value: number) { return `${display(100 * value / limit.value, 1)}%`; }
 function description(pos: Position) {
   return `X ${coordinate(pos.x)} (${percentage(pos.x)}), Y ${coordinate(pos.y)} (${percentage(pos.y)})`;

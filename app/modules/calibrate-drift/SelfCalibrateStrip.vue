@@ -145,8 +145,8 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
   .run { padding-inline: 5px; gap: 4px; }
   .range { flex: 1 1 58px; }
   .status { font-size: var(--fs-xs); }
-  .parameter { grid-template-columns: 8ch minmax(20px, 1fr) 6ch 6ch 12px; gap: .8ch; }
-  .parameter.zoom { grid-template-columns: 8ch minmax(12px, 1fr) 11ch 6ch 12px; }
+  .parameter { grid-template-columns: 8ch minmax(0, 1fr) 6ch 6ch 12px; gap: 3px; font-size: var(--fs-xs); }
+  .parameter.zoom { grid-template-columns: 8ch minmax(0, 1fr) 11ch 5ch 12px; }
   .unit { display: none; }
 }
 </style>

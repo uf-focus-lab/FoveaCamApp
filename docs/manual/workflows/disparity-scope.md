@@ -101,15 +101,14 @@ above.
 
 The drawer's columns, left to right:
 
-- **Parameters** — **Template
-  Scale** (match detail; on a calibrated rig the true match scale comes from
-  calibration and this reads out the measured magnification), **Min Match Score**
+- **Parameters** — **Scale** (match detail; on a calibrated rig the true match scale comes from
+  calibration and this reads out the measured magnification), **Min Score**
   (the confidence below which a correction is not trusted), **Timeout** (the
   convergence window in ms; hard left reads **disabled** and freezes the
   auto-vergence corrections — a running tracker stays on and the foveas keep
   following its target at the frozen vergence; hard right is `∞`, never times
   out), and
-  **X / Y Expansion** (the guide-strip size around the target). **Display**
+  **Expand X / Y** (the guide-strip size around the target). **Display**
   holds the **Zoom Ratio**, which sizes the sliced-view crop. Each column's
   ↺ **reset** button (hover any icon button for its tooltip) restores its
   defaults.
@@ -144,7 +143,7 @@ The drawer's columns, left to right:
   the eyes re-center on its target; otherwise they re-aim, parallel, at the
   last target).
 
-If corrections stop applying, check **Min Match Score** against the live match
+If corrections stop applying, check **Min Score** against the live match
 quality: when the score drops below it the loop holds rather than trusting a bad
 match. A steady scene should hold steady Vergence and Depth numbers.
 

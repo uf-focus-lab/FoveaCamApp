@@ -401,13 +401,13 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
             :neutral="DEFAULT_TUNING.scale"
             :step="0.01"
           >
-            <span>Template Scale</span>
+            <span>Scale</span>
             <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
           </RangeSlider>
         </ClaimBadge>
         <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.min_score']">
           <RangeSlider v-model="min_score" :disabled="claimed" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
-            <span>Min Match Score</span>
+            <span>Min Score</span>
             <span>{{ min_score.toFixed(2) }}</span>
           </RangeSlider>
         </ClaimBadge>
@@ -434,13 +434,13 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
         </ClaimBadge>
         <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_x']">
           <RangeSlider v-model="expand_x" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
-            <span>X Expansion</span>
+            <span>Expand X</span>
             <span>{{ (expand_x * 100).toFixed(1) }}%</span>
           </RangeSlider>
         </ClaimBadge>
         <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_y']">
           <RangeSlider v-model="expand_y" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
-            <span>Y Expansion</span>
+            <span>Expand Y</span>
             <span>{{ (expand_y * 100).toFixed(1) }}%</span>
           </RangeSlider>
         </ClaimBadge>

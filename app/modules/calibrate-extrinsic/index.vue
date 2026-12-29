@@ -21,6 +21,7 @@ import { readUrlParam, writeUrlState } from "@lib/url-state";
 import { degrees } from "@lib/util";
 import type { Point2d } from "core/Geometry";
 import { calibrateExtrinsic, type SequenceFault } from "./contract";
+import { statusOver } from "@lib/motion-status";
 import { connectorError } from "@lib/connector/types";
 import { useConnectorState } from "@src/connector/use-connector";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
@@ -137,6 +138,8 @@ watch(running, () => { captureFault.value = null; });
 // The pad's marker follows the LIVE modelled mirror pose (session
 // `mirror` telemetry, fed at a fixed throttle); none, and no drag, until the app is open.
 const livePos = computed(() => (telemetry.ready && telemetry.mirror) || { left: null, right: null });
+/** Why the pads are off. */
+const padBlock = computed(() => waitingForCameras(telemetry) ?? (telemetry.mirror ? undefined : "No controller connected"));
 const pendingWrites = usePendingWrites();
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();
@@ -188,7 +191,7 @@ function bbox(points: Point2d[]): string {
     >
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-          <template #title><FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
             :points="telemetry.detection.L.points"
@@ -198,7 +201,7 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-        <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
+        <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="padBlock">
           <PosPad
             class="ui-controls native-controls"
             :pos="livePos.left"
@@ -263,7 +266,7 @@ function bbox(points: Point2d[]): string {
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-          <template #title><FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'R')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
             :points="telemetry.detection.R.points"
@@ -273,7 +276,7 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-        <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
+        <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="padBlock">
           <PosPad
             class="ui-controls native-controls"
             :pos="livePos.right"
@@ -396,10 +399,10 @@ function bbox(points: Point2d[]): string {
     </NavBack>
   </div>
 
-  <div v-else-if="state.step === 'PRV'" class="cameras">
+  <div v-else-if="state.step === 'PRV'" class="cameras preview">
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-        <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+        <template #title><MotionStatusTag :status="statusOver(telemetry.motion_status, 'L')" /></template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
         <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" aria-label="Left mirror position" />
@@ -425,7 +428,7 @@ function bbox(points: Point2d[]): string {
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-        <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+        <template #title><MotionStatusTag :status="statusOver(telemetry.motion_status, 'R')" /></template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
         <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" aria-label="Right mirror position" />
@@ -454,7 +457,9 @@ function bbox(points: Point2d[]): string {
   padding: 0.5em 0 calc(30px + var(--p)) 0; // the closed drawer's handle stays clear
   margin: 0;
 
-  & > * {
+  &.preview { padding-top: 3.5em; } // the back bar stands over it
+
+  & > .view {
     width: 30vw;
     display: flex;
     flex-direction: column;

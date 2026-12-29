@@ -135,6 +135,7 @@ function activate(e: MouseEvent) {
 .drawer {
   position: fixed;
   inset: auto 0 0;
+  z-index: 12; // over the empty text and the camera faults of the pictures
   background: var(--bg-chrome);
 }
 
