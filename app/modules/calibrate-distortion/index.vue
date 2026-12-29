@@ -129,11 +129,11 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-      <ConfigEntry class="ui-controls native-controls">
+      <ConfigEntry class="marker-row ui-controls native-controls">
         <span>Marker Size</span>
         <UiNumberField v-model="app_config.cal_marker_size_mm" class="marker-field" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
       </ConfigEntry>
-      <ConfigEntry class="ui-controls native-controls">
+      <ConfigEntry class="marker-row ui-controls native-controls">
         <span>Marker Zoom</span>
         <UiNumberField v-model="marker_zoom" class="marker-field" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" />
       </ConfigEntry>
@@ -182,7 +182,9 @@ function toMat(H: number[]) {
 </template>
 
 <style scoped lang="scss">
-.marker-field { inline-size: 14ch; }
+.marker-row, .volts { font-size: clamp(.75em, 1.2vw, 1em); }
+.marker-row { inline-size: 100%; }
+.marker-field { inline-size: 9ch; }
 .volts { align-self: flex-start; font-variant-numeric: tabular-nums; white-space: pre; }
 .cameras {
   --tile-heights: 1.5; // two pictures
