@@ -36,7 +36,7 @@ Each row has three buttons: **Calibrate (Checker)**, **Calibrate (Marker)**, and
 
 ### Reviewing and removing samples
 
-The **Captured Records (N)** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Click a tile to remove that sample — the tile is labelled **Click to remove**. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
+The **Captured Records (N)** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Click a tile, then **Delete sample**, to remove that sample; Escape or a click elsewhere keeps it. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
 
 ### Reading the RMS quality number
 

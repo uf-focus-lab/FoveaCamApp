@@ -15,7 +15,8 @@ Two calibration-target detectors, restarted on any of `method`/`pattern_size`/
   registry's shared RGBA8 preview (converted to grayscale in the kernel). It posts the
   corner points + the gray frame. A capture runs `cornerSubPix` at once and keeps only
   the refined corners and the thumbnail; `calibrateNow` solves from the stored points. A
-  capture whose camera selection changed meanwhile is dropped.
+  capture whose camera selection changed meanwhile is dropped. A click or Enter on a
+  thumbnail, enlarged or not, asks (`ConfirmPopover`) before `removeRecord`.
 - **MARKER** can't use the shared preview: `MarkerDetector` consumes a raw
   `Frame`/`Stream<Frame>`, not a `Mat`. Following the concurrent-raw-stream precedent
   (core's `Sub::Queue` gives each iterator its own bounded backlog), marker detection
