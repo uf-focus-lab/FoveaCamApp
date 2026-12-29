@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import UiButton from '../../../../app/src/ui/UiButton.vue'
 import UiSegmented from '../../../../app/src/ui/UiSegmented.vue'
+import UiSelect from '../../../../app/src/ui/UiSelect.vue'
 import UiToggle from '../../../../app/src/ui/UiToggle.vue'
 
 defineProps({ variant: { type: String, required: true } })
@@ -44,6 +45,8 @@ const layoutsWithLabels = [
   { value: 'list', label: 'List', icon: 'list' },
 ]
 const layoutIcons = layoutsWithLabels.map(option => ({ ...option, iconOnly: true }))
+const pixelFormat = ref('BayerRG8')
+const pixelFormats = ['BayerRG8', 'BayerRG12p', 'Mono8'].map(value => ({ value, label: value }))
 const sourceOptions = [
   { value: 'live', label: 'Live' },
   { value: 'replay', label: 'Replay', disabled: true },
@@ -120,6 +123,12 @@ const sourceOptions = [
       <div class="specimen-row"><span>Unavailable choice</span>
         <UiSegmented model-value="live" label="Frame source" :options="sourceOptions" />
         <span class="specimen-feedback">No saved replay</span>
+      </div>
+      <div class="specimen-row"><span>Longer or open list</span>
+        <UiSelect v-model="pixelFormat" label="Pixel format" :options="pixelFormats" />
+      </div>
+      <div class="specimen-row"><span>Unavailable list</span>
+        <UiSelect model-value="BayerRG8" label="Pixel format" :options="pixelFormats" disabled title="The camera records" />
       </div>
     </template>
   </div>

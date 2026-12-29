@@ -33,6 +33,10 @@ A pad whose pose is unknown (`pos` null) stands at its size, dimmed, without mar
 
 When focus is on an enabled slider, slider thumb, or dial with a declared `neutral` value, Backspace or Delete restores that value through the normal update path. Right-click also restores the same value. Resetting a two-thumb slider restores both ends. Text inputs, including numeric fields and dial readouts, use Backspace and Delete for text editing. Provide reset targets from the control's declared default.
 
+## Choices
+
+A few fixed choices stand side by side in `UiSegmented`; a longer or open list goes in `UiSelect`, a native select in the look of the other fields. Both take options of `value`, `label`, `title` and `disabled`.
+
 ## Slider interaction
 
 Set `tickMarks` to `major` for major marks or `both` for major and minor marks. The default is `none`. On dense grids, marks use a spacing that is an integer multiple of the configured step. Major and minor ticks share a length and differ in intensity. The fill inverts both inside the rounded track. Detents remain independently configurable snap targets.
