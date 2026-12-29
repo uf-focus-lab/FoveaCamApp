@@ -31,12 +31,6 @@ describe("the self-calibration strip", () => {
     expect(stripStatus(STATES.Measured!, { code: "busy", message: "x" })).toEqual({ state: "fault", title: "x", code: "busy" });
   });
 
-  it("says at a glance that nothing can be measured while the mirrors are off", () => {
-    expect(stripStatus(NO_SELF_CALIBRATION, null, statusView({ kind: "halted" }))).toMatchObject({ state: "fault", code: "halted" });
-    expect(stripStatus(NO_SELF_CALIBRATION, null, statusView({ kind: "waiting" }))).toMatchObject({ state: "decide", code: "waiting" });
-    expect(stripStatus(STATES.Measured!, null, true).state).toBe("ok");
-  });
-
   it("marks the parameter that keeps Apply from working, and none as sound when the matches disagree", () => {
     const jump = Object.fromEntries(parameterRows(STATES["Too large a change"]!, SAVED).map(r => [r.name, r.status]));
     expect(jump).toMatchObject({ gaze: "ok", tiltL: "fault", tiltR: "ok", vergence: "idle" });

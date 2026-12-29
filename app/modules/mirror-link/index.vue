@@ -51,6 +51,7 @@ import "@src/ui/native-controls.css";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
 import { REPEATING } from "@src/components/vergence-lock";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { distanceToVerge, vergeToDistance } from "@lib/stereo";
 import {
@@ -512,7 +513,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       return `${side} ${patternLabel(p.scan_mode)} · ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return { text: `idle — ${reason.text}`, tone: toneOf(reason), title: `${reason.title} · Start re-checks` };
+      return { text: halted.value ? "idle" : `idle — ${reason.text}`, tone: halted.value ? "muted" : toneOf(reason), title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
@@ -520,6 +521,8 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
     };
   },
 );
+/** Shown over both eyes, and so not again beside the buttons. */
+const halted = computed(() => (isHalt(telemetry.scan_blocked) ? telemetry.scan_blocked : null));
 const wideStalled = useStalled(() => telemetry.ready, () => surface.framesOf(frameC.value));
 const scanStatus = computed(() => {
   const summary = scanSummary.value;
@@ -634,7 +637,7 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
     const reason = telemetry.vergence_blocked;
     if (!engaged.value)
       return reason
-        ? { text: `off — ${reason.text}`, tone: toneOf(reason), title: reason.title }
+        ? { text: isHalt(reason) ? "off" : `off — ${reason.text}`, tone: isHalt(reason) ? "muted" : toneOf(reason), title: reason.title }
         : { text: "off", tone: "muted", title: vergenceHint.value };
     const halt = telemetry.scan_blocked;
     if (halt && isHalt(halt)) return { text: halt.text, tone: toneOf(halt), title: halt.title };
@@ -808,6 +811,7 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.L.output_invert"
           :theme="THEME.L"
         >
+          <template #title><MotionStatusTag :status="halted" /></template>
           <template #suffix><CameraFault role="L" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
           <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
@@ -921,6 +925,7 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.R.output_invert"
           :theme="THEME.R"
         >
+          <template #title><MotionStatusTag :status="halted" /></template>
           <template #suffix><CameraFault role="R" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
           <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />

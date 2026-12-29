@@ -839,7 +839,7 @@ stays at every width. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
-for a stopped run, §lifecycle) otherwise. A glyph slot before the text, always reserved, holds a
+for a stopped run, §lifecycle) otherwise. A halt shows in the title row of both eyes, as in every app, and this line stays `idle`. A glyph slot before the text, always reserved, holds a
 spinner while a start or an edit is prepared, and a warning icon with the warn tone. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
