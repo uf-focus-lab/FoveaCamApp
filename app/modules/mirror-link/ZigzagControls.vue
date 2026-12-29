@@ -162,6 +162,7 @@ const axes = [
 .batch input { width:5.5ch; }
 .batch .unit { width:4ch; font-variant-numeric:tabular-nums; }
 .frame-timing, .option, .unit { font-size:.75em; }
+.frame-timing { min-inline-size:23ch; font-variant-numeric:tabular-nums; }
 .option { display:flex; align-items:center; gap:.35em; }
 .phase-row { display:flex; flex-wrap:wrap; align-items:center; gap:.35em .65em; }
 .row-dial { --ui-dial-size:46px; font-size:.78em; }

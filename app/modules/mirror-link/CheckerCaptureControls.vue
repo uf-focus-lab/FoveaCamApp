@@ -29,7 +29,7 @@ const armed = defineModel<boolean>("armed", { required: true });
           :title="waiting ?? 'Collect checker frames when saving a capture'" />
       </div>
     </div>
-    <div v-if="progress" role="status">{{ progress.count }} / {{ progress.total }} frames</div>
+    <div class="progress" :class="{ hidden: !progress }" role="status">{{ progress?.count ?? 0 }} / {{ progress?.total ?? count }} frames</div>
   </div>
 </template>
 
@@ -38,4 +38,6 @@ const armed = defineModel<boolean>("armed", { required: true });
 .capture-row, .arm-checker { display: flex; align-items: center; gap: .55em; }
 .capture-row :deep(.range-slider-control) { flex: 1; min-width: 0; }
 .arm-checker { flex: none; }
+.progress { font-variant-numeric: tabular-nums; }
+.hidden { visibility: hidden; }
 </style>
