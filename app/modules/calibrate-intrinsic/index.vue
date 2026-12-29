@@ -226,7 +226,7 @@ const pendingWrites = usePendingWrites();
           title="Click to remove"
           @click="session.call('removeRecord', { id: rec.id })"
         >
-          <FrameView :mat="thumbMat(rec)" width="100%" />
+          <FrameView :mat="thumbMat(rec)" flush width="100%" />
         </div>
       </div>
       <div class="buttons">
@@ -357,7 +357,8 @@ button { font: inherit; }
       overflow-y: auto;
     }
     .record-chip {
-      padding: 0.4em 0.8em;
+      inline-size: 8rem;
+      padding: 0.4em;
       border-radius: 0.4em;
       background: var(--tint-2);
       cursor: pointer;
