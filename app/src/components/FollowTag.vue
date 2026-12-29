@@ -28,7 +28,7 @@ const emit = defineEmits<{ follow: [] }>();
 </template>
 
 <style scoped>
-.follow-tag { display: inline-flex; align-items: center; flex: none; inline-size: 10ch; block-size: 1.6em; line-height: 1.6em; }
+.follow-tag { display: inline-flex; align-items: center; flex: none; inline-size: 11ch; block-size: 1.6em; line-height: 1.6em; }
 .halt { margin-inline-start: 1ch; }
 .hidden { visibility: hidden; }
 button {
