@@ -102,10 +102,10 @@ The right half of the drawer holds:
   **Trigger sync** (one hardware pulse exposes both foveas as a true stereo
   pair, paced by the pair's exposure budget). See *Capturing and recording*.
 - **Zoom** (field above the drawer) — magnification of the sliced center crop.
-- **View** — the center view content: **Wide Angle Sliced** (a magnified crop
-  around the target), **Disparity (Left v.s. Right)** (the left-vs-right
+- **View** — the center view content: **Sliced** (a magnified crop
+  around the target), **Disparity** (the left-vs-right
   difference of the aligned foveas), **Anaglyph** (the two foveas overlaid in
-  the configured red/cyan style), or **SGBM Disparity** (a stereo depth heatmap).
+  the configured red/cyan style), or **SGBM** (a stereo depth heatmap).
 
 ## Telemetry you can read
 

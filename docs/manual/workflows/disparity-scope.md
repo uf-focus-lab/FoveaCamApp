@@ -45,10 +45,10 @@ appears while a drag is pinning the target (see below).
 The upper Center view's title is a selector with four options; only the selected
 view is computed, so switching parks the others.
 
-- **Wide Angle Sliced** — a magnified crop around the target.
-- **Disparity (Left v.s. Right)** — the left-vs-right difference image.
+- **Sliced** — a magnified crop around the target.
+- **Disparity** — the left-vs-right difference image.
 - **Anaglyph (Red = Left, Cyan = Right)** — the two eyes overlaid in colored 3D. The label names the colors for the current **Anaglyph style** (set in **Settings → Application**; the default is red = left, cyan = right) and the view follows a change live.
-- **SGBM Disparity** — a colored depth heatmap from block matching.
+- **SGBM** — a colored depth heatmap from block matching.
 
 ## Steering by dragging (tracker override)
 
