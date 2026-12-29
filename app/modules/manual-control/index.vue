@@ -340,7 +340,7 @@ window.addEventListener("keydown", (e) => {
         v-model="cursor"
       >
         <template #title>
-          <StateGlyph v-if="isSplit" state="warning" icon="unlink" title="Split: an eye is aimed on its own. Drag here to reunify" />
+          <StateGlyph v-if="isSplit" class="split" state="warning" icon="unlink" title="Split: an eye is aimed on its own. Drag here to reunify" />
         </template>
         <circle
           :cx="target.x"
@@ -623,6 +623,8 @@ window.addEventListener("keydown", (e) => {
     height: 2em;
   }
 }
+
+.split { margin-inline-start: 0.6ch; }
 
 .shots {
   display: grid;
