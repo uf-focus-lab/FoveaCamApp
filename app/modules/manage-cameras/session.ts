@@ -64,7 +64,7 @@ import {
   type TriggerTestResult,
   type TriggerTestVerdict,
 } from "./contract";
-import { changePixelFormat } from "./pixel-format";
+import { changePixelFormat, inTurn } from "./pixel-format";
 import { pairBlockReason, testTriggerLegs, triggerFailures } from "./trigger-test";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
 import type { Camera } from "core/Aravis";
@@ -277,12 +277,13 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
   const persist = (camera: Camera, patch: Record<string, unknown>) =>
     update(cameraConfigPath(camera), patch);
 
-  async function applyPixelFormat(e: Entry, format: string): Promise<void> {
+  const formats = inTurn(() => scope.cancelled);
+  const applyPixelFormat = (e: Entry, format: string): Promise<void> => formats.run(async () => {
     const c = e.lease.camera;
     if (format === safe(() => c.pixel_format, format)) return;
     await changePixelFormat(c, format, (nodes) => { e.nodes = nodes; declare(); });
     await persist(c, { pixel_format: format });
-  }
+  });
 
   async function refresh(): Promise<CameraInfo[]> {
     // Clear any prior contention error; a still-contended camera re-raises it.
@@ -360,10 +361,11 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
     });
   }
 
-  // A running trigger test restores free run on its live lease before any camera goes.
+  // A format change ends, and a running trigger test restores free run on its live lease, before any camera goes.
   scope.defer(async () => {
     if (poll) clearInterval(poll);
     await triggerTestRun?.catch(() => {});
+    await formats.ended();
     for (const serial of [...entries.keys()]) closeEntry(serial);
   });
 

@@ -510,7 +510,7 @@ function cancelEdit(e?: Event) {
       <template v-if="view.pixel_format_options?.length">
         <h4>
           <span class="label">Pixel Format <StateGlyph :class="{ hidden: !formatBusy }" state="pending" title="Changing the pixel format; the preview resumes shortly" /></span>
-          <UiSelect class="inline" :model-value="view.pixel_format" label="Pixel format" :disabled="formatBusy"
+          <UiSelect class="inline" :model-value="view.pixel_format" label="Pixel format" :disabled="formatBusy || testing"
             :options="view.pixel_format_options.map((value) => ({ value, label: value }))"
             title="Sensor readout format; changing it briefly pauses the preview. 12-bit packed (e.g. BayerRG12p) reads full sensor depth to cut debayer quantization noise."
             @update:model-value="changePixelFormat($event!)" />

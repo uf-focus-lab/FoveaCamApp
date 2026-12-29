@@ -15,3 +15,17 @@ export async function changePixelFormat(camera: Camera, format: string, declare:
     declare(cameraNodes(camera));
   }
 }
+
+/** Changes one at a time, in order; one whose turn comes after `closed` is not made. */
+export function inTurn(closed: () => boolean) {
+  let last: Promise<void> = Promise.resolve();
+  return {
+    run(change: () => Promise<void>): Promise<void> {
+      const turn = last.then(() => closed() ? undefined : change());
+      last = turn.catch(() => {});
+      return turn;
+    },
+    /** Resolves once the change under way has ended, applied or refused. */
+    ended: () => last,
+  };
+}
