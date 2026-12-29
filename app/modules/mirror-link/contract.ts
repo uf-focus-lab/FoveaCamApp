@@ -257,12 +257,12 @@ export const mirrorLink = defineContract({
     target: { x: 0, y: 0 } as Point2d, // the aimed (steer) point, wide px — the scan center unless a vergence pan holds (`scan_center_px`)
     target_angle: { x: 0, y: 0 } as Point2d, // ...and in radians (angular)
     /** The commanded pose: the mirrors' idle pose, and while scanning the
-     *  scan path's CENTER — the PosView crosshair stays put instead of flickering at
+     *  scan path's CENTER — the pad's marker stays put instead of flickering at
      *  the telemetry throttle (spec §views). */
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as { L: Pos; R: Pos },
     /** The scan PATH asked for in VOLT space, one polyline per eye
      *  (`SCAN_PATH_SAMPLES` points; the renderer closes the ellipse, draws the
-     *  sawtooth as an open segment) — the PosViews draw the path itself.
+     *  sawtooth as an open segment) — the pads draw the path itself.
      *  Empty uncalibrated; republished on every geometry change, never per
      *  tick (spec §views). */
     scan_path: { L: [], R: [] } as { L: Pos[]; R: Pos[] },

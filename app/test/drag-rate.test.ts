@@ -62,8 +62,6 @@ const surfaces: { name: string; load: () => Promise<{ default: Component }>; pro
   press: string; move: string; up: string; value: string; end?: string; final: number }[] = [
   { name: "UiPosView", load: () => import("@src/ui/UiPosView.vue"), props: { pos: { x: 0, y: 0 }, lim: 100, interactive: true },
     press: "onPointerdown", move: "pointermove", up: "pointerup", value: "onMove", end: "onEnd", final: 20 },
-  { name: "PosView", load: () => import("@src/components/PosView.vue"), props: { pos: { x: 0, y: 0 }, lim: 100 },
-    press: "onMousedown", move: "mousemove", up: "mouseup", value: "onSelect", final: 22.94 },
   { name: "RangeSlider", load: () => import("@src/ui/RangeSlider.vue"), props: { modelValue: 0 },
     press: "onPointerdown", move: "pointermove", up: "pointerup", value: "onUpdate:modelValue", final: 60 },
 ];
@@ -74,7 +72,7 @@ async function mount(Surface: Component, props: () => Record<string, unknown>) {
   app.mount(root);
   await nextTick();
   const nodes = root.children.flatMap(function all(n: Node): Node[] { return [n, ...n.children.flatMap(all)]; });
-  return { app, find: (listener: string) => nodes.find(n => n.props[listener] && (n.props.role || n.tag === "rect"))! };
+  return { app, find: (listener: string) => nodes.find(n => n.props[listener] && n.props.role)! };
 }
 const pointer = (ms: number, buttons = 1) => ({ clientX: 10 + ms * 0.01, clientY: 20, buttons, button: 0, isPrimary: true,
   pointerId: 1, pointerType: "mouse", preventDefault() {}, stopPropagation() {} });
@@ -95,7 +93,7 @@ it.each(surfaces)("$name sends one value per frame and the exact last one", asyn
   const steps = Math.floor(5000 / 16);
   expect(during).toBeGreaterThan(steps - 5);
   expect(during).toBeLessThanOrEqual(steps + 2);
-  if (end || value === "onSelect") expect(sent.at(-1)).toBeNull();
+  if (end) expect(sent.at(-1)).toBeNull();
   const last = sent.filter(v => v !== null).at(-1);
   expect(typeof last === "number" ? last : (last as { x: number }).x).toBeCloseTo(final, 6);
   const count = sent.length;
@@ -112,7 +110,7 @@ it.each(surfaces)("$name unmounted mid-drag sends its last value", async ({ load
   find(press).props[press](pointer(0));
   for (const ms of [1000, 5000]) fire(move, pointer(ms));
   app.unmount();
-  if (end || value === "onSelect") expect(sent.at(-1)).toBeNull();
+  if (end) expect(sent.at(-1)).toBeNull();
   const last = sent.filter(v => v !== null).at(-1);
   expect(typeof last === "number" ? last : (last as { x: number }).x).toBeCloseTo(final, 6);
   expect([...listeners.values()].every(set => set.size === 0)).toBe(true);
@@ -126,7 +124,7 @@ it.each(surfaces)("$name lets go when the window loses focus mid-drag", async ({
   find(press).props[press](pointer(0));
   for (const ms of [1000, 5000]) fire(move, pointer(ms));
   fire("blur", {});
-  if (end || value === "onSelect") expect(sent.at(-1)).toBeNull();
+  if (end) expect(sent.at(-1)).toBeNull();
   const last = sent.filter(v => v !== null).at(-1);
   expect(typeof last === "number" ? last : (last as { x: number }).x).toBeCloseTo(final, 6);
   const count = sent.length;

@@ -533,7 +533,7 @@ const scanMarked = computed(() => preparing.value || scanSettling.value || isMar
 const flightShown = computed(() => !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the
-// ellipse so the PosView polyline reads as a loop; the sawtooth and snake
+// ellipse so the pad's polyline reads as a loop; the sawtooth and snake
 // stay open (spec §views). Whether to close comes from the session WITH the
 // path (`scan_path_closed`), so a mode/ratio write in flight never pairs the
 // old path with the new rule. Empty stays empty.

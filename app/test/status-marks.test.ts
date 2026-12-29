@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createSSRApp, h, type Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 import PendingWrites from "@src/components/PendingWrites.vue";
@@ -32,27 +32,6 @@ describe("ProfileMark", () => {
     const html = await render(ProfileMark, { grant });
     expect(html).toContain(`profile-mark ${state}`);
     expect(html).toContain(title);
-  });
-});
-
-describe("PosView", () => {
-  let PosView: Component;
-  beforeAll(async () => {
-    (globalThis as { window?: object }).window ??= {};
-    PosView = (await import("@src/components/PosView.vue")).default;
-  });
-
-  it("draws the head and readouts at a known pose", async () => {
-    const html = await render(PosView, { pos: { x: 10, y: -5 }, lim: 100 });
-    expect(html).not.toContain("headless");
-    expect(html).toContain("+10.0V");
-  });
-
-  it("draws a grey pad without a head while the pose is unknown", async () => {
-    const html = await render(PosView, { pos: null, lim: 100 });
-    expect(html).toContain("headless");
-    expect(html).not.toContain("V</text>");
-    expect(html).not.toContain("<line");
   });
 });
 

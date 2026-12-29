@@ -113,10 +113,12 @@ export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibra
   return applyFault?.message ?? null;
 }
 
+export const NO_FIELD = "The wide camera has no intrinsic calibration";
+
 /** Why Measure does nothing now; null = it works. */
 export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null }): string | null {
   if (!ready || !mirror) return "Not ready";
-  if (!field) return "The wide camera has no intrinsic calibration";
+  if (!field) return NO_FIELD;
   return motion_status?.kind === "halted" ? motion_status.title : null;
 }
 

@@ -25,7 +25,7 @@ Start from the original window and preserve its layout, specialized content, and
 
 ## Pads and arrow keys
 
-In every app, arrow keys move a mirror pad (`UiPosView`) only while it shows its focus ring. Tab brings the ring. A mouse press takes it away, and the keys then do nothing. A step is 5 V, 0.5 V with Ctrl or Command, 50 V with Shift. Holding a key is a drag: the steps add up, and letting go of it, or losing the focus, is the release.
+In every app, arrow keys move a mirror pad (`UiPosView`) only while it shows its focus ring. Tab brings the ring. A mouse press takes it away, and the keys then do nothing. A step is 5 V, 0.5 V with Ctrl or Command, 50 V with Shift; on Drift's pads, which show angles, 0.5°, 0.05° and 5°. Holding a key is a drag: the steps add up, and letting go of it, or losing the focus, is the release.
 
 A pad whose pose is unknown (`pos` null) stands at its size, dimmed, without marker or readouts, and takes no input. A drag ends when the pose becomes unknown.
 
@@ -43,7 +43,7 @@ Clicking the area immediately above or below the track focuses the slider withou
 
 Source: `app/src/composables/liveInput.ts`
 
-A control shows its own value at once and sends the newest value once per animation frame. Every pointer surface (`FrameView`, `UiPosView`, `PosView`, `RangeSlider`, `UiDial`, the scan scope's handles) sends through `frameLatest`: the first value leaves at once, later ones collapse to the newest per frame, and the pending value leaves before the release. The pending value also leaves when the control unmounts, its window closes or loses focus, and within 100 ms in a window whose frames stop. A pad or frame view that unmounts mid-drag releases first. A handler of a release therefore already has the exact final value; a consumer that watches a two-way binding for the release watches synchronously.
+A control shows its own value at once and sends the newest value once per animation frame. Every pointer surface (`FrameView`, `UiPosView`, `RangeSlider`, `UiDial`, the scan scope's handles) sends through `frameLatest`: the first value leaves at once, later ones collapse to the newest per frame, and the pending value leaves before the release. The pending value also leaves when the control unmounts, its window closes or loses focus, and within 100 ms in a window whose frames stop. A pad or frame view that unmounts mid-drag releases first. A handler of a release therefore already has the exact final value; a consumer that watches a two-way binding for the release watches synchronously.
 
 A typed number or address is committed on Enter or blur, not per keystroke; Escape restores it. `UiNumberField` refuses a number outside its bounds and keeps it marked. With `bounded` it takes the nearest bound, and with `emptyValue` an empty field stands for that value and shows the `placeholder`.
 

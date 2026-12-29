@@ -84,13 +84,12 @@ The components below also define local properties for role colors and layout.
 | Prop | Meaning | Defined in |
 |---|---|---|
 | `--theme` | role/accent color for a component | `Badge.vue:12`, `FrameView.vue:208`, `calibrate-intrinsic/index.vue:284` |
-| `--color` | active/reactive color (PosView, launcher buttons) | `PosView.vue:39`, `WelcomeWindow.vue:183`, `calibrate-extrinsic/index.vue:363` |
-| `--reactive-color` | hover-driven color swap | `PosView.vue:216-220` |
+| `--color` | active/reactive color (launcher buttons) | `WelcomeWindow.vue:183`, `calibrate-extrinsic/index.vue:363` |
 | `--size`, `--offset`, `--opacity`, `--p` | geometry/animation locals | various |
 
 Note the **`--theme` vs `--color` split for the same "accent color" idea** is itself an
-inconsistency: `Badge` and the intrinsic buttons key off `--theme`; PosView, the extrinsic
-buttons and the welcome launcher key off `--color`. A component can't be dropped next to
+inconsistency: `Badge` and the intrinsic buttons key off `--theme`; the
+welcome launcher keys off `--color`. A component can't be dropped next to
 another and inherit its accent.
 
 ---
@@ -165,7 +164,7 @@ in the app shares that green.
 
 - **Font:** monospace everywhere. Global `Cascadia Code` stack. But the stack is
   **re-declared as a raw string literal** in at least 6 places instead of inheriting:
-  `StreamView.vue:293`, `FrameView.vue:481`, `PosView.vue:215`, plus `font-family: monospace`
+  `StreamView.vue:293`, `FrameView.vue:481`, plus `font-family: monospace`
   (13×) and `font-family: inherit` (13×) as a third convention. `ErrorBoundary.vue` uses a
   *different* stack — `"Consolas", "Monaco", "Courier New", monospace` (`:130,217`).
 - **Sizes:** all relative (`em`/`rem`), no scale. Recurring: overlay/label `0.8em`,
@@ -179,7 +178,7 @@ in the app shares that green.
      `faTrash`, `faExpand`, `faCamera`, `faTelevision`, `faChartLine` — the "real" icon set,
      used in title bars, record/save controls, stream expand.
   2. **Hand-rolled inline SVG**: `NavBack.vue` arrow, `ErrorBoundary.vue` warning circle,
-     `Loading.vue` 7-dot spinner, PosView crosshair.
+     `Loading.vue` 7-dot spinner.
   3. **HTML entities / glyphs**: ProgressMonitor `&#10003;` (✓ done), `&#9203;` (⏳ pending),
      `&times;` dismiss (`ProgressMonitor.vue:26,33,34`); TitleBar connector `-`.
 - **Badges/labels:** `Badge.vue` is the one badge primitive (outline + optional `solid`
@@ -227,7 +226,7 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 | `CameraRole` | L/C/R badge | `role` | via `THEME[role]` | thin wrapper over Badge |
 | `RangeSelect` / `RangeSlider` | Numeric range input | See [shared UI](./shared-ui.md) for the slider contract | `color` | `components/RangeSelect` and shared `app/src/ui/RangeSlider.vue` |
 | `Matrix` | numeric matrix table | `mat, round` | `#ccc`/`#eee` borders (hardcoded) | monospace right-aligned cells |
-| `PosView` | 2D XY pad (voltage/angle), drag | `pos, color, unit, lim` | `--color` (active) / gray (idle) | drag surface pattern |
+| `PosPad` | 2D XY pad (voltage/angle), drag | `pos, color, unit, lim, digits, step` | `color` | `UiPosView` of the library |
 | `NavBack` | back arrow bar | slot; `back` event | `#fff3` hover | hand-rolled button + SVG |
 | `TitleBar` | window chrome + actions slot + overlay host | `title, subtitle, homeButton` | `#111`/`#333`/`#08c` | fullscreen-aware; drag regions |
 | `ProgressMonitor` | spin-up step overlay | `items`; `close` event | dimmed/bright/`#4caf50` | **the standing progress vocabulary lives here only** |
@@ -282,7 +281,7 @@ not shared.
 - **Active/pressed:** `outline: 2px solid #08c` (TitleBar), `transform: scale(0.98)`
   (ErrorBoundary), `filter: brightness(1.2)` (action buttons), `background: #fff2`
   (ConfigEntry). Four idioms.
-- **Drag surfaces:** `PosView` (XY pad, `mousedown`→window `mousemove` until release);
+- **Drag surfaces:** `UiPosView` (XY pad);
   `FrameView`; both send [once per frame](./shared-ui.md#continuous-input);
   `HorizontalDivision` splitter; TitleBar `-webkit-app-region: drag` strips.
 - **Keyboard accelerators:** Cmd/Ctrl-R → recorder trigger (`RecordButton.vue:20-48`);
@@ -297,8 +296,7 @@ not shared.
 ### State-color vocabulary (the standing one + drift)
 Standing progress vocab: **pending = dimmed (`#777`) → active = bright
 (`#eee`) → done = green (`#4caf50`)** (`ProgressMonitor.vue:98-108`). Elsewhere the same
-three-state idea is expressed with different colors: idle-gray→active-`--color`
-(PosView `:25`), disabled-dim→enabled-bright, connected `#3a3`/disconnected `#a33` (welcome).
+three-state idea is expressed with different colors: disabled-dim→enabled-bright, connected `#3a3`/disconnected `#a33` (welcome).
 The *concept* is consistent; the *palette* is not.
 
 ### Error surfacing — three disconnected surfaces (the crux)
@@ -350,8 +348,7 @@ recognizable "error" identity.
 **Token / convention drift:**
 9. Accent custom-prop named `--theme` in some components, `--color` in others (§1) — breaks
    drop-in inheritance.
-10. Font stack re-declared as a literal string (`StreamView.vue:293`, `FrameView.vue:481`,
-    `PosView.vue:215`) and a *different* stack in `ErrorBoundary.vue` — no font token.
+10. Font stack re-declared as a literal string (`StreamView.vue:293`, `FrameView.vue:481`) and a *different* stack in `ErrorBoundary.vue` — no font token.
 11. Three disabled-state looks, four active-state looks, two focus-ring colors (§7).
 
 **Dead / orphaned style:**

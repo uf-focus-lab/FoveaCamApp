@@ -5,7 +5,7 @@
  * ------------------------------------------------------ */
 
 // Pointer OBSCURATION test: drag/hover surfaces that install
-// window-level listeners (FrameView steer, PosView voltage drag) keep
+// window-level listeners (FrameView steer, UiPosView mirror drag) keep
 // processing every pointer event even when another element — the drawer, a
 // dialog — sits ON TOP of them, so "drags through the drawer" kept steering
 // the mirrors. `obscured(container, event)` answers: is the pointer INSIDE
@@ -17,7 +17,7 @@
 //    suppress the emit; a drag stays alive and resumes on re-emerge).
 //  - OUTSIDE the container's box                       → false — nothing is
 //    "covering" the surface there. Deliberate: dragging past the edge of a
-//    FrameView/PosView is a designed steer gesture (positions clamp), and it
+//    FrameView/UiPosView is a designed steer gesture (positions clamp), and it
 //    must keep working.
 //
 // Cost discipline: `document.elementFromPoint` + `getBoundingClientRect` are

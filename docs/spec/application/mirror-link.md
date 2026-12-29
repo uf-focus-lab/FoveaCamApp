@@ -167,7 +167,7 @@ is published: the wide pipe payload already carries it.
 `decoder_eyes.{L,R}.view` (`off` | `polar` | `binary` | `segments`, default `off`)
 selects a per-eye histogram of the reader's own intermediates, drawn in the CENTER column
 of the main view, directly under the scan row — the column is shorter than L/R by their
-PosViews, and the rings belong under the wide tile they were measured from. The strips
+pads, and the rings belong under the wide tile they were measured from. The strips
 take the tile's own width (4:1, so 7.5vw each at a 30vw tile), and the stage selector sits
 on its own layout-stable row above them, named by its visible label (`aria-label="Ring
 View"`). The ring worker builds a DEBUG STRIP only while

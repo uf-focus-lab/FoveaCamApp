@@ -13,7 +13,8 @@ import { calibrateDrift } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import TripleStage from "@src/components/TripleStage.vue";
-import PosView, { type Pos } from "@src/components/PosView.vue";
+import PosPad, { type Pos } from "@src/components/PosPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import FollowTag from "@src/components/FollowTag.vue";
 import Drift from "./Drift.vue";
@@ -25,6 +26,7 @@ import CrossHair from "@src/graphics/CrossHair.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
+import { NO_FIELD } from "./self-calibrate-view";
 import { driftUpdatable, noMarker } from "./drift-gate";
 import type { Point2d } from "core/Geometry";
 
@@ -71,6 +73,8 @@ const pendingWrites = usePendingWrites();
 const FALLBACK_HALF_FIELD_RAD = 0.35;
 /** Pad half extent (°): the wide camera's half field. */
 const padLim = computed(() => (telemetry.field ?? FALLBACK_HALF_FIELD_RAD) * DEG);
+/** Why the pads are off. */
+const padBlock = computed(() => waitingForCameras(telemetry) ?? (telemetry.field ? undefined : NO_FIELD));
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
 
@@ -85,8 +89,10 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView class="pad" :pos="telemetry.ready && telemetry.field ? eyePos(role) : null" :lim="padLim" unit="°" :digits="2"
-          :color="THEME[role]" :font-size="padLim * 0.07" @select="(p) => (override[role].value = radians(p))" />
+        <div class="pad" :title="padBlock">
+          <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"
+            :color="THEME[role]" :aria-label="`${role === 'L' ? 'Left' : 'Right'} mirror angle`" @select="(p) => (override[role].value = radians(p))" />
+        </div>
       </template>
       <template v-else>
         <div class="actions">

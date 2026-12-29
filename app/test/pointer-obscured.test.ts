@@ -1,5 +1,5 @@
 // Pointer-obscuration tracker — the pure
-// decision logic behind FrameView/PosView's drag/hover gating
+// decision logic behind FrameView/UiPosView's drag/hover gating
 // (@lib/pointer-obscured): containment vs covered vs outside-the-box, and the
 // rounded-coordinate memo that keeps `elementFromPoint` off the 1 kHz
 // pointerrawupdate hot path. DOM-free: the container + hit lookup are

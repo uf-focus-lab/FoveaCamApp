@@ -12,7 +12,7 @@ Under the Left and Right previews are the live readouts:
 
 - **Derived Drift** — the offset the app currently measures for that eye (what an update would commit).
 - **Δ vs Saved** — how far that live measurement sits from the drift already saved.
-- A position pad (**PosView**) for the mirror, which you can drag to override the servo.
+- A position pad for the mirror, which you can drag to override the servo.
 
 The center column carries the currently committed values: **Saved Drift (L)** and **Saved Drift (R)**.
 

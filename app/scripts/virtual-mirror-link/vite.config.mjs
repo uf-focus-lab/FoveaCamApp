@@ -61,7 +61,6 @@ export default {
     dedupe: ["vue"],
     alias: {
       "./surface.worker.ts?worker&url": fileURLToPath(new URL("./surface.worker.js", import.meta.url)) + "?worker&url",
-      "@src/components/PosView.vue": app + "src/components/PosPad.vue",
       "@": app + "src",
       "@lib": app + "lib",
       "@src": app + "src",

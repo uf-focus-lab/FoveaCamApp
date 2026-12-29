@@ -123,7 +123,7 @@ export const manualControl = defineContract({
     /** Steer the target (pixel drag or a set-point's angle); any steer REUNIFIES
      *  the split (spec §targeting). */
     steer: cmd<SteerTarget>(),
-    /** Pin ONE eye to a directly-chosen volt (a PosView drag), the other eye
+    /** Pin ONE eye to a directly-chosen volt (a pad drag), the other eye
      *  unified; cleared by any `steer` (spec §split). */
     splitEye: cmd<{ side: "l" | "r"; volt: Pos }>(),
     /** Resolve set-point angles to volts for the trace overlay — no state change. */
