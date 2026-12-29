@@ -118,24 +118,6 @@ export function clampWindow(w: readonly [number, number]): ScanWindow {
 const ulp = (v: number): number =>
   Math.max(Math.abs(v) * Number.EPSILON, Number.MIN_VALUE);
 
-export const WINDOW_EPS = 1e-9;
-
-export function sameWindowValue(a: unknown, b: unknown): boolean {
-  return (
-    Array.isArray(a) &&
-    Array.isArray(b) &&
-    a.length === 2 &&
-    b.length === 2 &&
-    typeof a[0] === "number" &&
-    typeof a[1] === "number" &&
-    typeof b[0] === "number" &&
-    typeof b[1] === "number" &&
-    Math.abs(a[0] - b[0]) <= WINDOW_EPS &&
-    Math.abs(a[1] - b[1]) <= WINDOW_EPS
-  );
-}
-
-
 /** The delay (µs) of a phase `phaseRad` within a period, wrapped into `[0, P)`. */
 export function phaseShiftUs(periodUs: number, phaseRad: number): number {
   if (!Number.isFinite(phaseRad) || periodUs <= 0) return 0;
@@ -231,10 +213,6 @@ export function normalizeScanProfile(value: unknown, fallback: ScanProfile): Sca
   };
 }
 
-export function scanProfileFromState(state: ScanProfile): ScanProfile {
-  return normalizeScanProfile(state, state);
-}
-
 export function splitScanProfiles(shared: ScanProfile): { L: ScanProfile; R: ScanProfile } {
-  return { L: scanProfileFromState(shared), R: scanProfileFromState(shared) };
+  return { L: normalizeScanProfile(shared, shared), R: normalizeScanProfile(shared, shared) };
 }

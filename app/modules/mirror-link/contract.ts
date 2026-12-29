@@ -135,11 +135,20 @@ export const DEFAULT_ZIGZAG_PROFILE = {
 };
 /** Complete independently editable scan settings for one eye. Gains remain shared per pattern. */
 export type ScanProfile = typeof DEFAULT_ZIGZAG_PROFILE & {
+  /** Ring, Snake and Sawtooth retain their internal profile identifiers. */
   scan_mode: ScanMode;
+  /** Motion frequency in Hz. Snake uses its own period. */
   scan_hz: number;
+  /** Schedule phase (rad, [0, 2π)): shifts the mirror and the exposures
+   *  together against the run's phase reference. */
   scan_phase: number;
+  /** Ring axis direction, degrees from +x of the wide angular frame, (-180, 180]. */
   scan_axis_deg: number;
+  /** Semi-major half-length along the main axis (deg): the ellipse radius
+   *  or half the sweep. Initialized from 90% of the smaller
+   *  calibrated vertical FoV (full span rounded down, then halved); 0.5° fallback. */
   scan_amp: number;
+  /** Ring minor/major ratio, 0..1; 0 is a line along the axis. */
   scan_ratio: number;
   /** Sawtooth: the exposure window as fractions of the sweep. */
   saw_window: ScanWindow;
@@ -225,8 +234,6 @@ export const mirrorLink = defineContract({
     tuning: DEFAULT_VERGENCE_TUNING,
     // Scan parameters (spec §scan, §scan-patterns) — LIVE while active;
     // every edit is another scan program, never a stop.
-    /** Motion frequency in Hz. Snake uses its own period. */
-    scan_hz: 50,
     /** Linked controls by default. This flag only links edits; both eyes always run their own scan. Rejoining copies the last edited eye. */
     scan_synced: true as boolean,
     snake_lock: { L: false, R: false } as Record<"L" | "R", boolean>,
@@ -234,23 +241,6 @@ export const mirrorLink = defineContract({
       L: structuredClone(DEFAULT_SCAN_PROFILE),
       R: structuredClone(DEFAULT_SCAN_PROFILE),
     } as { L: ScanProfile; R: ScanProfile },
-    /** Ring, Snake and Sawtooth retain their internal profile identifiers. */
-    scan_mode: "ellipse" as ScanMode,
-    ...DEFAULT_ZIGZAG_PROFILE,
-    alternating: false as boolean,
-    /** Schedule phase (rad, [0, 2π)): shifts the mirror and the exposures
-     *  together against the run's phase reference. */
-    scan_phase: 0,
-    /** Ring axis direction, degrees from +x of the wide angular frame, (-180, 180]. */
-    scan_axis_deg: 0,
-    /** Semi-major half-length along the main axis (deg): the ellipse radius
-     *  or half the sweep. Initialized from 90% of the smaller
-     *  calibrated vertical FoV (full span rounded down, then halved); 0.5° fallback. */
-    scan_amp: 0.5,
-    /** Ring minor/major ratio, 0..1; 0 is a line along the axis. */
-    scan_ratio: 1,
-    /** Sawtooth: the exposure window as fractions of the sweep. */
-    saw_window: [0, 1] as ScanWindow,
     /** Per-eye scan-specific pipe ids (raster stack, alternating difference)
      *  the views bind while the scan runs; null binds the rectify or raw pipe. */
     scanPipes: { L: null, R: null } as { L: string | null; R: string | null },

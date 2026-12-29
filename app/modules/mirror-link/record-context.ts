@@ -24,7 +24,6 @@ import { safeGain } from "./gain";
 import type { Pose } from "./pose";
 import { zigzagMetadata } from "./raster-timing";
 import { scanScope } from "./scan-program";
-import type { ScanSettings } from "./scan-settings";
 
 /** Allowance for the spread of frame timestamps around the exposure end. */
 const FRAME_STAMP_MARGIN_NS = 500_000n;
@@ -33,7 +32,6 @@ export interface RecordContextDeps {
   s: ServerSession<typeof mirrorLink>;
   pose: Pose;
   decoders: Decoders;
-  settings: Pick<ScanSettings, "patternParams" | "scanMode">;
   triple(): CalibratedTriple | null;
   run(): { id: number; eyes: Record<Eye, EyeRun> } | null;
   scanActive(): boolean;
@@ -57,7 +55,6 @@ export function createRecordContext(deps: RecordContextDeps) {
     intrinsic, isRectified, warp, gainFor, vergenceStanding,
   } = deps;
   const { centerAngles, standingAngles, standingVolts, heldDof, eyeTrim } = pose;
-  const { scanMode, patternParams } = deps.settings;
   const { decoderNodes, checker, checkerContext, ring, checkerActive, checkerSignature, linearDecoderAxes } = decoders;
 
   function checkerCollectionSource(side: Eye): CheckerCollectionSource | null {
@@ -183,7 +180,7 @@ export function createRecordContext(deps: RecordContextDeps) {
     const t = triple();
     const A = t ? standingAngles() : null;
     const V = t ? standingVolts() : null;
-    const g = patternParams();
+    const left = s.state.scan_profiles.L, zigzag = left.scan_mode === "zigzag";
     const { verge, shift } = vergenceStanding();
     return {
       scan: readouts().scan,
@@ -197,12 +194,12 @@ export function createRecordContext(deps: RecordContextDeps) {
       decoder_eyes: structuredClone(s.state.decoder_eyes),
       requested_scan_profiles: structuredClone(s.state.scan_profiles),
       requested_pattern: {
-        mode: scanMode(),
-        axis_deg: g.axis,
-        amp_deg: scanMode() === "zigzag" ? s.state.zigzag_amp_x : g.amp,
-        ratio: g.ratio,
-        ...(scanMode() === "zigzag" ? { zigzag: zigzagMetadata(s.state) } : {}),
-        phase_rad: s.state.scan_phase,
+        mode: left.scan_mode,
+        axis_deg: left.scan_axis_deg,
+        amp_deg: zigzag ? left.zigzag_amp_x : left.scan_amp,
+        ratio: left.scan_ratio,
+        ...(zigzag ? { zigzag: zigzagMetadata(left) } : {}),
+        phase_rad: left.scan_phase,
       },
       ring: { L: ring.L, R: ring.R },
       requested_aiming_context: { target_angle: { ...pose.targetAngle }, held_dof: structuredClone(heldDof()),

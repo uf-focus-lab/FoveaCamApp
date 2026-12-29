@@ -48,7 +48,6 @@ function make({ exposure_mode = "TriggerWidth" } = {}) {
       checkerActive: () => is.scanning, checkerSignature: () => is.signature, linearDecoderAxes: () => undefined,
       nextInspectionId: () => ++inspections,
     },
-    settings: { scanMode: () => "sawtooth", patternParams: () => ({ axis: 0, amp: 1, ratio: 1 }) },
     triple: () => triple, run: () => is.scanning ? run : null, scanActive: () => is.scanning, scanAllowed: () => true,
     readouts: () => ({ scan: null, eyes: { L: null, R: null } }), lock: () => ({ offsetNs: 0, feedback: null }), lastRecord: () => undefined,
     intrinsic: () => null, isRectified: () => false, warp: () => undefined, gainFor: () => 5, vergenceStanding: () => ({ verge: 0, shift: 0 }),

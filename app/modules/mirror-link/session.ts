@@ -250,7 +250,7 @@ async function openVisit(
   } = decoders;
 
   const context = createRecordContext({
-    s, pose, decoders, settings, gainFor: gains.gainFor,
+    s, pose, decoders, gainFor: gains.gainFor,
     vergenceStanding: vergence.standing,
     triple: () => triple,
     run: () => scan.run,
@@ -336,7 +336,7 @@ async function openVisit(
   });
 
   scope.defer(preferences.flush);
-  await settings.load();
+  await preferences.load();
   if (scope.cancelled) return null;
   const t = await rig.cameras();
   if (!t) return null;
@@ -353,7 +353,6 @@ async function openVisit(
     EYES.map((side) => loadIntrinsic(t.leases[side].camera)),
   );
   if (scope.cancelled) return null;
-  settings.reconcileScanProfiles();
   const fov = EYES.map((side, i) => {
     const result = intrinsic[i];
     const own = result.status === "fulfilled" ? result.value.undistort : null;
@@ -367,7 +366,6 @@ async function openVisit(
   scope.defer(wiring.close);
   await gains.attach(scope);
   if (scope.cancelled) return null;
-  settings.reconcileScanProfiles();
   preferences.save();
 
   rig.step("pipes");

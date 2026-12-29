@@ -15,7 +15,6 @@ import {
   normalizeAxisDeg,
   patternOffset,
   phaseShiftUs,
-  sameWindowValue,
   scanAngles,
   SCAN_AMP_RANGE,
   SCAN_AXIS_RANGE,
@@ -154,16 +153,9 @@ describe("clampWindow", () => {
         // to float noise wherever the input was already a valid grid window.
         expect(clampWindow(c)).toEqual(c);
         if (w[1] - w[0] > WINDOW_MIN / 2 && w[1] <= WINDOW_MAX)
-          expect(sameWindowValue(c, w)).toBe(true);
+          for (const end of [0, 1] as const) expect(c[end]).toBeCloseTo(w[end], 9);
       }
     }
-  });
-
-  it("sameWindowValue tolerates float noise, not a step", () => {
-    expect(sameWindowValue([0.1, 0.105], [0.1, 0.1 + 0.005])).toBe(true);
-    expect(sameWindowValue([0.1, 0.105], [0.1, 0.11])).toBe(false);
-    expect(sameWindowValue([0.1, 0.105], [0.1])).toBe(false);
-    expect(sameWindowValue(null, [0.1, 0.105])).toBe(false);
   });
 });
 

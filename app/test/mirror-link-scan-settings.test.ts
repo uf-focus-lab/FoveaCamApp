@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// How one eye's settings reach the other, the older keys and the limits.
+// How one eye's settings reach the other, a direct write and the limits.
 
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,13 +23,18 @@ function make() {
     telemetry: (patch: object) => void Object.assign(telemetry, patch),
   } as any;
   const settings = createScanSettings(s);
+  /** A client's write of one key. */
+  const write = (key: string, value: unknown) => {
+    state[key] = value;
+    (settings.watch as any)[key](value, key, by);
+    settings.takeLimits();
+  };
   return {
-    state, telemetry, settings,
-    /** A client's write of one key. */
-    write(key: string, value: unknown) {
-      state[key] = value;
-      (settings.watch as any)[key](value, key, by);
-      settings.takeEdits();
+    state, telemetry, settings, write,
+    /** A client's write of some of the profiles. */
+    scan({ L = {}, R = {} }: Partial<Record<"L" | "R", object>>) {
+      const now = state.scan_profiles;
+      write("scan_profiles", { L: { ...now.L, ...L }, R: { ...now.R, ...R } });
     },
     /** What is on disk once the edits are saved. */
     saved() { settings.preferences.flush(); return store.doc; },
@@ -45,16 +50,25 @@ describe("MirrorLink's settings", () => {
     const profiles = () => structuredClone(state.scan_profiles);
     settings.setScanLinked(true, "L", by);
     settings.editScanProfiles({ ...profiles(), L: { ...profiles().L, scan_hz: 12 } }, by);
-    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz, state.scan_hz]).toEqual([12, 12, 12]);
+    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([12, 12]);
     settings.setScanLinked(false, "L", by);
     settings.editScanProfiles({ ...profiles(), R: { ...profiles().R, scan_hz: 7 } }, by);
-    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz, state.scan_hz]).toEqual([12, 7, 12]);
+    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([12, 7]);
+  });
+
+  it.each([
+    ["the left eye alone", { L: { scan_hz: 12 } }, 12], ["the right eye alone", { R: { scan_hz: 7 } }, 7], ["both", { L: { scan_hz: 12 }, R: { scan_hz: 7 } }, 12],
+  ])("linked, a write that changes %s reaches both", (_what, patch, hz) => {
+    const { state, scan, saved } = make();
+    scan(patch);
+    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([hz, hz]);
+    expect(saved().scan_profiles).toEqual(state.scan_profiles);
   });
 
   it("take their amplitude from the field of view until one is set by hand", () => {
     const fresh = make();
     fresh.settings.takeDefaults(FOV);
-    expect(fresh.state.scan_amp).toBe(fresh.telemetry.scan_amp_default);
+    expect(fresh.state.scan_profiles.R.scan_amp).toBe(fresh.telemetry.scan_amp_default);
     const { state, settings } = make();
     const { L, R } = state.scan_profiles;
     settings.editScanProfiles({ L: { ...L, scan_amp: 1.25 }, R: { ...R, scan_amp: 1.25 } }, by);
@@ -71,7 +85,7 @@ describe("MirrorLink's settings", () => {
     };
     const open = async () => {
       settings.enter(() => {});
-      await settings.load();
+      await settings.preferences.load();
       settings.takeDefaults(FOV);
       settings.preferences.flush();
     };
@@ -94,7 +108,7 @@ describe("MirrorLink's settings", () => {
     const doc = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-preferences.json", import.meta.url), "utf8"));
     store.doc = structuredClone(doc);
     const { state, settings, saved } = make();
-    await settings.load();
+    await settings.preferences.load();
     settings.takeDefaults(FOV);
     expect([state.scan_profiles, state.display_profiles]).toEqual([doc.scan_profiles, doc.display_profiles]);
     settings.preferences.save();
@@ -117,25 +131,24 @@ describe("MirrorLink's settings", () => {
 
   it("keep a phase in [0, 2 pi) and a frequency to hundredths, also on disk", async () => {
     store.doc = { scan_profiles: { L: { scan_hz: 37.1234567 }, R: { scan_hz: 37.1234567 } } };
-    const { state, settings, write, saved } = make();
-    await settings.load();
-    expect(state.scan_hz).toBe(37.12);
-    write("scan_hz", 42.9876543);
+    const { state, settings, scan, saved } = make();
+    await settings.preferences.load();
+    expect(state.scan_profiles.L.scan_hz).toBe(37.12);
+    scan({ L: { scan_hz: 42.9876543 } });
     for (const [phase, taken] of [[9, 9 - 2 * Math.PI], [-1, 2 * Math.PI - 1], [2 * Math.PI, 0]]) {
-      write("scan_phase", phase);
-      expect(state.scan_phase).toBe(taken);
+      scan({ L: { scan_phase: phase } });
+      expect(state.scan_profiles.L.scan_phase).toBe(taken);
     }
     expect(saved().scan_profiles.L).toMatchObject({ scan_hz: 42.99, scan_phase: 0 });
   });
 
-  it("write an amplitude out of range back, within what the field of view allows", () => {
-    const { state, telemetry, settings, write, saved } = make();
-    const taken = (amp: number) => { write("scan_amp", amp); return state.scan_amp; };
-    expect([taken(5), taken(-1)]).toEqual([2, 0]);
+  it("tell the default and the slider's end from the field of view, and take no amplitude below zero", () => {
+    const { state, telemetry, settings, scan, saved } = make();
+    scan({ L: { scan_amp: -1 } });
+    expect(state.scan_profiles.L.scan_amp).toBe(0);
     settings.takeDefaults([{ x: .2, y: 13.2 * Math.PI / 180 }, { x: .2, y: 11 * Math.PI / 180 }]);
     expect([telemetry.scan_amp_default, telemetry.scan_amp_max]).toEqual([4.5, 27]);
-    expect([taken(25), taken(30)]).toEqual([25, 27]);
-    expect(saved()).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 27 } } });
+    expect(saved()).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 0 } } });
   });
 
   it("stay automatic through an edit of anything else, also at the next start of the app", async () => {
@@ -145,7 +158,7 @@ describe("MirrorLink's settings", () => {
     first.write("scan_profiles", hz(first.state, 70));
     expect(first.saved().scan_amp_manual).toBe(false);
     const { state, telemetry, settings, write, saved } = make();
-    await settings.load();
+    await settings.preferences.load();
     settings.takeDefaults([{ x: .1, y: .1 }, { x: .1, y: .1 }]);
     expect(state.scan_profiles.R).toMatchObject({ scan_hz: 70, scan_amp: telemetry.scan_amp_default });
     write("scan_profiles", { ...state.scan_profiles, R: { ...state.scan_profiles.R, scan_amp: 1.9 } });
@@ -169,14 +182,14 @@ describe("MirrorLink's settings", () => {
   });
 
   it("split into two copies, and link again from the side named", () => {
-    const { state, settings, write, saved } = make();
-    write("scan_hz", 22.2);
+    const { state, settings, write, scan, saved } = make();
+    scan({ L: { scan_hz: 22.2 } });
     settings.setScanLinked(false, "L", by);
     expect(state.scan_profiles.R).toEqual(state.scan_profiles.L);
     write("scan_profiles", { ...state.scan_profiles, R: { ...state.scan_profiles.R, scan_mode: "sawtooth", scan_phase: 1.7, saw_window: [.12, .68] } });
     const right = structuredClone(state.scan_profiles.R);
     settings.setScanLinked(true, "R", by);
-    expect([state.scan_profiles, state.scan_phase]).toEqual([{ L: right, R: right }, 1.7]);
+    expect(state.scan_profiles).toEqual({ L: right, R: right });
     expect(saved().scan_profiles).toEqual({ L: right, R: right });
     write("scan_synced", false);
     write("scan_profiles", { ...state.scan_profiles, R: { ...right, scan_phase: 2 } });
@@ -185,15 +198,15 @@ describe("MirrorLink's settings", () => {
   });
 
   it("take no more than the slower armed camera, until the next visit", () => {
-    const { state, telemetry, settings, write } = make();
+    const { state, telemetry, settings, scan } = make();
     settings.limitRate("L", 20);
     expect(telemetry.scan_max_hz).toEqual({ L: 20, R: null });
     settings.limitRate("R", 200);
-    write("scan_hz", 90);
-    expect(state.scan_hz).toBeLessThanOrEqual(40);
+    scan({ L: { scan_hz: 90 } });
+    expect(state.scan_profiles.R.scan_hz).toBeLessThanOrEqual(40);
     settings.enter(() => {});
-    write("scan_hz", 90);
-    expect(state.scan_hz).toBe(90);
+    scan({ L: { scan_hz: 90 } });
+    expect(state.scan_profiles.R.scan_hz).toBe(90);
   });
 
   it("read a decoder's algorithm and the checker sets, anything else as the default", () => {

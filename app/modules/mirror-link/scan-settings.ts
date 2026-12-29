@@ -13,7 +13,7 @@ import { persistKeys, same, stateKeys } from "@orchestrator/persist-keys";
 import type { Author, ServerSession, SessionDefinition } from "@orchestrator/runtime";
 import { read, update } from "@orchestrator/store-hub";
 import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude } from "./amplitude";
-import { mirrorLink, type EyeDisplayPatch, type EyeDisplayProfile, type ScanMode, type ScanProfile } from "./contract";
+import { DEFAULT_SCAN_PROFILE, mirrorLink, type EyeDisplayPatch, type EyeDisplayProfile, type ScanMode, type ScanProfile } from "./contract";
 import {
   MIRROR_LINK_PREFERENCES,
   normalizeDisplayProfile,
@@ -23,24 +23,10 @@ import {
   readDisplayProfiles,
   readScanProfiles,
   readZigzagManual,
-  validGain,
   ZIGZAG_AMPLITUDE_KEYS,
   type ZigzagAmplitudeManual,
 } from "./preferences";
-import {
-  clampWindow,
-  isScanMode,
-  normalizeAxisDeg,
-  normalizeScanPhase,
-  normalizeScanProfile,
-  sameWindowValue,
-  SCAN_AMP_RANGE,
-  SCAN_PROFILE_KEYS,
-  SCAN_RATIO_RANGE,
-  scanProfileFromState,
-  splitScanProfiles,
-  WINDOW_MAX,
-} from "./scan";
+import { normalizeScanProfile, SCAN_AMP_RANGE, splitScanProfiles } from "./scan";
 import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, type EyeScanPlan } from "./scan-program";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
@@ -49,18 +35,8 @@ import { clampAutoVergenceTimeout } from "./vergence-timeout";
 const changedEye = (next: Record<Eye, object>, before: Record<Eye, object>): Eye =>
   same(next.L, before.L) && !same(next.R, before.R) ? "R" : "L";
 
-/** A window from whatever a client wrote, clamped (spec §exposure-windows). */
-const windowFrom = (v: unknown): [number, number] =>
-  Array.isArray(v) && v.length === 2
-    ? clampWindow([Number(v[0]), Number(v[1])])
-    : [0, WINDOW_MAX];
-
 export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   let publishScanGeometry = (): void => {};
-  const scanMode = (): ScanMode =>
-    isScanMode(s.state.scan_mode) ? s.state.scan_mode : "ellipse";
-
-  let amplitudeMax: number = SCAN_AMP_RANGE.max;
   let scanMaxRates: Record<Eye, number | null> | null = null;
 
   /** A visit begins: `moved` draws and flies what its edits change. No camera is armed yet. */
@@ -75,19 +51,15 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     s.telemetry({ scan_max_hz: scanMaxRates });
   }
 
-  function patternParams(): { axis: number; amp: number; ratio: number } {
-    const amp = Number.isFinite(s.state.scan_amp) ? s.state.scan_amp : 0;
-    const ratio = Number.isFinite(s.state.scan_ratio) ? s.state.scan_ratio : 1;
-    return {
-      axis: normalizeAxisDeg(s.state.scan_axis_deg),
-      amp: Math.min(Math.max(amp, SCAN_AMP_RANGE.min), amplitudeMax),
-      ratio: Math.min(Math.max(ratio, SCAN_RATIO_RANGE.min), SCAN_RATIO_RANGE.max),
-    };
-  }
+  /** The profiles last taken: a direct write is in the state before it is seen here. */
+  let profiles = s.state.scan_profiles;
 
   function profileOf(side: Eye): ScanProfile {
-    return normalizeScanProfile(s.state.scan_profiles[side], scanProfileFromState(s.state));
+    return normalizeScanProfile(s.state.scan_profiles[side], profiles[side]);
   }
+
+  const normalized = (from: Record<Eye, ScanProfile>) =>
+    ({ L: normalizeScanProfile(from?.L, profiles.L), R: normalizeScanProfile(from?.R, profiles.R) });
 
   function planFor(side: Eye): EyeScanPlan {
     return eyeScanPlan(profileOf(side));
@@ -111,90 +83,46 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     return next;
   }
 
-  const readZigzagAmplitudes = (profiles: Record<Eye, ScanProfile>) => ({
-    L: { zigzag_amp_x: profiles.L.zigzag_amp_x, zigzag_amp_y: profiles.L.zigzag_amp_y },
-    R: { zigzag_amp_x: profiles.R.zigzag_amp_x, zigzag_amp_y: profiles.R.zigzag_amp_y },
-  });
-  let profileZigzagAmplitudes = readZigzagAmplitudes(s.state.scan_profiles);
-  const readZigzagTiming = (profiles: Record<Eye, ScanProfile>) => {
-    const timing = (profile: ScanProfile) => ({
-      zigzag_period_us: profile.zigzag_period_us,
-      zigzag_row_duration_us: profile.zigzag_row_duration_us,
-      zigzag_row_blank_us: profile.zigzag_row_blank_us,
-      zigzag_flyback_blank_us: profile.zigzag_flyback_blank_us,
-    });
-    return { L: timing(profiles.L), R: timing(profiles.R) };
-  };
-  let previousZigzagTiming = readZigzagTiming(s.state.scan_profiles);
-
-  function editSharedZigzagAmplitude(key: typeof ZIGZAG_AMPLITUDE_KEYS[number]): void {
-    if (validGain(s.state[key]) && s.state[key] !== profileZigzagAmplitudes.L[key]) {
-      zigzagAmplitudeManual.L[key] = true;
-      if (s.state.scan_synced) zigzagAmplitudeManual.R[key] = true;
-    }
-    publishScanGeometry();
-    saveScan();
-  }
-
-  const readAmplitudes = (profiles: Record<Eye, ScanProfile>) => ({ L: profiles.L.scan_amp, R: profiles.R.scan_amp });
-  let profileAmplitudes = readAmplitudes(s.state.scan_profiles);
-
   /** Sets a state key, telling its writer only when the value is not the one written. */
   function tell<K extends keyof typeof s.state>(key: K, value: (typeof s.state)[K], by?: Author): void {
     if (!same(value, s.state[key])) s.setState(key, value, by);
   }
 
-  function acceptScanProfiles(requested: Record<Eye, ScanProfile>, by?: Author): boolean {
+  function setScanProfiles(next: Record<Eye, ScanProfile>, by?: Author): void {
+    tell("scan_profiles", next, by);
+    profiles = s.state.scan_profiles;
+  }
+
+  /** Takes both eyes' profiles, within the rate the armed cameras can take. */
+  function acceptScanProfiles(requested: Record<Eye, ScanProfile>, by?: Author): void {
     const rates = scanMaxRates;
     const limit = (side: Eye) => rates
       ? clampScanProfileHz(requested[side], scanMaxHz(rates, s.state.scan_synced, side))
       : requested[side];
-    const L = limit("L"), R = limit("R");
-    const profiles = L === requested.L && R === requested.R ? requested : { L, R };
-    const previous = s.state.scan_profiles;
-    profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
-    previousZigzagTiming = readZigzagTiming(profiles);
-    profileAmplitudes = readAmplitudes(profiles);
-    tell("scan_profiles", profiles, by);
-    for (const key of SCAN_PROFILE_KEYS) tell(key, L[key] as never, by);
-    return !same(profiles, previous);
+    setScanProfiles({ L: limit("L"), R: limit("R") }, by);
   }
 
-  /** The operator's or an accessory's settings for both eyes. */
-  function editScanProfiles(profiles: Record<Eye, ScanProfile>, by: Author): void {
+  /** Takes a write of `scan_profiles`, the operator's or an accessory's. */
+  function editScanProfiles(written: Record<Eye, ScanProfile>, by: Author): void {
+    const before = normalized(profiles), next = normalized(written);
     for (const side of EYES) {
-      for (const key of ZIGZAG_AMPLITUDE_KEYS) {
-        if (validGain(profiles?.[side]?.[key]) && profiles[side][key] !== profileZigzagAmplitudes[side][key])
-          zigzagAmplitudeManual[side][key] = true;
-      }
+      for (const key of ZIGZAG_AMPLITUDE_KEYS)
+        if (next[side][key] !== before[side][key]) zigzagAmplitudeManual[side][key] = true;
+      if (next[side].scan_amp !== before[side].scan_amp) amplitudeManual = true;
     }
-    if (s.state.scan_synced) zigzagAmplitudeManual.R = { ...zigzagAmplitudeManual.L };
-    if (EYES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
-    const fallback = scanProfileFromState(s.state);
-    const normalized = {
-      L: normalizeScanProfile(profiles?.L, { ...fallback, ...previousZigzagTiming.L }),
-      R: normalizeScanProfile(profiles?.R, { ...fallback, ...previousZigzagTiming.R }),
-    };
-    for (const side of EYES)
-      if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
-    if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
-    acceptScanProfiles(normalized, by);
+    if (s.state.scan_synced) {
+      const eye = changedEye(next, before), manual = zigzagAmplitudeManual[eye];
+      zigzagAmplitudeManual = { L: { ...manual }, R: { ...manual } };
+      acceptScanProfiles(splitScanProfiles(next[eye]), by);
+    } else acceptScanProfiles(next, by);
     saveScan();
     publishScanGeometry();
-  }
-
-  function reconcileScanProfiles(): boolean {
-    const profiles = s.state.scan_profiles;
-    const left = normalizeScanProfile(s.state, profiles.L);
-    if (JSON.stringify(left) === JSON.stringify(profiles.L)) return acceptScanProfiles(profiles);
-    return acceptScanProfiles(s.state.scan_synced ? splitScanProfiles(left) : { ...profiles, L: left });
   }
 
   function syncScanProfiles(linked: boolean, source: Eye, by: Author): void {
     if (linked) {
       zigzagAmplitudeManual = { L: { ...zigzagAmplitudeManual[source] }, R: { ...zigzagAmplitudeManual[source] } };
-      const profile = normalizeScanProfile(s.state.scan_profiles[source], scanProfileFromState(s.state));
-      acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profile), true), by);
+      acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profileOf(source)), true), by);
     } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false), by);
     saveScan();
     publishScanGeometry();
@@ -218,13 +146,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
       }),
       scan_profiles: {
         get: () => s.state.scan_profiles,
-        set: (profiles: Record<Eye, ScanProfile>) => {
-          profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
-          previousZigzagTiming = readZigzagTiming(profiles);
-          profileAmplitudes = readAmplitudes(profiles);
-          tell("scan_profiles", profiles);
-          for (const key of SCAN_PROFILE_KEYS) tell(key, profiles.L[key] as never);
-        },
+        set: setScanProfiles,
         normalize: readScanProfiles,
       },
       display_profiles: {
@@ -259,16 +181,13 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   const saveScan = () => preferences.save("scan_synced", "scan_profiles", "scan_amp_manual", "zigzag_amp_manual");
   const saveDisplay = () => preferences.save("display_synced", "display_profiles");
 
-  let loaded: Promise<void> | null = null;
-  /** Loads what was saved, once. */
-  function load(): Promise<void> {
-    if (!loaded && s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
-    return loaded ??= preferences.load();
-  }
-
-  /** Brings the profiles and the older keys together before they are drawn. */
-  function takeEdits(): void {
-    if (reconcileScanProfiles()) saveScan();
+  /** Brings the profiles within what the cameras armed since can take. A direct write not seen
+   *  here yet is left to its own watcher. */
+  function takeLimits(): void {
+    const now = s.state.scan_profiles;
+    if (now !== profiles) return;
+    acceptScanProfiles(now);
+    if (s.state.scan_profiles !== now) saveScan();
   }
 
   function resetZigzagAmplitude(side: Eye, key: typeof ZIGZAG_AMPLITUDE_KEYS[number], by: Author): void {
@@ -284,24 +203,13 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   /** The amplitudes the foveas' field of view gives, where none was set by hand. */
   function takeDefaults(fov: { x: number; y: number }[]): void {
     const intrinsicAmplitudeMax = maximumScanAmplitude(fov[0].y, fov[1].y) ?? SCAN_AMP_RANGE.max;
-    const defaultAmplitude = defaultScanAmplitude(fov[0].y, fov[1].y) ?? mirrorLink.state.scan_amp;
-    amplitudeMax = Math.max(
-      SCAN_AMP_RANGE.max,
-      intrinsicAmplitudeMax,
-      defaultAmplitude,
-      amplitudeManual ? s.state.scan_amp : 0,
-      s.state.scan_profiles.L.scan_amp,
-      s.state.scan_profiles.R.scan_amp,
-    );
-    if (!amplitudeManual) {
-      s.setState("scan_amp", defaultAmplitude);
-      s.setState("scan_profiles", {
-        L: { ...s.state.scan_profiles.L, scan_amp: defaultAmplitude },
-        R: { ...s.state.scan_profiles.R, scan_amp: defaultAmplitude },
-      });
-    }
+    const defaultAmplitude = defaultScanAmplitude(fov[0].y, fov[1].y) ?? DEFAULT_SCAN_PROFILE.scan_amp;
+    const now = s.state.scan_profiles;
+    const amplitudes = amplitudeManual ? now
+      : { L: { ...now.L, scan_amp: defaultAmplitude }, R: { ...now.R, scan_amp: defaultAmplitude } };
+    const amplitudeMax = Math.max(SCAN_AMP_RANGE.max, intrinsicAmplitudeMax, defaultAmplitude, amplitudes.L.scan_amp, amplitudes.R.scan_amp);
     const angularDefaults = fov.map(({ x, y }) => [defaultZigzagAmplitude(x), defaultZigzagAmplitude(y)]);
-    const fallback = [mirrorLink.state.zigzag_amp_x, mirrorLink.state.zigzag_amp_y] as const;
+    const fallback = [DEFAULT_SCAN_PROFILE.zigzag_amp_x, DEFAULT_SCAN_PROFILE.zigzag_amp_y] as const;
     const defaultForAxis = (axis: 0 | 1) => {
       const left = angularDefaults[0][axis];
       const right = angularDefaults[1][axis];
@@ -312,7 +220,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
       L: [angularDefaults[0][0] ?? linkedZigzagDefaults[0], angularDefaults[0][1] ?? linkedZigzagDefaults[1]],
       R: [angularDefaults[1][0] ?? linkedZigzagDefaults[0], angularDefaults[1][1] ?? linkedZigzagDefaults[1]],
     };
-    const zigzagProfiles = withZigzagDefaults(s.state.scan_profiles, s.state.scan_synced);
+    const zigzagProfiles = withZigzagDefaults(amplitudes, s.state.scan_synced);
     acceptScanProfiles(zigzagProfiles);
     s.telemetry({
       scan_amp_default: defaultAmplitude,
@@ -361,84 +269,17 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   }
 
   const watch: SessionDefinition<typeof mirrorLink>["watch"] = {
-    // Pattern SHAPE (spec §scan-patterns): live while scanning — the drawn
-    // geometry republishes and the changed lanes restart against the run's
-    // reference phase (throttled). Out-of-range values are clamped and written back, so the
-    // pane never shows a value the scan does not run (a server write fires
-    // no watch — the republish below covers it).
-    scan_amp(v) {
-      amplitudeManual = true;
-      const a = Number.isFinite(v)
-        ? Math.min(Math.max(v, SCAN_AMP_RANGE.min), amplitudeMax)
-        : SCAN_AMP_RANGE.min;
-      if (a !== v) s.setState("scan_amp", a);
-      saveScan();
-      publishScanGeometry();
-    },
-    scan_ratio(v) {
-      saveScan();
-      const r = Number.isFinite(v)
-        ? Math.min(Math.max(v, SCAN_RATIO_RANGE.min), SCAN_RATIO_RANGE.max)
-        : SCAN_RATIO_RANGE.max;
-      if (r !== v) s.setState("scan_ratio", r);
-      publishScanGeometry();
-    },
-    scan_axis_deg(v) {
-      saveScan();
-      const d = normalizeAxisDeg(v);
-      if (d !== v) s.setState("scan_axis_deg", d);
-      publishScanGeometry();
-    },
-    saw_window(v) {
-      saveScan();
-      const w = windowFrom(v);
-      if (!sameWindowValue(w, v)) s.setState("saw_window", w);
-      publishScanGeometry();
-    },
-    scan_phase(v) {
-      const p = normalizeScanPhase(v);
-      if (p !== v) s.setState("scan_phase", p);
-      saveScan();
-      publishScanGeometry();
-    },
     scan_synced(synced, _key, by) {
-      syncScanProfiles(synced, "L", by);
+      syncScanProfiles(synced, changedEye(normalized(s.state.scan_profiles), normalized(profiles)), by);
     },
-    alternating() { publishScanGeometry(); saveScan(); },
-    zigzag_period_us(value) {
-      const period = scanProfileFromState(s.state).zigzag_period_us;
-      if (value !== period) s.setState("zigzag_period_us", period);
-    },
-    zigzag_row_duration_us() { publishScanGeometry(); saveScan(); },
-    zigzag_row_blank_us() { publishScanGeometry(); saveScan(); },
-    zigzag_flyback_blank_us() { publishScanGeometry(); saveScan(); },
-    zigzag_batch_rows() { publishScanGeometry(); saveScan(); },
-    zigzag_ambient() { publishScanGeometry(); saveScan(); },
-    zigzag_rows() { publishScanGeometry(); saveScan(); },
-    zigzag_amp_x() { editSharedZigzagAmplitude("zigzag_amp_x"); },
-    zigzag_amp_y() { editSharedZigzagAmplitude("zigzag_amp_y"); },
-    zigzag_row_phase() { publishScanGeometry(); saveScan(); },
-    zigzag_phase() { publishScanGeometry(); saveScan(); },
-    scan_profiles(profiles, _key, by) {
-      editScanProfiles(profiles, by);
-    },
-    scan_hz(v) {
-      const hz = scanProfileFromState(s.state).scan_hz;
-      if (hz !== v) s.setState("scan_hz", hz);
-      publishScanGeometry();
-      saveScan();
-    },
-    scan_mode(m) {
-      if (!isScanMode(m)) s.setState("scan_mode", "ellipse");
-      saveScan();
-      publishScanGeometry();
+    scan_profiles(written, _key, by) {
+      editScanProfiles(written, by);
     },
   };
 
   return {
-    enter, tell, preferences, load, takeEdits, takeDefaults, limitRate, watch,
-    scanMode, patternParams, planFor,
-    editScanProfiles, reconcileScanProfiles, setScanLinked, resetZigzagAmplitude,
+    enter, tell, preferences, takeLimits, takeDefaults, limitRate, watch,
+    planFor, editScanProfiles, setScanLinked, resetZigzagAmplitude,
     setDisplayProfiles, editDisplay, editDisplays, saveDisplay,
   };
 }

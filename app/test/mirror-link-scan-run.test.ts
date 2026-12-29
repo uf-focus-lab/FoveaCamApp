@@ -74,7 +74,7 @@ function make() {
   const run = createScanRun({
     s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), get stateRevision() { return is.revision; } },
     pose: { tracked: false, eyeCenter: () => ({ x: 0, y: 0 }), aim: say("aim") },
-    settings: { planFor: () => eyeScanPlan({ ...DEFAULT_SCAN_PROFILE, scan_mode: is.mode, scan_amp: is.amp, scan_hz: is.hz }), tell() {}, limitRate() {}, takeEdits() {} },
+    settings: { planFor: () => eyeScanPlan({ ...DEFAULT_SCAN_PROFILE, scan_mode: is.mode, scan_amp: is.amp, scan_hz: is.hz }), tell() {}, limitRate() {}, takeLimits() {} },
     drawing: { refusals, setRefusal: (side: Eye, refusal: unknown) => { refusals[side] = refusal; }, drawSoon() {}, drawScanGeometry() {} },
     vergence: { flown: () => ({ verge: 0, shift: 0 }), stay() {}, sync() {}, stopAutomatic() {} },
     wiring: {

@@ -193,9 +193,8 @@ kernel program, exposure windows, drawn path). Both are pure and unit-tested
 values: mode, frequency, phase, axis, amplitude, Ring ratio,
 Snake geometry, Alternating and exposure windows. Each eye always runs its own scan.
 `scan_synced` only links edits. Splitting clones the shared settings, and relinking
-copies the last edited eye's profile to both. Legacy shared `scan_*` fields are
-command aliases for Left (both while linked). Old preference documents migrate to
-linked controls.
+copies the last edited eye's profile to both. While linked, a write of `scan_profiles`
+that changes one eye reaches both; one that changes both takes the left's.
 
 Frequency defaults to **50.00 Hz** per eye, with a 1 Hz minimum. The maximum follows
 the pattern's timing range and, once a scan has armed the cameras, each fovea camera's
@@ -290,11 +289,11 @@ gives the exposed stretch of each window (`scan_window_px`). `scan_center_px` is
 republished when aiming, vergence, profiles, windows or activation change, and never
 per tick.
 
-**Sanitizing.** Pattern keys are normalized by their watches and written back:
-`scan_amp` to [0, `scan_amp_max`], `scan_ratio` to [0, 1], the axis to (−180, 180],
+**Sanitizing.** Both profiles are normalized at a write and written back:
+`scan_amp` to [0, 180] (its slider ends at `scan_amp_max`), `scan_ratio` to [0, 1], the axis to (−180, 180],
 `scan_phase` into `[0, 2π)` and every window through
 `clampWindow` (`0 ≤ w0 < w1 ≤ 1`, `w1 − w0 ≥ 0.005`). A mode outside
-`ellipse | zigzag | sawtooth` becomes `ellipse`.
+`ellipse | zigzag | sawtooth` leaves the one before.
 
 ## Scan lifecycle {#lifecycle}
 
@@ -753,7 +752,7 @@ below the pads. The Controls drawer reserves scroll space below the workspace.
 The L/R main views bind, at pipe rate, `scanPipes[side] ?? rectifyPipes[side] ??
 nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
 
-- **Rectify** (`state.rectify`, default ON). While the triple is leased AND calibrated
+- **Rectify** (`display_profiles.{L,R}.rectify`, default ON). While the triple is leased AND calibrated
   (`t.undistort`) AND `rectify` is on, the graph declares one homography undistort
   node per eye (`camera/<serial>/undistort`, reading that eye's convert) and publishes
   `state.rectifyPipes = { L, R }` (null otherwise). The warp is the mirror's NOMINAL

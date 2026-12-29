@@ -57,7 +57,7 @@ const START_LEAD_NS = 30_000_000n;
 export interface ScanRunDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "telemetry" | "stateRevision">;
   pose: Pick<Pose, "eyeCenter" | "aim" | "tracked">;
-  settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate" | "takeEdits">;
+  settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate" | "takeLimits">;
   drawing: Pick<Drawing, "refusals" | "setRefusal" | "drawSoon" | "drawScanGeometry">;
   vergence: Pick<VergenceRun, "flown" | "stay" | "sync" | "stopAutomatic">;
   wiring: Pick<Wiring, "holdCameras" | "releaseCameras" | "syncScanPipes" | "retireScanPipes">;
@@ -77,7 +77,7 @@ export interface ScanRunDeps {
 
 export function createScanRun(deps: ScanRunDeps) {
   const { s, pose, vergence, lane, lock, gains, tellReaders, triple, motion, focalPx, queue } = deps;
-  const { planFor, tell, limitRate, takeEdits } = deps.settings;
+  const { planFor, tell, limitRate, takeLimits } = deps.settings;
   const { refusals, setRefusal, drawSoon, drawScanGeometry } = deps.drawing;
   const { syncScanPipes, retireScanPipes } = deps.wiring;
   const { eyeCenter, aim } = pose;
@@ -473,7 +473,7 @@ export function createScanRun(deps: ScanRunDeps) {
 
   /** Something moved or reshaped the pattern: it is drawn, aimed, and flown by a running scan. */
   function moved(): void {
-    takeEdits();
+    takeLimits();
     drawSoon();
     if (!triple()) return;
     aim();
