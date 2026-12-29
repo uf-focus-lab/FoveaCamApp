@@ -20,3 +20,13 @@ export async function until(
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
   }
 }
+
+/** Writes to a camera whose stream or last handle just ended: the device may stay locked a moment longer. */
+export async function whileLocked(write: () => void): Promise<void> {
+  for (const end = Date.now() + 3000; ; await new Promise((r) => setTimeout(r, 250)))
+    try {
+      return write();
+    } catch (error) {
+      if (Date.now() >= end) throw error;
+    }
+}

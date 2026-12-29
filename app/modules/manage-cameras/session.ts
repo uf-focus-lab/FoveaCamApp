@@ -44,7 +44,6 @@ import {
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { graphReport } from "@orchestrator/graph";
-import { readGeometry } from "@orchestrator/camera-geometry";
 import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { errorLine } from "@lib/util/errors";
@@ -65,6 +64,7 @@ import {
   type TriggerTestResult,
   type TriggerTestVerdict,
 } from "./contract";
+import { changePixelFormat } from "./pixel-format";
 import { pairBlockReason, testTriggerLegs, triggerFailures } from "./trigger-test";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
 import type { Camera } from "core/Aravis";
@@ -259,7 +259,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
     graph.apply({
       nodes: Object.assign({}, ...cameras.map((e) => e.nodes)) as Nodes,
       labels: Object.fromEntries(cameras.flatMap((e) => (e.role ? [[nodeId.camera(e.serial), e.role]] : []))),
-      holds: testing.filter((e) => entries.has(e.serial)).map((e) => ({ pipe: nodeId.convert(e.serial) })),
+      holds: testing.filter((e) => entries.get(e.serial)?.nodes[nodeId.convert(e.serial)]).map((e) => ({ pipe: nodeId.convert(e.serial) })),
     });
   }
 
@@ -280,25 +280,8 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
   async function applyPixelFormat(e: Entry, format: string): Promise<void> {
     const c = e.lease.camera;
     if (format === safe(() => c.pixel_format, format)) return;
-    // `reconfigure` stops the shared loop before the mutate and restarts it
-    // after (fresh buffer for the new payload size); retry the set to
-    // absorb the cross-thread acquisition stop.
-    await e.lease.reconfigure(async () => {
-      let lastErr: unknown = null;
-      for (let i = 0; i < 30; i++) {
-        try {
-          c.pixel_format = format as typeof c.pixel_format;
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          await new Promise((r) => setTimeout(r, 100));
-        }
-      }
-      if (lastErr) return console.error("[manage-cameras] set pixel format:", lastErr);
-      readGeometry(c);
-      await persist(c, { pixel_format: format });
-    });
+    await changePixelFormat(c, format, (nodes) => { e.nodes = nodes; declare(); });
+    await persist(c, { pixel_format: format });
   }
 
   async function refresh(): Promise<CameraInfo[]> {
@@ -405,8 +388,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       async setPixelFormat({ serial, format }) {
         const e = entries.get(serial);
         if (!e) return;
-        await applyPixelFormat(e, format);
-        publishViews();
+        await applyPixelFormat(e, format).finally(publishViews);
       },
       // --- Fovea Pair — one panel, both cameras, atomically ----------
       async setPair({ key, value }) {
@@ -423,11 +405,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       async setPairPixelFormat({ format }) {
         const pair = pairEntries();
         if (!pair) return;
-        // Sequential on purpose: each reconfigure stops/restarts that
-        // camera's shared acquisition loop — never overlap the two.
-        await applyPixelFormat(pair.left, format);
-        await applyPixelFormat(pair.right, format);
-        publishViews();
+        await applyPixelFormat(pair.left, format).then(() => applyPixelFormat(pair.right, format)).finally(publishViews);
       },
       async unifyPair({ source }) {
         const pair = pairEntries();
@@ -469,8 +447,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         }
         await persist(to.lease.camera, patch);
         const format = safe(() => from.lease.camera.pixel_format, "");
-        if (format) await applyPixelFormat(to, format);
-        publishViews();
+        await (format ? applyPixelFormat(to, format) : Promise.resolve()).finally(publishViews);
       },
       async testTrigger() {
         // Server-side in-flight latch (the renderer's `testing` ref is

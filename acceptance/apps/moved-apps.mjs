@@ -27,7 +27,7 @@ async function holding(serial) {
 }
 
 const RETRY_BUTTON = `(() => {
-  const button = [...document.querySelectorAll("button")].find((b) => /^(retry|try again)$/i.test(b.title || b.textContent.trim()));
+  const button = document.querySelector('.session-error button[title="Retry"]:enabled'); // the title bar's
   button?.click();
   return !!button;
 })()`;
