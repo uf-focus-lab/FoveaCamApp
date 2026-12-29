@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pairBlockReason, testTriggerLegs, triggerFailures, type TriggerLegs } from "@modules/manage-cameras/trigger-test";
+import { StrobeLinesError } from "@orchestrator/camera-trigger";
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -66,6 +67,11 @@ it("a leg that throws fails, is reported and still runs free", async () => {
 it("says that the preview is frozen when free run does not come back", async () => {
   const freeRun = async () => { throw new Error("busy"); };
   expect((await test({ freeRun, hardware: null })).log.at(-1)).toMatch(/^error: A may be stuck in trigger mode .*busy/);
+});
+
+it("names a strobe line that did not go back, with the trigger off", async () => {
+  const freeRun = async () => { throw new StrobeLinesError("Strobe lines not restored: Line2 LineMode: locked"); };
+  expect((await test({ freeRun, hardware: null })).log.at(-1)).toBe("error: A: Strobe lines not restored: Line2 LineMode: locked");
 });
 
 it("says what a failure means, the software path first", () => {

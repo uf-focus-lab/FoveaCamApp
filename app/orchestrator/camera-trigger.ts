@@ -185,6 +185,9 @@ export async function armTrigger(
   return result;
 }
 
+/** The trigger is off, but the strobe line is not as it was free-running. */
+export class StrobeLinesError extends Error {}
+
 /** Reverts {@link armTrigger}: free run, matching every other (non-synced) camera, with
  *  the lines as they were free-running. Tries twice; the lines stay recorded until they are back. */
 export async function disarmTrigger(lease: CameraLease): Promise<void> {
@@ -194,7 +197,7 @@ export async function disarmTrigger(lease: CameraLease): Promise<void> {
     const snapshot = freeRunLines.get(camera.serial);
     if (!snapshot) return;
     const failures = restoreTriggerLines(camera, snapshot);
-    if (failures.length) throw new Error(`Strobe lines not restored: ${failures.join(", ")}`);
+    if (failures.length) throw new StrobeLinesError(`Strobe lines not restored: ${failures.join(", ")}`);
     forgetTriggerLines(camera.serial);
   });
   await disarm().catch(disarm);

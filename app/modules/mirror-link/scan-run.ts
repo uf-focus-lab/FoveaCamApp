@@ -441,8 +441,10 @@ export function createScanRun(deps: ScanRunDeps) {
   async function abortScanNow(reason: string, status: MotionStatus = { kind: "stopped", detail: reason }, holds = () => true): Promise<void> {
     if (!scanActive) return;
     await stopScanNow();
-    if (holds()) publishScanBlocked(status);
-    else report("mirror-link", reason, "warning");
+    const shown = holds();
+    if (shown) publishScanBlocked(status);
+    // A halt is told by its red status alone; a failure also goes to the tray.
+    if (!shown || status.kind === "stopped") report("mirror-link", reason, "warning");
   }
 
   /** Watch for missing exposures. */

@@ -72,6 +72,12 @@ describe("overridden camera settings", () => {
     camera.frame_rate_enable = false;
     await hold.set(50_000, 0, ({ max }) => max / 4);
     expect([camera.frame_rate_enable, camera.frame_rate]).toEqual([true, 15]);
+    const { setExposureMode } = camera;
+    camera.setExposureMode = () => true;
+    camera.features.ExposureMode = "TriggerWidth";
+    expect(await hold.restore()).toEqual(["ExposureMode"]);
+    expect(stored.has("L")).toBe(true);
+    camera.setExposureMode = setExposureMode;
     expect(await hold.restore()).toEqual([]);
     expect([camera.exposure, camera.frame_rate_enable, camera.frame_rate, camera.gain]).toEqual([8_000, false, 40, 47.994]);
     expect(stored.has("L")).toBe(false);

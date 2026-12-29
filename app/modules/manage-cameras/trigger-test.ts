@@ -4,6 +4,7 @@
 // spec: docs/spec/application/app-workflows.md
 
 import { firstErrorLine } from "@lib/trigger-sync";
+import { StrobeLinesError } from "@orchestrator/camera-trigger";
 import type { TriggerTestResult, TriggerTestVerdict } from "./contract";
 
 const FRAME_POLL_MS = 50;
@@ -83,8 +84,8 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
       return "fail";
     } finally {
       // A camera stuck in trigger mode is the frozen-preview failure class: name the consequence.
-      await freeRun().catch(err => report(
-        `${serial} may be stuck in trigger mode — preview frozen; ` +
+      await freeRun().catch(err => report(err instanceof StrobeLinesError ? `${serial}: ${firstErrorLine(err, 120)}`
+        : `${serial} may be stuck in trigger mode — preview frozen; ` +
           `reset the camera or power-cycle (${firstErrorLine(err, 120)})`, "error"));
     }
   }

@@ -141,6 +141,23 @@ export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings)
   return failures;
 }
 
+type Check = [name: string, ok: () => boolean];
+
+/** The names of the checks that fail or cannot be read. */
+function unlike(checks: Check[]): string[] {
+  return checks.flatMap(([name, ok]) => {
+    try { return ok() ? [] : [name]; } catch (error) { return [`${name}: ${errorLine(error)}`]; }
+  });
+}
+
+/** Whether the camera's exposure and gain are the held ones; a value under an auto mode is not compared. */
+const exposureChecks = (camera: CameraLease["camera"], held: CameraSettings): Check[] => [
+  ["ExposureAuto", () => camera.exposure_auto === held.exposure_auto],
+  ["ExposureTime", () => held.exposure_auto !== "Off" || !exposureMismatch(camera.exposure, held.exposure!)],
+  ["GainAuto", () => held.gain_auto === undefined || camera.gain_auto === held.gain_auto],
+  ["Gain", () => held.gain === undefined || (held.gain_auto ?? "Off") !== "Off" || Math.abs(camera.gain - held.gain) <= 0.1],
+];
+
 // --- exposure hold ---------------------------------------------------------------
 
 const EXPOSURE_SETTINGS = ["exposure_mode", "frame_rate_enable", "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto"] as const satisfies readonly CameraSetting[];
@@ -186,10 +203,11 @@ export function holdExposure({ camera, reconfigure }: Pick<CameraLease, "camera"
       try {
         await reconfigure(() => { failures.push(...restoreCameraSettings(camera, held)); });
       } catch (error) { failures.push(errorLine(error)); }
-      const check = (name: string, ok: () => boolean) => { try { if (!ok()) failures.push(name); } catch (error) { failures.push(`${name}: ${errorLine(error)}`); } };
-      check("ExposureAuto", () => camera.exposure_auto === held.exposure_auto);
-      if (held.exposure_auto === "Off") check("ExposureTime", () => !exposureMismatch(camera.exposure, held.exposure!));
-      if (held.gain !== undefined && (held.gain_auto ?? "Off") === "Off") check("Gain", () => Math.abs(camera.gain - held.gain!) <= 0.1);
+      failures.push(...unlike([
+        ["ExposureMode", () => held.exposure_mode == null || camera.getFeature("ExposureMode") === held.exposure_mode],
+        ["FrameRateEnable", () => camera.frame_rate_enable === held.frame_rate_enable],
+        ...exposureChecks(camera, held),
+      ]));
       if (!failures.length) cameraSettingsRestored(camera.serial, EXPOSURE_SETTINGS);
       return failures;
     },
@@ -211,21 +229,12 @@ function readSettings(camera: CameraLease["camera"]): CameraSettings {
   };
 }
 
-/** What a restore left different from the held settings. */
-function readbackMismatches(camera: CameraLease["camera"], held: CameraSettings): string[] {
-  const wrong: string[] = [];
-  const check = (name: string, ok: () => boolean) => {
-    try { if (!ok()) wrong.push(name); }
-    catch (e) { wrong.push(`${name}: ${errorLine(e)}`); }
-  };
-  check("TriggerMode", () => camera.getFeature("TriggerMode") === "Off");
-  check("PixelFormat", () => camera.pixel_format === held.pixel_format);
-  check("ExposureAuto", () => camera.exposure_auto === held.exposure_auto);
-  if (held.exposure_auto === "Off") check("ExposureTime", () => !exposureMismatch(camera.exposure, held.exposure!));
-  if (held.gain_auto !== undefined) check("GainAuto", () => camera.gain_auto === held.gain_auto);
-  if (held.gain !== undefined && (held.gain_auto ?? "Off") === "Off") check("Gain", () => Math.abs(camera.gain - held.gain!) <= 0.1);
-  return wrong;
-}
+/** What a triggered hold's restore left different from the held settings. */
+const readbackMismatches = (camera: CameraLease["camera"], held: CameraSettings) => unlike([
+  ["TriggerMode", () => camera.getFeature("TriggerMode") === "Off"],
+  ["PixelFormat", () => camera.pixel_format === held.pixel_format],
+  ...exposureChecks(camera, held),
+]);
 
 export type ArmOptions = {
   /** Fail unless the pulse is the exposure (TriggerWidth, level high). */

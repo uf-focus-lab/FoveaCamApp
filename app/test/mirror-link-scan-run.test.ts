@@ -78,7 +78,7 @@ function make() {
     drawing: { refusals, setRefusal: (side: Eye, refusal: unknown) => { refusals[side] = refusal; }, drawSoon() {}, drawScanGeometry() {} },
     vergence: { flown: () => ({ verge: 0, shift: 0 }), stay() {}, sync() {}, stopAutomatic() {} },
     wiring: {
-      holdCameras: say("hold cameras"), syncScanPipes: say("pipes"), retireScanPipes: say("no pipes"),
+      holdCameras: say("hold cameras"), syncScanPipes() { calls.push("pipes"); during["pipes"]?.(); }, retireScanPipes: say("no pipes"),
       async releaseCameras(restore: () => Promise<void>, leave = () => {}) { leave(); await restore(); calls.push("let cameras go"); },
     },
     gains: { async applyEye(side: Eye) { calls.push(`gain ${side}`); during[`gain ${side}`]?.(); }, apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
@@ -333,6 +333,14 @@ it.each([
   await fault(ends);
   expect([run.active, run.settling, telemetry.scan_blocked.title]).toEqual([false, false, title]);
   expect(reports).toEqual([]);
+});
+
+it("a scan that fails by itself says so in the tray too", async () => {
+  const { run, telemetry, fly, edit } = make();
+  await fly();
+  during["pipes"] = () => { throw new Error("no memory"); };
+  await edit({ amp: 2 });
+  expect([run.active, telemetry.scan_blocked.kind, reports]).toEqual([false, "stopped", ["scan pipe rebuild failed: no memory"]]);
 });
 
 it("a command while the cameras are restored after a halt leaves no reason on screen", async () => {
