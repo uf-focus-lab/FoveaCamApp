@@ -561,7 +561,8 @@ b { color: var(--tint); }
 @media (max-width: 820px) {
   .desk { display: block; container-type: normal; height: auto; }
   .scene { container-type: normal; display: block; }
-  .stage, .roster { width: 100%; }
+  .stage { width: min(100%, (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter)); margin-inline: auto; }
+  .roster { width: 100%; }
   .targets { max-height: calc(2 * var(--tile-height) + 6px); }
   .config { display: block; border: 0; border-top: 1px solid var(--border-strong); }
 }
