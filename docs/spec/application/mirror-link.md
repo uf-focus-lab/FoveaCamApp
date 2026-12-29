@@ -21,7 +21,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`files.ts`**: Captures, recordings and frozen decoder frames; closing waits for the capture under way, then the recording.
-- **`frozen-frame.ts`**: A frozen frame is saved with what it says of the scan, or not at all.
+- **`frozen-frame.ts`**: A frozen frame is saved as its picture, then what it says of the scan; both are written in full before either appears.
 - **`scan-run.ts`**: A scan starts, changes and ends as one ordered list of lease and camera calls. The hold on
   the cameras comes before the first is armed, and goes after they are restored.
 - **`exposure-watch.ts`**: A run's exposures are counted, and an eye that confirms none is warned of once.

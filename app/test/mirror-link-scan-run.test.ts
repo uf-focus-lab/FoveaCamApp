@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Eye } from "@lib/eyes";
 
 const { calls, arm, during } = vi.hoisted(() => ({
-  calls: [] as string[], arm: { fails: false },
+  calls: [] as string[], arm: { fails: null as Eye | null },
   /** What lands while the named call is still open. */
   during: {} as Record<string, (() => void) | undefined>,
 }));
@@ -15,7 +15,7 @@ vi.mock("@orchestrator/camera-settings", async (original) => ({
     async arm(side: Eye, pulseUs: number) {
       calls.push(`arm ${side}`);
       during[`arm ${side}`]?.();
-      if (arm.fails) throw new Error("lost");
+      if (arm.fails === side) throw new Error("lost");
       return { exposure_mode: "TriggerWidth", exposure_us: pulseUs, frame_rate: 10 };
     },
     limits: () => ({ frame_rate_max: 200, readout_us: 0 }),
@@ -31,7 +31,7 @@ import { eyeScanPlan } from "@modules/mirror-link/scan-program";
 import { createScanRun, type ScanRunDeps } from "@modules/mirror-link/scan-run";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 
-beforeEach(() => { calls.length = 0; arm.fails = false; for (const call in during) delete during[call];
+beforeEach(() => { calls.length = 0; arm.fails = null; for (const call in during) delete during[call];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 });
 afterEach(() => void vi.useRealTimers());
@@ -44,6 +44,8 @@ function make() {
   const is = { mode: "ellipse" as ScanProfile["scan_mode"], amp: 1, hz: 10, halted: false, refuse: null as string | null };
   let ids = 0;
   const telemetry: any = {};
+  /** What the decoders were told, scanning or not. */
+  const told: boolean[] = [];
   const lease = {
     setReadout() {},
     async prepareScan(side: Eye) {
@@ -79,7 +81,7 @@ function make() {
     },
     gains: { applyEye: async (side: Eye) => void calls.push(`gain ${side}`), apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
     lane: createEyeLane({ motion } as any), lock: { edited() {}, reset() {} },
-    tellReaders() {},
+    tellReaders: (scanning: boolean) => void told.push(scanning),
     triple: () => triple,
     motion,
     streamFaults: () => ({}), focalPx: () => null, queue,
@@ -87,7 +89,7 @@ function make() {
   const settle = async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); await queue(async () => {}); };
   run.open();
   return {
-    run, is, telemetry, refusals,
+    run, is, telemetry, refusals, told,
     /** A fault of the lease, until the scan has answered it. */
     async fault(fault: object) { run.onFault(fault as Parameters<typeof run.onFault>[0]); await queue(async () => {}); },
     async took(what: () => unknown) { calls.length = 0; await what(); return [...calls]; },
@@ -135,11 +137,21 @@ it("a refused edit leaves the scan flying, and taking it back sends nothing", as
   expect(await took(() => edit({ amp: 1 }))).toEqual([]);
 });
 
-it("a camera that cannot be armed ends the start as a Stop does, and says why", async () => {
+it.each([["L", 6], ["R", 7]] as const)("a camera that cannot be armed (%s) ends the start as a Stop does, and says why", async (side, sent) => {
   const { run, telemetry, took } = make();
-  arm.fails = true;
-  expect(await took(() => run.start())).toEqual([...START.slice(0, 6), "aim", "no pipes", ...RELEASE]);
+  arm.fails = side;
+  expect(await took(() => run.start())).toEqual([...START.slice(0, sent), "aim", "no pipes", ...RELEASE]);
   expect([run.active, telemetry.scan_blocked.kind]).toEqual([false, "exposure"]);
+});
+
+it("the decoders hear of every change of what flies, and of the end only at a Stop", async () => {
+  const { run, told, fly, edit } = make();
+  await fly();
+  await edit({ hz: 20 });
+  expect(new Set(told)).toEqual(new Set([true]));
+  await run.stop();
+  expect(told.filter(scanning => !scanning)).toEqual([false]);
+  expect(told.at(-1)).toBe(false);
 });
 
 it("a halt or a Stop overtakes a start asked before it", async () => {

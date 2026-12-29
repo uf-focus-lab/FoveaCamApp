@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// A frozen frame is saved with what it says of the scan, or not at all.
+// A frozen frame is saved with what it says of the scan; one that cannot be drawn leaves no file.
 
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -45,7 +45,7 @@ it("a cell the frame does not have is none", async () => {
   expect((await json("a.json")).selectedCell).toBeNull();
 });
 
-it("leaves nothing behind when it fails, and takes no relative path", async () => {
+it("leaves nothing behind when the picture cannot be drawn, and takes no relative path", async () => {
   const broken = frozen("checker");
   broken.frame.channels = 0;
   await expect(saveFrozenFrame("L", broken, join(folder, "a.png"))).rejects.toThrow("Invalid frame layout");

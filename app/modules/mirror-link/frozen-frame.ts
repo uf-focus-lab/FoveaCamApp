@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// A frozen decoder frame on disk: its picture and what it says of the scan, both or neither.
+// A frozen decoder frame on disk: its picture, then what it says of the scan. What cannot
+// be drawn or described leaves neither.
 // spec: docs/spec/application/mirror-link.md#parts
 
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
