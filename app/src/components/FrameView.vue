@@ -434,7 +434,7 @@ function mouseEdge(point: FramePointer | null) {
     line-height: 2em;
     font-size: max(12px, 0.8em);
     text-align: left;
-    color: gray;
+    color: var(--text-muted);
     user-select: none;
     display: flex;
     align-items: center;
@@ -466,7 +466,7 @@ function mouseEdge(point: FramePointer | null) {
       color: inherit;
       cursor: pointer;
       padding: 0 0.5ch;
-      opacity: 0.5;
+      opacity: 0.8;
       &:hover {
         opacity: 1;
       }
@@ -506,7 +506,7 @@ function mouseEdge(point: FramePointer | null) {
     line-height: 2em;
     font-size: 0.8em;
     text-align: left;
-    color: gray;
+    color: var(--text-muted);
     user-select: none;
   }
 
