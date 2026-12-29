@@ -36,9 +36,6 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
 
 <template>
   <main class="camera-workspace">
-    <p v-if="session.telemetry.pair_blocked" class="pair-blocked" role="status">
-      {{ session.telemetry.pair_blocked }}
-    </p>
     <CameraConfig v-if="pair" variant="pair" :session="session" />
     <div v-if="cameras.length" class="cameras">
       <CameraConfig v-for="cam in cameras" :key="cam.serial" :serial="cam.serial"
@@ -51,7 +48,6 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
 <style scoped lang="scss">
 .camera-workspace { box-sizing: border-box; width: 100%; max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
 .cameras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
-.pair-blocked { margin: 0; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
 @media (max-width: 1050px) { .cameras { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .camera-workspace { padding: 12px; gap: 14px; } .cameras { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
 </style>

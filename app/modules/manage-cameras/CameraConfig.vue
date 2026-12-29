@@ -29,7 +29,10 @@ import {
   type WritableComputedRef,
 } from "vue";
 import StreamView from "@src/components/StreamView.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
@@ -257,6 +260,9 @@ const editControls = computed<Control[]>(() =>
 
 const role = field("role");
 
+/** Why two claimed fovea roles do not make a pair, on the cameras that claim one. */
+const pairBlocked = computed(() => view.value?.role === "L" || view.value?.role === "R" ? session.telemetry.pair_blocked : null);
+
 const formatBusy = ref(false);
 async function changePixelFormat(format: string) {
   if (formatBusy.value || format === view.value?.pixel_format) return;
@@ -437,7 +443,7 @@ function cancelEdit(e?: Event) {
 </script>
 
 <template>
-  <section class="view" :class="{ 'pair-panel': variant === 'pair' }">
+  <section class="view ui-controls native-controls" :class="{ 'pair-panel': variant === 'pair' }">
     <header v-if="variant !== 'pair'" class="camera-heading">
       <h3>{{ view?.role === 'L' ? 'Fovea Left' : view?.role === 'R' ? 'Fovea Right' : view?.role === 'C' ? 'Wide Angle' : 'Unassigned camera' }}</h3>
       <p>{{ view?.description || 'Camera' }}</p>
@@ -459,7 +465,7 @@ function cancelEdit(e?: Event) {
     <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
     <div v-if="variant === 'linked' && view" class="options">
       <h4>
-        <span>Role</span>
+        <span class="label">Role <StateGlyph state="idle" icon="link" title="Controlled by Fovea Pair" /></span>
         <select
           v-model="role"
           :aria-label="`Role for camera ${serial}`"
@@ -472,7 +478,6 @@ function cancelEdit(e?: Event) {
           <option value="R">Fovea Right</option>
         </select>
       </h4>
-      <p class="linked-note">Controlled by Fovea Pair</p>
       <dl class="readouts" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
         <template v-if="view.pixel_format">
           <dt>Pixel Format</dt>
@@ -489,7 +494,7 @@ function cancelEdit(e?: Event) {
 
     <div v-else-if="view" class="options">
       <h4 v-if="variant !== 'pair'">
-        <span>Role</span>
+        <span class="label">Role <StateGlyph :class="{ hidden: !pairBlocked }" state="warning" :title="pairBlocked ?? undefined" /></span>
         <select
           v-model="role"
           :aria-label="`Role for camera ${serial}`"
@@ -504,28 +509,18 @@ function cancelEdit(e?: Event) {
       </h4>
       <!-- Divergent pair: explicit unify choice before any linked edit. -->
       <template v-if="variant === 'pair' && divergent.length">
-        <p class="hint diverge" title="Nothing is overwritten until you pick a side.">Configs differ: {{ divergentLabels }}.</p>
         <div class="unify">
-          <button
-            :disabled="unifyBusy"
-            title="Copy the left camera's settings onto the right camera"
-            @click="unify(pair!.left)"
-          >
-            {{ unifyBusy ? "Unifying…" : "Use Left settings" }}
-          </button>
-          <button
-            :disabled="unifyBusy"
-            title="Copy the right camera's settings onto the left camera"
-            @click="unify(pair!.right)"
-          >
-            {{ unifyBusy ? "Unifying…" : "Use Right settings" }}
-          </button>
+          <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
+          <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
+            @click="unify(pair!.left)">Use Left settings</UiButton>
+          <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
+            @click="unify(pair!.right)">Use Right settings</UiButton>
         </div>
       </template>
       <template v-else>
       <template v-if="view.pixel_format_options?.length">
         <h4>
-          <span>Pixel Format</span>
+          <span class="label">Pixel Format <StateGlyph :class="{ hidden: !formatBusy }" state="pending" title="Changing the pixel format; the preview resumes shortly" /></span>
           <select
             class="inline"
             :value="view.pixel_format"
@@ -620,14 +615,11 @@ function cancelEdit(e?: Event) {
       <template v-if="variant === 'pair' && pair">
         <h4><span>Trigger</span></h4>
         <div class="trigger-test">
-          <button
-            class="test-btn"
-            :disabled="testing || formatBusy || unifyBusy"
+          <UiButton
+            :pending="testing" :disabled="formatBusy || unifyBusy"
             title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
             @click="runTriggerTest"
-          >
-            {{ testing ? 'Testing…' : 'Test triggers' }}
-          </button>
+          >Test triggers</UiButton>
           <span
             class="verdict"
             role="status"
@@ -638,10 +630,6 @@ function cancelEdit(e?: Event) {
             {{ triggerReadout.text }}
           </span>
         </div>
-        <details class="test-details">
-          <summary>Trigger test details</summary>
-          <p class="hint">{{ triggerReadout.title }}</p>
-        </details>
       </template>
       </div>
       <button
@@ -654,7 +642,6 @@ function cancelEdit(e?: Event) {
       </button>
       </template>
     </div>
-    <p v-if="formatBusy" class="hint" role="status">Changing pixel format… Preview will resume shortly.</p>
   </section>
 </template>
 
@@ -788,66 +775,27 @@ input.value {
   }
 }
 
-.hint.diverge {
-  color: var(--danger-text);
-  opacity: 0.9;
-}
-
 .unify {
   display: flex;
+  align-items: center;
   gap: 1ch;
   margin-top: 0.5em;
 
-  button {
-    flex: 1;
-    cursor: pointer;
-    font: inherit;
-    font-size: 0.8em;
-    padding: 0.3em 1ch;
-    border-radius: 4px;
-    color: inherit;
-    border: 1px solid var(--tint-4);
-    background: var(--tint-1);
-
-    &:hover {
-      background: var(--tint-3);
-    }
-  }
+  .ui-button { flex: 1; }
 }
+
+.label { display: inline-flex; align-items: center; gap: 0.6ch; }
+.hidden { visibility: hidden; }
 
 .hint.budget {
   cursor: help;
   font-variant-numeric: tabular-nums;
 }
 
-.unify button:disabled {
-  cursor: wait;
-  opacity: 0.6;
-}
-
 .trigger-test {
   display: flex;
   align-items: center;
   gap: 1ch;
-
-  .test-btn {
-    cursor: pointer;
-    font: inherit;
-    font-size: 0.8em;
-    padding: 0.2em 1.2ch;
-    border-radius: 4px;
-    color: inherit;
-    border: 1px solid var(--tint-4);
-    background: var(--tint-1);
-
-    &:hover {
-      background: var(--tint-3);
-    }
-    &:disabled {
-      cursor: wait;
-      opacity: 0.6;
-    }
-  }
 
   .verdict {
     font-size: 0.8em;
@@ -874,7 +822,6 @@ input.value {
 .view { min-width: 0; padding: 16px; border: 1px solid var(--tint-3); border-radius: 8px; background: var(--tint-1); gap: 14px; box-sizing: border-box; }
 .camera-heading { h3 { margin: 0 0 4px; font-size: 1em; } p { margin: 3px 0; font-size: .82em; } .serial { opacity: .65; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } }
 .stream { width: 100%; min-width: 0; }
-.linked-note { margin: 12px 0; color: var(--accent); font-size: .82em; }
 .pair-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; }
 .pair-badge { font-size: .75em; color: var(--accent); }
 .pair-panel .options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px 28px; }
@@ -891,9 +838,8 @@ button.value { background: var(--tint-1); color: inherit; font: inherit; font-si
 button.value:disabled { border-color: transparent; cursor: default; }
 button.value:focus-visible { outline: 2px solid var(--accent); }
 .hint { line-height: 1.5; opacity: .8; }
-.test-details { margin-top: 12px; font-size: .85em; summary { cursor: pointer; } .hint { font-size: inherit; } }
 .readouts { font-size: .85em; line-height: 1.5; dd { overflow-wrap: anywhere; } }
-.diverge, .unify { grid-column: 1 / -1; }
+.unify { grid-column: 1 / -1; }
 @media (max-width: 1150px) { .pair-panel .image-controls { grid-template-columns: 1fr; gap: 0; } }
 @media (max-width: 650px) { .view { padding: 14px; } .pair-panel .options { grid-template-columns: 1fr; } .pair-panel .diagnostics { border-left: 0; border-top: 1px solid var(--tint-3); padding: 14px 0 0; } }
 </style>
