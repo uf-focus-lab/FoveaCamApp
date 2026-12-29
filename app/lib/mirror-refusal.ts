@@ -5,6 +5,7 @@
 
 import { EYES, type Eye, type Pos } from "./eyes.js";
 import { steeredAngle, type PlannedMap } from "./motion-calibration.js";
+import type { StatusView } from "./motion-status.js";
 
 export type MirrorRefusal = { fault: string; detail: string | null };
 export type EyeRefusals = Record<Eye, MirrorRefusal | null>;
@@ -17,6 +18,10 @@ export function mirrorRefusal(error: unknown): MirrorRefusal {
   if (typeof code === "string") return { fault: code, detail: null };
   return { fault: "Refused", detail: error instanceof Error ? error.message : String(error) };
 }
+
+/** What a motion status refuses `eye`; one that names no eye refuses both. */
+export const refusalOf = (status: StatusView | null, eye: Eye): MirrorRefusal | null =>
+  status?.fault && (status.eye ?? eye) === eye ? { fault: status.fault, detail: null } : null;
 
 /** A volts target stopped at the lane's edge (`edgeVolts` of its limits; unchanged when unknown). */
 export function withinRange<P extends { x: number; y: number }>(p: P, edgeVolts: number | null | undefined): P {

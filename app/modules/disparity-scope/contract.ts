@@ -30,6 +30,7 @@ import type { VergenceResult } from "core/Tracker";
 import type { MatchInfo } from "@lib/vergence/match-loop";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
+import { NO_SHORT } from "@lib/mirror-refusal";
 
 export type TrackerType = "hybrid" | "kcf";
 
@@ -122,6 +123,8 @@ export const disparity = defineContract({
     size: { width: 0, height: 0 },
     /** The planner's modelled mirror volts per eye. */
     volt: { L: ZERO, R: ZERO } as { L: Point2d; R: Point2d },
+    /** How far each eye stops short of the loop's aim, degrees; null: it reaches it, or it stands. */
+    short: { ...NO_SHORT },
     /** Horizontal toe-in angle (rad) from the realized poses. */
     vergence: 0,
     /** Distance the realized vergence triangulates to (m; Infinity = parallel). */

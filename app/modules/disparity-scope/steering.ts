@@ -5,11 +5,15 @@
 // spec: docs/spec/application/disparity-scope.md#actuation
 
 import { clamp } from "@lib/util/math";
+import { EYES, type Eye } from "@lib/eyes";
+import { eyesShortBy, withinRange, type EyeShort } from "@lib/mirror-refusal";
+import type { PlannedMap } from "@lib/motion-calibration";
+import { inverseTriangulate, vergeToDistance } from "@lib/stereo";
 import type { Point2d, Size } from "core/Geometry";
 import type { VergenceResult } from "core/Tracker";
 import type { PidReadout, Tuning } from "./contract";
 
-export { EYES } from "@lib/eyes";
+export { EYES };
 
 /** Both eyes on the target's ray, parallel. */
 export const ZERO_DOF: PidReadout = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
@@ -21,6 +25,18 @@ export function clampDof(d: PidReadout, limit: { pan: number; verge: number; v_s
     panY: clamp(d.panY, [-limit.pan, limit.pan]),
     v_shift: clamp(d.v_shift, [-limit.v_shift, limit.v_shift]),
   };
+}
+
+/** How far short of the loop's aim each eye stops: a track past an eye's edge is followed at the edge, and the stream
+ *  counts a shortfall only for still targets. `ray`: to the target, in the wide camera's angles. */
+export function aimShort({ ray, dof, baselineMm }: { ray: Point2d; dof: PidReadout; baselineMm: number },
+  planned: Record<Eye, PlannedMap>, edgeVolts: Record<Eye, number>): EyeShort {
+  const { l, r } = inverseTriangulate({ x: ray.x + dof.panX, y: ray.y + dof.panY }, baselineMm, vergeToDistance(dof.verge, baselineMm), dof.v_shift);
+  const past = (eye: Eye, angles: Point2d) => {
+    const asked = planned[eye].volts(angles), at = withinRange(asked, edgeVolts[eye]);
+    return { x: asked.x - at.x, y: asked.y - at.y };
+  };
+  return eyesShortBy({ L: past("L", l), R: past("R", r) }, { L: { angles: l }, R: { angles: r } }, planned);
 }
 
 /** The nearest point of a frame. */

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { plannedMap, type SteeringFit } from "@lib/motion-calibration";
-import { eyeRefusals, flownAt, flownVolts, mirrorRefusal, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
+import { statusView } from "@lib/motion-status";
+import { eyeRefusals, flownAt, flownVolts, mirrorRefusal, refusalOf, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -25,6 +26,15 @@ it("publishes changes, reports only the first refusal, clears on accept", () => 
   expect(r.current).toEqual({ L: null, R: null });
   r.refuse("both", range);
   expect(first).toHaveBeenCalledTimes(2);
+});
+
+it("reads a refusal of an eye from a motion status, of both from one that names none", () => {
+  const eyes = (status: Parameters<typeof statusView>[0]) => [refusalOf(statusView(status), "L"), refusalOf(statusView(status), "R")];
+  const refused = { fault: "Range", detail: null };
+  expect(eyes({ kind: "refused", eye: "R", fault: "Range" })).toEqual([null, refused]);
+  expect(eyes({ kind: "refused", fault: "Range" })).toEqual([refused, refused]);
+  expect(eyes({ kind: "stream", eye: "L", fault: "underrun" })).toEqual([null, null]);
+  expect(refusalOf(null, "L")).toBeNull();
 });
 
 it("stops a volts target at the edge, unchanged when the edge is unknown", () => {

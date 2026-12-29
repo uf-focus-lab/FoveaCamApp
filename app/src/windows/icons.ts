@@ -35,7 +35,6 @@ export {
   faFileExport,
   faPlay,
   faPause,
-  faPowerOff,
   faArrowRotateLeft,
   faTrashCan,
   faBug,

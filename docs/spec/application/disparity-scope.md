@@ -335,8 +335,12 @@ plans the motion. No JS runs per tick.
   planner's modelled pose (`lease.poseAt`) on the telemetry tick. A planner fault or a
   refused lease call publishes `fault` (a motion status) for at least 2 s; the status
   reads `<status> — <fault text>` (e.g. `tracking — L Range`) behind a warning glyph,
-  with the fault's title as its tooltip. The pose views' range is the controller's
+  with the fault's title as its tooltip. The pose pads' range is the controller's
   differential volts.
+- **What the pads mark.** A refusal outlines the pad of its eye, both when it names none, for as long as
+  `fault` shows it. Otherwise `short` says by how many degrees an eye stops short of the loop's aim: the
+  aim against the lane's edge of now (`aimShort`), since the stream follows a track past the edge at the edge and
+  counts a shortfall only for still targets. An eye that stands says nothing.
 
 ## Teardown ordering {#teardown}
 

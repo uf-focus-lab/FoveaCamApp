@@ -39,6 +39,8 @@ export type StatusView = {
   state: "decide" | "warning" | "fault";
   kind: MotionStatusKind;
   eye: Eye | null;
+  /** The planner's fault name of a refusal. */
+  fault?: string;
   text: string;
   title: string;
 };
@@ -154,6 +156,7 @@ export function statusView(status: MotionStatus): StatusView {
     state: kind === "output" || kind === "halted" || kind === "refused" || kind === "failed" ? "fault" : kind === "waiting" ? fault ? "fault" : "decide" : "warning",
     kind,
     eye: eye ?? null,
+    fault: kind === "refused" ? fault : undefined,
     text: eye ? `${eye} ${named}` : named,
     title: [eye && `${eye} eye`, head, !head.includes(detail ?? "") && detail].filter(Boolean).join(" · "),
   };

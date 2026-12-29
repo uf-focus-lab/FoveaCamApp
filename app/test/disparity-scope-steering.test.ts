@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
-  afterActivity, clampDof, createConvergence, createTrackFollow, frozen, HELD, inFrame, lawOf, pairStatus, startFirst, trackerNews, trackerResultStale, ZERO_DOF,
+  afterActivity, aimShort, clampDof, createConvergence, createTrackFollow, frozen, HELD, inFrame, lawOf, pairStatus, startFirst, trackerNews, trackerResultStale, ZERO_DOF,
 } from "@modules/disparity-scope/steering";
 import { disparity } from "@modules/disparity-scope/contract";
 
@@ -12,6 +12,18 @@ it("limits each quantity to its own range; the eyes never diverge", () => {
   expect(clampDof({ verge: 9, panX: 9, panY: -9, v_shift: -9 }, limit)).toEqual({ verge: 3, panX: 2, panY: -2, v_shift: -1 });
   expect(clampDof({ verge: -1, panX: -9, panY: 9, v_shift: 9 }, limit)).toEqual({ verge: 0, panX: -2, panY: 2, v_shift: 1 });
   expect(clampDof({ verge: 1, panX: 1, panY: 1, v_shift: 0.5 }, limit)).toEqual({ verge: 1, panX: 1, panY: 1, v_shift: 0.5 });
+});
+
+it("says how far each eye stops short of the loop's aim, by its own edge", () => {
+  // A hundredth of a radian per volt.
+  const map = { volts: ({ x, y }: { x: number; y: number }) => ({ x: 100 * x, y: 100 * y }), angle: ({ x, y }: { x: number; y: number }) => ({ x: x / 100, y: y / 100 }) };
+  const short = (x: number, dof: object, L = 10, R = 10) => aimShort({ ray: { x, y: 0 }, dof: { ...ZERO_DOF, ...dof }, baselineMm: 200 }, { L: map, R: map }, { L, R });
+  const degrees = (rad: number) => expect.closeTo(rad * 180 / Math.PI, 9);
+  expect(short(0.05, {})).toEqual({ L: null, R: null });
+  expect(short(0.1, { panX: 0.05 }, 10, 20)).toEqual({ L: degrees(0.05), R: null });
+  expect(short(0, { v_shift: 0.12 })).toEqual({ L: degrees(0.02), R: degrees(0.02) });
+  // A fixation at one baseline turns each eye by atan(1/2) towards the other.
+  expect(short(0, { verge: 1 }, 40)).toEqual({ L: degrees(Math.atan(0.5) - 0.4), R: degrees(Math.atan(0.5) - 0.1) });
 });
 
 it("points no further than the edge of the frame", () => {

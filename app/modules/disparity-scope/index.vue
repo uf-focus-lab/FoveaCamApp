@@ -9,7 +9,9 @@ You may find the full license in project root directory.
   camera / calibration access). Behavior spec: docs/spec/application/disparity-scope.md.
 -->
 <script setup lang="ts">
+import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
 import { computed, ref, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
@@ -20,6 +22,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge } from "@lib/stereo";
+import { refusalOf } from "@lib/mirror-refusal";
 import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
@@ -36,7 +39,8 @@ import { foveaFootprintOnWide } from "@lib/vergence/display-geometry";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
-import PosView from "@src/components/PosView.vue";
+import MirrorPad from "@src/components/MirrorPad.vue";
+import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -51,13 +55,6 @@ import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInpu
 import SingleSelect, {
   type SingleSelectOption,
 } from "@src/inputs/single-select.vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import {
-  faArrowRotateLeft,
-  faPause,
-  faPlay,
-  faPowerOff,
-} from "@src/windows/icons";
 import type { TrackerType } from "./contract";
 
 const session = useSession(disparity, "disparity-scope");
@@ -313,7 +310,9 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
   >
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L" />
-      <PosView :pos="telemetry.volt.L" :lim="voltRange" :color="THEME.L" style="width: 100%" />
+      <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L">
+        <PosPad class="ui-controls native-controls" :pos="telemetry.volt.L" :lim="voltRange" :color="THEME.L" aria-label="Left mirror position" />
+      </MirrorPad>
     </div>
     <div class="view">
       <StreamView class="stream" v-bind="center" :theme="THEME.C">
@@ -379,7 +378,9 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R" />
-      <PosView :pos="telemetry.volt.R" :lim="voltRange" :color="THEME.R" style="width: 100%" />
+      <MirrorPad :refused="refusalOf(telemetry.fault, 'R')" :short="telemetry.short.R">
+        <PosPad class="ui-controls native-controls" :pos="telemetry.volt.R" :lim="voltRange" :color="THEME.R" aria-label="Right mirror position" />
+      </MirrorPad>
     </div>
   </div>
 
@@ -389,7 +390,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
       <div class="options">
         <h4>
           <span>Parameters</span>
-          <button class="reset" :title="paramsClaim ?? 'Reset to defaults'" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)"><Icon :icon="faArrowRotateLeft" /></button>
+          <UiButton variant="quiet" icon="reset" :title="paramsClaim ?? 'Reset to defaults'" aria-label="Reset the parameters" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)" />
         </h4>
         <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.scale']">
           <RangeSlider
@@ -500,7 +501,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
       <div class="options">
         <h4 title="Share of the measured error taken per step">
           <span>Gains</span>
-          <button class="reset" :title="gainsClaim ?? 'Reset to defaults'" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))"><Icon :icon="faArrowRotateLeft" /></button>
+          <UiButton variant="quiet" icon="reset" :title="gainsClaim ?? 'Reset to defaults'" aria-label="Reset the gains" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))" />
         </h4>
         <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed }" :session :paths="[`tuning.${g.key}`]">
           <RangeSlider
@@ -525,17 +526,18 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
         >
           <span>Vergence Angles</span>
           <span class="h4-actions">
-            <button
-              class="reset"
+            <UiButton
+              variant="quiet" :icon="telemetry.vergence_paused ? 'play' : 'pause'"
               :disabled="timeout_disabled"
               :title="pauseTitle"
+              :aria-label="telemetry.vergence_paused ? 'Resume auto-vergence' : 'Pause auto-vergence'"
               @click="togglePause"
-            ><Icon :icon="telemetry.vergence_paused ? faPlay : faPause" /></button>
-            <button
-              class="reset"
+            />
+            <UiButton
+              variant="quiet" icon="reset" aria-label="Reset the vergence"
               title="Zero the loop state — auto re-converges; under a manual hold this zeroes your corrections (a following tracker keeps the aim; otherwise the eyes re-aim at the last target)"
               @click="resetVergence"
-            ><Icon :icon="faArrowRotateLeft" /></button>
+            />
           </span>
         </h4>
         <RangeSlider v-model="pidVerge" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
@@ -583,14 +585,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
       <div class="options">
         <h4>
           <span>Tracker</span>
-          <button
-            class="reset toggle"
-            :class="{ active: state.tracker_enabled }"
-            :title="state.tracker_enabled ? 'Disable tracker' : 'Enable tracker'"
-            @click="state.tracker_enabled = !state.tracker_enabled"
-          >
-            <Icon :icon="faPowerOff" />
-          </button>
+          <UiToggle v-model="state.tracker_enabled" label="Tracker" :title="state.tracker_enabled ? 'Disable tracker' : 'Enable tracker'" />
         </h4>
         <!-- Plain row + aria-label on the select (a bare <label> with no
              control was inert + misassociated for a11y). -->
@@ -740,63 +735,16 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     text-transform: uppercase;
     font-size: 0.8em;
     letter-spacing: 0.02em;
+    --ui-control-height: 22px;
 
     &:first-child {
       margin-top: 0;
     }
   }
 
-  // `text-transform`/`letter-spacing` undo the
-  // h4 header styling; harmless outside it.
   .h4-actions {
     display: flex;
     gap: 0.5ch;
-  }
-
-  .reset {
-    min-width: 3ch;
-    cursor: pointer;
-    border: 1px solid var(--tint-4);
-    border-radius: 4px;
-    background: var(--tint-1);
-    color: inherit;
-    font: inherit;
-    text-transform: none;
-    letter-spacing: 0;
-    padding: 0.1em 0.6em;
-    opacity: 0.8;
-
-    &:hover:not(:disabled) {
-      opacity: 1;
-      background: var(--tint-3);
-    }
-
-    &:active:not(:disabled) {
-      background: var(--tint-2);
-    }
-
-    &:disabled {
-      opacity: 0.4;
-      cursor: default;
-    }
-
-    &.toggle {
-      min-width: 3ch;
-      text-align: center;
-      text-transform: uppercase;
-      font-size: 0.9em;
-
-      &.active {
-        border-color: #0f08;
-        background: #0f02;
-        color: #6f6;
-        opacity: 1;
-
-        &:hover {
-          background: #0f03;
-        }
-      }
-    }
   }
 
   .capture-select {

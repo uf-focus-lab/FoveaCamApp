@@ -37,12 +37,13 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, pairStatus, pick, startFirst, trackerNews, trackerResultStale, ZERO_DOF } from "./steering";
+import { afterActivity, aimShort, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, pairStatus, pick, startFirst, trackerNews, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
+import { NO_SHORT, type EyeShort } from "@lib/mirror-refusal";
 import { tracker as trackerOf, type KcfTracker, type MatchResult, type VergenceResult } from "core/Tracker";
 
 const ZERO: Point2d = { x: 0, y: 0 };
@@ -388,6 +389,13 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
     tracks.start();
   }
 
+  function shortNow(): EyeShort {
+    const limits = triple.undistort && motion?.aimable && !motion.halted ? motion.lease.limits() : null;
+    if (!limits) return NO_SHORT;
+    return aimShort({ ray: triple.conv.P2A.C(aimed, false), dof, baselineMm: s.state.baseline },
+      triple.planned, { L: limits.L.edgeVolts, R: limits.R.edgeVolts });
+  }
+
   /** Pose telemetry from the planner's modelled mirror. */
   function publishPose(): void {
     const pose = motion?.lease.poseAt(hostNowNs());
@@ -403,6 +411,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
       triple.undistort ? triple.conv.A2P.C(triple.conv.V2A[eye](volt[eye]), false) : ZERO;
     s.telemetry({
       volt,
+      short: shortNow(),
       vergence,
       realized_distance: vergenceToDistance(vergence, s.state.baseline / 1000),
       commanded_distance: vergeToDistance(dof.verge, s.state.baseline),
