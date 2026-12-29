@@ -181,9 +181,9 @@ const pendingWrites = usePendingWrites();
       <template v-if="state.method === 'CHECKER'">
         <div class="pattern">
           <span>Pattern Size: W</span>
-          <UiNumberField v-model="pattern_w" label="Pattern width, corners" :min="2" :max="99" :step="1" :digits="0" />
+          <UiNumberField v-model="pattern_w" label="Pattern width, corners" :min="2" :max="999" :step="1" :digits="0" />
           <span>&times; H</span>
-          <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="99" :step="1" :digits="0" />
+          <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="999" :step="1" :digits="0" />
           <span class="corners">-&gt; {{ telemetry.detection?.points.length ?? 0 }} corners</span>
         </div>
         <RangeSlider v-model.number="pattern_size_mm" :min="1" :max="50" :step="1" style="max-width: 40ch">
@@ -272,7 +272,7 @@ button { font: inherit; }
   gap: 1ch;
   margin: 0.4em 0;
   white-space: nowrap;
-  .number { inline-size: 6ch; }
+  .number { inline-size: 8ch; }
   .corners { min-inline-size: 13ch; font-variant-numeric: tabular-nums; }
 }
 .list-item {
