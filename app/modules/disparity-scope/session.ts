@@ -490,7 +490,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
       }
       syncVergence();
     },
-    outputOff: motionStatus.halted,
+    showHalt: motionStatus.halted,
   });
   scope.defer(() => {
     motion = null;

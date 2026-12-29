@@ -10,12 +10,12 @@ import type { Point2d } from "core/Geometry";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { TriggeredTiming } from "@lib/camera-timing";
 import { EYES, type Eye } from "@lib/eyes";
-import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { isHalt, MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { errorLine } from "@lib/util/errors";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { report } from "@orchestrator/diagnostics";
-import { endsPrograms, motionNode, type LeaseFault } from "@orchestrator/motion-node";
+import { endsPrograms, motionNode, plannerStop, type LeaseFault } from "@orchestrator/motion-node";
 import type { MotionSession } from "@orchestrator/motion-session";
 import { same } from "@orchestrator/persist-keys";
 import type { ServerSession } from "@orchestrator/runtime";
@@ -184,8 +184,10 @@ export function createScanRun(deps: ScanRunDeps) {
   function onFault(fault: LeaseFault): void {
     if (endsPrograms(fault)) {
       stopWaiting?.();
-      const kind = fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped";
-      void queue(() => abortScanNow(fault.detail, kind));
+      const stop = plannerStop(fault);
+      const status: MotionStatus = stop ? { kind: "waiting", fault: stop }
+        : { kind: fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped", detail: fault.detail };
+      void queue(() => abortScanNow(fault.detail, status));
       return;
     }
     if (fault.source !== "planner" || fault.kind !== "plan") return;
@@ -435,10 +437,10 @@ export function createScanRun(deps: ScanRunDeps) {
     }
   }
 
-  async function abortScanNow(reason: string, kind: "stopped" | "halted" = "stopped"): Promise<void> {
+  async function abortScanNow(reason: string, status: MotionStatus = { kind: "stopped", detail: reason }): Promise<void> {
     if (!scanActive) return;
     await stopScanNow();
-    publishScanBlocked({ kind, detail: reason });
+    publishScanBlocked(status);
     report("mirror-link", reason, "warning");
   }
 
@@ -625,9 +627,8 @@ export function createScanRun(deps: ScanRunDeps) {
       stopWaiting?.();
     },
     halted() { halts++; },
-    outputOff(off: boolean): void {
-      if (off && !scanActive) publishScanBlocked({ kind: "halted" });
-      else if (!off && scanBlocked?.kind === "halted") publishScanBlocked(null);
+    showHalt(status: MotionStatus | null): void {
+      if (status ? !scanActive : isHalt(scanBlocked)) publishScanBlocked(status);
     },
     /** Tells what each eye flies now, then every change, until the answer is called. */
     followInForce(tell: (record: RecordedInForce) => void): () => void {

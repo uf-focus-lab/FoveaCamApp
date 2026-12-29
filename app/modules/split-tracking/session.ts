@@ -286,7 +286,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     halted: (on) => {
       if (on) for (const eye of EYES) release(eye);
     },
-    outputOff: motionStatus.halted,
+    showHalt: motionStatus.halted,
   });
   linkPoses();
   scope.defer(() => {

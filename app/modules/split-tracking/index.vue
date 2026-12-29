@@ -24,6 +24,7 @@ import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
+import { isHalt } from "@lib/motion-status";
 import type { Point2d } from "core/Geometry";
 import Capture from "@src/capture";
 import Recording from "@src/record";
@@ -113,7 +114,7 @@ function blockedFor(eye: Eye) {
 }
 
 function statusOf(eye: Eye): { text: string; tone: string } {
-  if (telemetry.blocked?.kind === "halted") return { text: telemetry.blocked.text, tone: "danger" };
+  if (telemetry.blocked && isHalt(telemetry.blocked)) return { text: telemetry.blocked.text, tone: "danger" };
   if (dragging[eye]) return { text: "steering", tone: "warn" };
   if (telemetry.tracking[eye]) return { text: "tracking", tone: "ok" };
   const t = telemetry.tracked[eye];

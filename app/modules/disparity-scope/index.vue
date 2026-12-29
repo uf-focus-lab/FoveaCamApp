@@ -20,6 +20,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge } from "@lib/stereo";
+import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
   disparity,
@@ -300,7 +301,7 @@ const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockM
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
-const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
+const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? telemetry.fault.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
 <template>

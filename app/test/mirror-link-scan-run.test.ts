@@ -322,15 +322,15 @@ it("is settling until both eyes expose on their new windows; an exposure of the 
 });
 
 it.each([
-  { source: "actuation", kind: "closed", detail: "The controller disconnected" },
-  { source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" },
-])("a stream that ends ($source $kind) ends the scan and the edit under way", async (ends) => {
+  [{ source: "actuation", kind: "closed", detail: "The controller disconnected" }, "Stopped · The controller disconnected"],
+  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled. Steer to resume."],
+])("a stream that ends (%o) ends the scan and the edit under way", async (ends, title) => {
   const { run, telemetry, fly, change, fault } = make();
   await fly();
   change({ hz: 20 });
   expect(run.settling).toBe(true);
   await fault(ends);
-  expect([run.active, run.settling, telemetry.scan_blocked.kind]).toEqual([false, false, "stopped"]);
+  expect([run.active, run.settling, telemetry.scan_blocked.title]).toEqual([false, false, title]);
 });
 
 // What a recording is told: the revision of the settings each eye flies, null while an edit is under way.

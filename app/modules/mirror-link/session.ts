@@ -423,7 +423,7 @@ async function openVisit(
       if (on) pose.tracked = false, scan.halted();
       vergence.sync();
     },
-    outputOff: scan.outputOff,
+    showHalt: scan.showHalt,
     shortfall: volts => {
       s.telemetry({ short: pose.shortOf(volts) });
       pushNominalH();

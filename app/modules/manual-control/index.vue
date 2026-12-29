@@ -14,6 +14,7 @@ import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -180,12 +181,12 @@ const captureMode = computed<"freerun" | "trigger">({
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
-const halted = computed(() => (telemetry.motion_status?.kind === "halted" ? telemetry.motion_status : null));
+const halted = computed(() => (isHalt(telemetry.motion_status) ? telemetry.motion_status : null));
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
     const refused = telemetry.motion_status;
-    if (refused) return { text: `free-run — ${refused.text}`, tone: "warn", title: refused.title };
+    if (refused && refused.kind !== "waiting") return { text: `free-run — ${refused.text}`, tone: "warn", title: refused.title };
     const t = telemetry.trigger;
     if (t) {
       const title = `${t.frames} frames, ${t.rejects} rejects, ${t.timeouts} timeouts`;

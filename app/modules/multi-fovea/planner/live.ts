@@ -11,7 +11,7 @@ import type { ExposureRecord, MotionProbe, Visit, VisitsOptions } from "core/Mot
 import type { MultiTrackResult } from "core/Tracker";
 import { Protocol } from "core/Controller";
 import { guarded, report, type ReportLevel } from "@orchestrator/diagnostics";
-import { endsPrograms, type LeaseFault, type MotionLease, type NativeTrackSource } from "@orchestrator/motion-node";
+import { endsPrograms, plannerStop, type LeaseFault, type MotionLease, type NativeTrackSource } from "@orchestrator/motion-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { hostNowNs } from "@orchestrator/time-align";
 import {
@@ -28,8 +28,8 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { OUTPUT_OFF, WAITING, WAITING_LINK } from "@lib/motion-status";
-import { refusedKeys, STARVED, TOUR_HALTED, TOUR_LINK_LOST, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./refusal";
+import { OUTPUT_OFF, stoppedTitle, WAITING, WAITING_LINK } from "@lib/motion-status";
+import { refusedKeys, STARVED, TOUR_HALTED, TOUR_LINK_LOST, TOUR_STALLED, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -870,19 +870,19 @@ export class RollingSession {
   }
 
   /** The mirrors stand until the next Start, so nothing is left to send them a tour. */
-  private halted() {
-    this.stand();
+  private halted(stoppedBy: string | null) {
+    this.stand(stoppedBy);
     this.abort?.abort();
   }
 
   private standing?: ReturnType<typeof setInterval>;
   /** Shows why no tour flies, until the next Start. */
-  private stand() {
-    let since = WAITING;
+  private stand(stoppedBy: string | null) {
+    let ready = stoppedBy ? TOUR_STALLED : TOUR_WAITING, since = stoppedBy ? stoppedTitle(stoppedBy) : WAITING;
     const show = () => {
       const block = this.deps.haltBlock?.();
-      if (block) since = block === OUTPUT_OFF ? WAITING : WAITING_LINK;
-      const fault = !block ? TOUR_WAITING : block === OUTPUT_OFF ? TOUR_HALTED : TOUR_LINK_LOST;
+      if (block) ready = TOUR_WAITING, since = block === OUTPUT_OFF ? WAITING : WAITING_LINK;
+      const fault = !block ? ready : block === OUTPUT_OFF ? TOUR_HALTED : TOUR_LINK_LOST;
       if (fault !== this.state.fault) this.publish({ fault, faultDetail: block ? null : since });
     };
     clearInterval(this.standing);
@@ -891,7 +891,7 @@ export class RollingSession {
   }
 
   private faulted(fault: LeaseFault) {
-    if (endsPrograms(fault)) return this.halted();
+    if (endsPrograms(fault)) return this.halted(plannerStop(fault));
     const name = fault.source === "planner" || fault.kind === "refused" ? fault.detail || fault.kind : fault.kind;
     const pending = this.pending.at(-1);
     if (fault.source === "planner" && fault.kind === "plan" && pending) {
@@ -972,7 +972,7 @@ export class RollingSession {
       this.plan = plan;
       const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
       motion.push(() => unsubscribe.forEach(off => off()));
-      if (deps.haltBlock?.() || lease.halted) this.halted();
+      if (deps.haltBlock?.() || lease.halted) this.halted(lease.stoppedBy);
       signal.throwIfAborted();
       if (plan.tracks) {
         const tracks = plan.tracks;

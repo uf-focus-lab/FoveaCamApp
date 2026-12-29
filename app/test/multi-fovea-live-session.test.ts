@@ -563,7 +563,8 @@ describe("multi-fovea tour on the motion lease", () => {
     await toured();
     const sent = lease.attempts;
     lease.fault({ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" } as LeaseFault);
-    await vi.waitFor(() => expect(last()).toMatchObject({ phase: "idle", fault: "waiting" }));
+    await vi.waitFor(() => expect(last()).toMatchObject({ phase: "idle", fault: "stalled" }));
+    expect(tourFaultTitle(last().fault!, last().faultDetail)).toBe("Stopped: the app stalled. Steer to resume. · Start tour");
     expect(session.update(rigTargets()).ok).toBe(false);
     expect(lease.attempts).toBe(sent);
     expect(await session.start(rigTargets())).toEqual({ ok: true });

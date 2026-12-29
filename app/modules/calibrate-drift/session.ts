@@ -26,7 +26,7 @@ import {
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
-import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, stoppedTitle, type StatusView } from "@lib/motion-status";
 import { markerNodes, sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { ConnectorError } from "@lib/connector/types";
 import { matchMagnification } from "@lib/vergence/vergence";
@@ -213,7 +213,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     const size = (eye: Eye) => sizeOf(triple.leases[eye].camera);
     const ended = () =>
       !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.")
-      : held.halted ? new ConnectorError("halted", OUTPUT_OFF)
+      : held.halted ? new ConnectorError("halted", held.lease.stoppedBy ? stoppedTitle(held.lease.stoppedBy) : OUTPUT_OFF)
       : null;
     return {
       baselineMm: resolveBaseline(triple.baselineMm),

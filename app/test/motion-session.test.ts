@@ -30,6 +30,7 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
+import { statusView } from "@lib/motion-status";
 import { defineContract } from "@lib/orchestrator/protocol";
 import { OPERATOR, ServerSession } from "@orchestrator/runtime";
 import { createLeaseStatus, followsFully, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession, type MotionSessionOptions } from "@orchestrator/motion-session";
@@ -193,6 +194,7 @@ it("a lease whose first callback throws lets go of all it took", async () => {
 describe("the halt rule of a motion session", () => {
   const [l, r] = [{ x: 1, y: 0 }, { x: 2, y: 0 }], target = { volts: l }, PAIR = { volts: [l, r] as [typeof l, typeof r] };
   type Options = Partial<MotionSessionOptions>;
+  const STALLED = "Stopped: the app stalled. Steer to resume.";
 
   /** A session on the real node; `aim` sends the pair, as an app does. */
   async function opened(options: Options = {}) {
@@ -207,7 +209,7 @@ describe("the halt rule of a motion session", () => {
     let session!: MotionSession;
     const aim = vi.fn((_eyes: readonly ("L" | "R")[]) => void session?.follow("both", PAIR));
     const open = async () => {
-      session = openMotionLease({ owner: "test", triple: {} as never, aim, outputOff: status.halted, ...options });
+      session = openMotionLease({ owner: "test", triple: {} as never, aim, showHalt: status.halted, ...options });
       await settle();
     };
     await open();
@@ -314,17 +316,32 @@ describe("the halt rule of a motion session", () => {
   });
 
   it("a stop of the planner's own ends the servos, and only a command links them again", async () => {
-    const shown: unknown[] = [], halted = vi.fn();
-    const t = await opened({ halted, stands: (status) => void shown.push(status?.kind ?? null) });
+    const shown: (string | null)[] = [], halted = vi.fn();
+    const t = await opened({ halted, stands: (status) => void shown.push(status && statusView(status).title) });
     for (const eye of ["L", "R"] as const) t.session.drive(eye, `servo/${eye}`);
     expect(t.linked()).toBe("LR");
     t.stale();
-    expect([t.session.halted, halted.mock.calls, shown.at(-1)]).toEqual([true, [[true]], "waiting"]);
+    expect([t.session.halted, halted.mock.calls, shown.at(-1)]).toEqual([true, [[true]], STALLED]);
+    expect(t.status.current()).toMatchObject({ state: "fault", text: "halted", title: STALLED });
     await t.recalibrate();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect([t.linked(), t.sent()]).toEqual(["", ""]);
     t.session.steerable("L");
     expect([t.linked(), t.stands(), shown.at(-1)]).toEqual(["L", "R", null]);
+    expect(t.status.current()).toBeNull();
+    await t.session.release();
+  });
+
+  it("the drivers going off take the place of a stop of the planner's own, not the other way round", async () => {
+    let stands: string | null = null;
+    const t = await opened({ stands: (status) => void (stands = status && statusView(status).title) });
+    t.stale();
+    await t.off();
+    expect([stands, t.status.current()?.kind]).toEqual(["Mirror output is off", "halted"]);
+    await t.on();
+    t.stale();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect([stands, t.status.current()]).toEqual(["Waiting since the output went off", null]);
     await t.session.release();
   });
 
@@ -388,12 +405,12 @@ describe("the halt rule of a motion session", () => {
   it("keeps halted over accepted calls and other faults", async () => {
     let now = 0;
     const status = createLeaseStatus("test", () => {}, () => now);
-    status.halted(true);
+    status.halted({ kind: "halted" });
     now = 10_000;
     status.run("Track", () => {});
     status.fault({ source: "actuation", kind: "refused", detail: "off" });
     expect(status.current()?.kind).toBe("halted");
-    status.halted(false);
+    status.halted(null);
     expect(status.current()).toBeNull();
   });
 });

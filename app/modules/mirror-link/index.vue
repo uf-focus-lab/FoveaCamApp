@@ -25,6 +25,7 @@ import { chipGridDecoderCells } from "@lib/chip-grid-geometry";
 import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { pointInDecoderCell } from "@lib/decoder-psf";
 import type { Pos } from "@lib/eyes";
+import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -632,6 +633,8 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
       return reason
         ? { text: `off — ${reason.text}`, tone: "warn", title: reason.title }
         : { text: "off", tone: "muted", title: vergenceHint.value };
+    const halt = telemetry.scan_blocked;
+    if (halt && isHalt(halt)) return { text: halt.text, tone: "warn", title: halt.title };
     const score = (m: { score: number } | null): string =>
       m ? m.score.toFixed(2) : "—";
     const scores = `L ${score(telemetry.vergence_places.L)} · R ${score(telemetry.vergence_places.R)}`;

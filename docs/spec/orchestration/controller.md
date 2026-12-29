@@ -812,13 +812,15 @@ eyes can take, waits for both. **A standing eye takes no scan, visit or follow; 
 exposure moves nothing and is not checked. Named limits: a command during a lost link can wake its eyes before the
 controller is back, and a lease's own `halt()` lets no eye stand, so a re-send moves it again.
 
-**After a stop of the planner's own an app shows what it shows after a halt once the output is on again**, for the
-output never went off: `waiting` where the mirrors follow by themselves, a servo that is off elsewhere. The servo is
-linked again by the command that wakes its eye; nothing links it by itself.
+**A halt carries its cause, and one title says it in every app.** The node keeps the cause with the standing eye
+(`lease.stoppedBy`): null when the drivers went off, else the kind of the planner's own stop. The drivers take the place
+of a planner's stop, never the other way round. A planner's stop looks as `halted` does and says "Stopped: the app
+stalled. Steer to resume." (`stoppedTitle`), but its status is `waiting`, for the output is on and the next command is
+taken. A servo is linked again by the command that wakes its eye; nothing links it by itself.
 
 While the mirror output is off a session shows `halted`. **What it shows
 follows the output; the mirrors wait for a command**: `halted` goes when the output is on again
-(`outputOff`). The status clears with the first eye that wakes: nothing on screen says that the other still rests.
+(`showHalt`). The status clears with the first eye that wakes: nothing on screen says that the other still rests.
 `halted(on)` reports when both stand, and a session's
 `LeaseStatus` keeps `halted` over every other status until the output is on. Trigger
 sync stays in free-run until then, so the fovea views keep streaming.

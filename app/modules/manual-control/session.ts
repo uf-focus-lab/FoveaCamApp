@@ -224,7 +224,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
   motion = rig.mirrors({
     aim: follow, refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
-    outputOff: motionStatus.halted,
+    showHalt: motionStatus.halted,
     shortfall: (volts) => s.telemetry({ short: eyesShortBy(volts, askedOf(solve(s.state.aim), s.state.pins), planned) }),
   });
   scope.defer(() => {
