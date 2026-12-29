@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // The scan and display settings of both eyes: linking, limits, defaults from the field of
-// view, and what is saved. They outlive a visit: an edit made between a failed opening and
-// the next is still told from what the last one set.
+// view, and what is saved. They outlive a visit and listen for good, so an edit counts at once,
+// also while the app opens or is closed: neither the saved values nor the defaults undo it.
 // spec: docs/spec/application/mirror-link.md#parts
 
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
@@ -10,7 +10,7 @@ import { EYES, type Eye } from "@lib/eyes";
 import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { persistKeys, same, stateKeys } from "@orchestrator/persist-keys";
-import type { Author, ServerSession, SessionDefinition } from "@orchestrator/runtime";
+import type { Author, ServerSession } from "@orchestrator/runtime";
 import { read, update } from "@orchestrator/store-hub";
 import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude } from "./amplitude";
 import { DEFAULT_SCAN_PROFILE, mirrorLink, type EyeDisplayPatch, type EyeDisplayProfile, type ScanMode, type ScanProfile } from "./contract";
@@ -35,14 +35,30 @@ import { clampAutoVergenceTimeout } from "./vergence-timeout";
 const changedEye = (next: Record<Eye, object>, before: Record<Eye, object>): Eye =>
   same(next.L, before.L) && !same(next.R, before.R) ? "R" : "L";
 
+export interface DisplayChange { rectifyChanged: boolean; gainsChanged: boolean }
+
+/** What a visit does with an edit. */
+export interface SettingsVisit {
+  /** Draws and flies the profiles as they are now. */
+  moved(): void;
+  /** Brings the views and the cameras to the displays. */
+  shown(change: DisplayChange): void;
+}
+const NO_VISIT: SettingsVisit = { moved() {}, shown() {} };
+
 export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
-  let publishScanGeometry = (): void => {};
+  let visit = NO_VISIT;
   let scanMaxRates: Record<Eye, number | null> | null = null;
 
-  /** A visit begins: `moved` draws and flies what its edits change. No camera is armed yet. */
-  function enter(moved: () => void): void {
-    publishScanGeometry = moved;
+  /** A visit begins; no camera is armed yet. Answers what lets it go. */
+  function enter(entered: SettingsVisit): () => void {
+    visit = entered;
     scanMaxRates = null;
+    return () => {
+      if (visit !== entered) return;
+      visit = NO_VISIT;
+      scanMaxRates = null;
+    };
   }
 
   /** The scan rate the armed camera of `side` can take. */
@@ -122,7 +138,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
       acceptScanProfiles(splitScanProfiles(next[eye]), by);
     } else acceptScanProfiles(next, by);
     saveScan();
-    publishScanGeometry();
+    visit.moved();
   }
 
   function syncScanProfiles(linked: boolean, source: Eye, by: Author): void {
@@ -131,7 +147,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
       acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profileOf(source)), true), by);
     } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false), by);
     saveScan();
-    publishScanGeometry();
+    visit.moved();
   }
 
   function setScanLinked(linked: boolean, source: Eye, by: Author): void {
@@ -187,8 +203,8 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   const saveScan = () => preferences.save("scan_synced", "scan_profiles", "scan_amp_manual", "zigzag_amp_manual");
   const saveDisplay = () => preferences.save("display_synced", "display_profiles");
 
-  /** Brings the profiles within what the cameras armed since can take. A direct write not seen
-   *  here yet is left to its own watcher. */
+  /** Brings the profiles within what the cameras armed since can take. A direct write not taken
+   *  yet, as while another key of its patch is applied, is left to its own turn. */
   function takeLimits(): void {
     const now = s.state.scan_profiles;
     if (now !== profiles) return;
@@ -203,7 +219,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     } else zigzagAmplitudeManual[side][key] = false;
     acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, s.state.scan_synced), by);
     saveScan();
-    publishScanGeometry();
+    visit.moved();
   }
 
   /** The amplitudes the foveas' field of view gives, where none was set by hand. */
@@ -248,7 +264,7 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
   }
 
   /** Takes both eyes' displays; answers what changed for the cameras and views. */
-  function takeDisplay(profiles: Record<Eye, EyeDisplayProfile>, by: Author): { rectifyChanged: boolean; gainsChanged: boolean } {
+  function takeDisplay(profiles: Record<Eye, EyeDisplayProfile>, by: Author): DisplayChange {
     const before = display;
     setDisplayProfiles(profiles, by);
     saveDisplay();
@@ -274,18 +290,24 @@ export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
     return takeDisplay({ L: profile, R: structuredClone(profile) }, by);
   }
 
-  const watch: SessionDefinition<typeof mirrorLink>["watch"] = {
-    scan_synced(synced, _key, by) {
-      // The same patch may have written the profiles, whose own watcher comes later.
-      syncScanProfiles(synced, readWritten(s.state.scan_profiles).eye, by);
+  const edits: Partial<Record<string, (by: Author) => void>> = {
+    // The same patch may have written the profiles, whose own turn comes later.
+    scan_synced: by => syncScanProfiles(s.state.scan_synced, readWritten(s.state.scan_profiles).eye, by),
+    scan_profiles: by => editScanProfiles(s.state.scan_profiles, by),
+    display_profiles: by => visit.shown(editDisplays(s.state.display_profiles, by)),
+    // Linked eyes share one gain range, unlinked ones have their own.
+    display_synced: by => visit.shown({ ...editDisplays(s.state.display_profiles, by), gainsChanged: true }),
+    auto_vergence_timeout_s() {
+      tell("auto_vergence_timeout_s", clampAutoVergenceTimeout(s.state.auto_vergence_timeout_s));
+      preferences.save("auto_vergence_timeout_s");
     },
-    scan_profiles(written, _key, by) {
-      editScanProfiles(written, by);
-    },
+    decoder_eyes: () => preferences.save("linear_algorithms"),
   };
+  s.onState((key, _value, by) => edits[key]?.(by));
+  void preferences.load();
 
   return {
-    enter, tell, preferences, takeLimits, takeDefaults, limitRate, watch,
+    enter, tell, preferences, takeLimits, takeDefaults, limitRate,
     planFor, editScanProfiles, setScanLinked, resetZigzagAmplitude,
     setDisplayProfiles, editDisplay, editDisplays, saveDisplay,
   };

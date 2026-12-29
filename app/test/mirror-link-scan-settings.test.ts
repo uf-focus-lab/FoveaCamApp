@@ -17,8 +17,9 @@ beforeEach(() => { store.doc = {}; store.writes = 0; });
 function make() {
   const state = structuredClone(mirrorLink.state) as any;
   const telemetry: any = {};
+  const listeners: ((key: string, value: unknown, by: unknown) => void)[] = [];
   const s = {
-    state, onState() {},
+    state, onState: (fn: typeof listeners[number]) => void listeners.push(fn),
     setState: (key: string, value: unknown) => void (state[key] = value),
     telemetry: (patch: object) => void Object.assign(telemetry, patch),
   } as any;
@@ -26,7 +27,8 @@ function make() {
   /** A client's write of one key. */
   const write = (key: string, value: unknown) => {
     state[key] = value;
-    (settings.watch as any)[key](value, key, by);
+    settings.takeLimits();
+    for (const heard of listeners) heard(key, value, by);
     settings.takeLimits();
   };
   return {
@@ -41,6 +43,8 @@ function make() {
   };
 }
 const by = "operator" as any;
+const visit = () => ({ moved: vi.fn(), shown: vi.fn() });
+const preferences = () => JSON.parse(readFileSync(new URL("./fixtures/mirror-link-preferences.json", import.meta.url), "utf8"));
 /** A field of view both ways, as `takeDefaults` is given it. */
 const FOV = [{ x: .02, y: .02 }, { x: .02, y: .02 }];
 
@@ -77,14 +81,14 @@ describe("MirrorLink's settings", () => {
   });
 
   it("edited between a failed opening and the next, keep what was set by hand, also on disk", async () => {
-    const { state, settings } = make();
     const byHand = { zigzag_amp_x: 1.7, zigzag_amp_y: 1.2 };
     store.doc = {
       scan_profiles: { L: byHand, R: byHand },
       zigzag_amp_manual: { L: { zigzag_amp_x: true, zigzag_amp_y: false }, R: { zigzag_amp_x: true, zigzag_amp_y: false } },
     };
+    const { state, settings, write } = make();
     const open = async () => {
-      settings.enter(() => {});
+      settings.enter(visit());
       await settings.preferences.load();
       settings.takeDefaults(FOV);
       settings.preferences.flush();
@@ -94,9 +98,7 @@ describe("MirrorLink's settings", () => {
     expect([state.scan_profiles.L.zigzag_amp_x, preset === 1.2]).toEqual([1.7, false]);
 
     const { L, R } = state.scan_profiles;
-    state.scan_profiles = { L: { ...L, scan_hz: 20, zigzag_amp_y: .9 }, R: { ...R, scan_hz: 20, zigzag_amp_y: .9 } };
-    settings.enter(() => {});
-    settings.watch!.scan_profiles!(state.scan_profiles, "scan_profiles", by);
+    write("scan_profiles", { L: { ...L, scan_hz: 20, zigzag_amp_y: .9 }, R: { ...R, scan_hz: 20, zigzag_amp_y: .9 } });
     await open();
     for (const profile of [state.scan_profiles.R, store.doc.scan_profiles.R])
       expect(profile).toMatchObject({ zigzag_amp_x: 1.7, zigzag_amp_y: .9, scan_hz: 20 });
@@ -104,8 +106,52 @@ describe("MirrorLink's settings", () => {
     expect(store.doc).toMatchObject({ zigzag_amp_manual: { L: all, R: all }, scan_amp_manual: false });
   });
 
+  it.each([
+    ["a gain", "display_profiles", (now: any) => ({ ...now, L: { ...now.L, preview_gain: 6.5 } }), "display_profiles"],
+    ["an amplitude", "scan_profiles", (now: any) => ({ ...now, L: { ...now.L, scan_amp: .77 } }), "scan_profiles"],
+    ["Verge", "verge", () => .3, null],
+    ["the Auto Vergence time", "auto_vergence_timeout_s", () => 7, "auto_vergence_timeout_s"],
+    ["a decoder's algorithm", "decoder_eyes", (now: any) => ({ ...now, L: { ...now.L, algorithm: "original" } }), "linear_algorithms"],
+  ] as const)("hold %s edited while the app opens, before and after they are read", async (_what, key, edit, saved) => {
+    for (const read of [false, true]) {
+      store.doc = { ...preferences(), auto_vergence_timeout_s: 3, linear_algorithms: { L: "adaptive", R: "adaptive" } };
+      const { state, settings, write } = make();
+      settings.enter(visit());
+      if (read) await settings.preferences.load();
+      write(key, edit(state[key]));
+      const taken = structuredClone(state[key]);
+      await settings.preferences.load();
+      settings.takeDefaults(FOV);
+      settings.preferences.flush();
+      const own = (value: any) => key === "scan_profiles" ? value.L.scan_amp : key === "display_profiles" ? value.L.preview_gain : value;
+      expect(own(state[key])).toEqual(own(taken));
+      if (saved === "linear_algorithms") expect(store.doc[saved].L).toBe("original");
+      else if (saved) expect(own(store.doc[saved])).toEqual(own(taken));
+      else expect(store.doc).not.toHaveProperty(key);
+    }
+  });
+
+  it("reach only the visit that is open, once, and are saved once whatever the number of visits", async () => {
+    const { settings, write, state } = make(), first = visit(), second = visit();
+    await settings.preferences.load();
+    const gain = (preview_gain: number) => write("display_profiles", { ...state.display_profiles, L: { ...state.display_profiles.L, preview_gain } });
+    const leave = settings.enter(first);
+    leave();
+    gain(3);
+    write("scan_synced", false);
+    settings.preferences.flush();
+    expect([first.shown.mock.calls.length, first.moved.mock.calls.length, store.writes]).toEqual([0, 0, 1]);
+    settings.enter(second);
+    leave();
+    gain(4);
+    write("scan_synced", true);
+    settings.preferences.flush();
+    expect([first.shown.mock.calls.length, second.shown.mock.calls, second.moved.mock.calls.length, store.writes])
+      .toEqual([0, [[{ rectifyChanged: false, gainsChanged: true }]], 1, 2]);
+  });
+
   it("are read back and written unchanged, every key of them", async () => {
-    const doc = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-preferences.json", import.meta.url), "utf8"));
+    const doc = preferences();
     store.doc = structuredClone(doc);
     const { state, settings, saved } = make();
     await settings.preferences.load();
@@ -218,7 +264,7 @@ describe("MirrorLink's settings", () => {
     settings.limitRate("R", 200);
     scan({ L: { scan_hz: 90 } });
     expect(state.scan_profiles.R.scan_hz).toBeLessThanOrEqual(40);
-    settings.enter(() => {});
+    settings.enter(visit());
     scan({ L: { scan_hz: 90 } });
     expect(state.scan_profiles.R.scan_hz).toBe(90);
   });

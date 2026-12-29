@@ -113,8 +113,8 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
    listed so. Capture and recording keep their own refusals. A
    [patch](orchestrator-protocol.md#patch) is taken while the app opens too, and the visit's `watch` applies it; what was written while the app opened holds once it is ready.
-   **An app that loads or derives state while it opens calls `rig.watch` first**: its watchers then take every
-   write at once, so what the opening sets does not undo an edit (MirrorLink).
+   **What loads saved state listens for good, outside the visit**, so that loading does not undo an edit
+   (`persistState`; MirrorLink's settings).
    A capture keeps raw stacks, or what the `shot` of `rig.files` gives it, such as the mirror poses.
    `rig.files` is for captures of the triple `rig.cameras()` gave. An app that captures other cameras
    serves its own file commands, and these go before the kit's: Extrinsic, whose
@@ -141,7 +141,6 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `rig` gives | |
 |---|---|
 | `cameras()` | The calibrated triple; null when it is missing, the reason told |
-| `watch(watchers)` | State writes from then on, first those the opening missed; instead of the visit's `watch` |
 | `graph()` | The visit's stream graph |
 | `mirrors(options)` | The motion lease of both mirrors ([motion session](controller.md#motion-session)) |
 | `files(options)` | Lets the capture and recording commands work: the raw stacks' `note`, the `center` picture, the `shot` a capture keeps (raw stacks without it) |

@@ -1243,8 +1243,10 @@ Ending the loop first writes `verge`/`v_shift` to the state and folds `pan` into
 unchanged (§auto-vergence).
 
 **A command sent while the app opens or closes is refused with `not_ready`**, but for the captures' and recordings'
-own answers. An edit made while it opens holds: MirrorLink's watchers take it at once (`rig.watch`), before the
-saved settings, the defaults from the lenses and the cameras' gains are filled in. The page sends no command
+own answers. An edit made while it opens holds: the scan and display settings outlive a visit and listen for good,
+so the saved values, the defaults from the lenses and the cameras' gains leave it alone. They are read when the
+app's process starts. An edit made before that read ends holds with its whole group, both eyes' scan profiles or
+displays, whose other saved values are then not applied. While the app closes an edit is saved but reaches no camera. The page sends no command
 before `ready`, only edits, and what would send one shows it: the mirror pads, the checker capture, the link buttons
 and the display toggles are off, titled "Waiting for the cameras"; so are the Snake's amplitude sliders, edits
 included, for their right-click asks the session for the preset; and a click on a fovea picture opens no inspector.
