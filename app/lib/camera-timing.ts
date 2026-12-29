@@ -10,7 +10,7 @@
 // the next exposure (`TriggerOverlap = ReadOut`). Pure over a `Camera`-shaped
 // timing seam, so it unit-tests with a fake. The trigger mode itself
 // (TriggerMode/Source, the strobe line) is programmed by
-// `enableHardwareTrigger`; `holdTriggeredCameras` composes both.
+// `armTrigger`; `holdTriggeredCameras` composes both.
 // spec: docs/spec/application/mirror-link.md#exposure-windows
 
 import { errorLine } from "./util/errors.js";
@@ -174,7 +174,7 @@ function allowReadoutOverlap(cam: TimingCamera): void {
 
 /**
  * Override the camera's timing for a TRIGGERED scan, AFTER the trigger mode is
- * on (`enableHardwareTrigger` — whose `arv_camera_set_trigger` resets
+ * on (`armTrigger` — whose `arv_camera_set_trigger` resets
  * TriggerActivation to RisingEdge, so this runs second):
  *
  * 1. `exposure_auto = Off` (an auto exposure would fight every write), then
@@ -223,7 +223,7 @@ export function applyTriggeredTiming(
  * a Timed exposure is writable again), then TriggerActivation and
  * TriggerOverlap, then the two-sided exposure write around the frame rate (the
  * ceiling moves with the rate), and `exposure_auto` LAST so a `Continuous` mode
- * never re-drives the intermediate writes. Run BEFORE `disableHardwareTrigger`.
+ * never re-drives the intermediate writes. Run BEFORE `disarmTrigger`.
  *
  * Best-effort PER FEATURE: every write runs in its own `try`, so one refused
  * node (a lease mid-release, a model quirk) never skips the rest.

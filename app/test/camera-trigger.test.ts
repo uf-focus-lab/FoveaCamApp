@@ -13,9 +13,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
-  disableHardwareTrigger,
-  enableHardwareTrigger,
-  enableSoftwareTrigger,
+  armTrigger,
+  disarmTrigger,
   readTriggerConfig,
   runFree,
 } from "@orchestrator/camera-trigger";
@@ -75,10 +74,10 @@ function makeFakeLease(
 const strobeWrites = (writes: string[]) =>
   writes.slice(writes.findIndex((w) => w.startsWith("setTrigger=")) + 1);
 
-describe("enableHardwareTrigger", () => {
+describe("armTrigger", () => {
   it("triggers on Line3 and programs the Line2 ExposureActive strobe through reconfigure", async () => {
     const { lease, raw, camera, writes } = makeFakeLease();
-    const result = await enableHardwareTrigger(lease);
+    const result = await armTrigger(lease);
     expect(raw.reconfigure).toHaveBeenCalledTimes(1);
     // setTrigger takes the SOURCE (arv_camera_set_trigger semantics — Aravis
     // sets TriggerMode/TriggerSelector itself). Passing "FrameStart" is wrong;
@@ -102,7 +101,7 @@ describe("enableHardwareTrigger", () => {
 
   it("selects the strobe line BEFORE its line-scoped writes (LineMode/LineSource/LineInverter)", async () => {
     const { lease, writes } = makeFakeLease();
-    await enableHardwareTrigger(lease);
+    await armTrigger(lease);
     expect(strobeWrites(writes)).toEqual([
       "LineSelector=Line2",
       "LineMode=Output",
@@ -113,7 +112,7 @@ describe("enableHardwareTrigger", () => {
 
   it("forces LineMode=Input on a bidirectional (Line2) trigger line before selecting it", async () => {
     const { lease, writes } = makeFakeLease();
-    await enableHardwareTrigger(lease, { triggerSource: "Line2", lineSelector: "Line1" });
+    await armTrigger(lease, { triggerSource: "Line2", lineSelector: "Line1" });
     expect(writes.slice(0, 3)).toEqual([
       "LineSelector=Line2",
       "LineMode=Input",
@@ -123,7 +122,7 @@ describe("enableHardwareTrigger", () => {
 
   it("writes LineInverter through the boolean setter, never the string one", async () => {
     const { lease, camera } = makeFakeLease();
-    await enableHardwareTrigger(lease);
+    await armTrigger(lease);
     expect(camera.setFeatureBool).toHaveBeenCalledTimes(1);
     expect(camera.setFeatureBool).toHaveBeenCalledWith("LineInverter", true);
     expect(camera.setFeature).not.toHaveBeenCalledWith("LineInverter", expect.anything());
@@ -131,14 +130,14 @@ describe("enableHardwareTrigger", () => {
 
   it("writes LineInverter=false through the boolean setter when asked", async () => {
     const { lease, camera } = makeFakeLease();
-    await enableHardwareTrigger(lease, { lineInverter: false });
+    await armTrigger(lease, { lineInverter: false });
     expect(camera.setFeatureBool).toHaveBeenCalledWith("LineInverter", false);
     expect(camera.setFeature).not.toHaveBeenCalledWith("LineInverter", expect.anything());
   });
 
   it("falls back to the string setter on a binding without setFeatureBool", async () => {
     const { lease, writes } = makeFakeLease({ boolWriter: false });
-    const result = await enableHardwareTrigger(lease);
+    const result = await armTrigger(lease);
     expect(writes.at(-1)).toBe("LineInverter=true");
     expect(result).toEqual({ lineInverter: null });
   });
@@ -148,7 +147,7 @@ describe("enableHardwareTrigger", () => {
     camera.setFeatureBool.mockImplementation(() => {
       throw new Error("[LineInverter] Not writable\nmore");
     });
-    const result = await enableHardwareTrigger(lease);
+    const result = await armTrigger(lease);
     expect(result.lineInverter).toBe("[LineInverter] Not writable");
     expect(camera.setTrigger).toHaveBeenCalledWith("Line3");
   });
@@ -161,14 +160,14 @@ describe("enableHardwareTrigger", () => {
         throw new Error("[LineInverter:ArvGcBoolean] Not a ArvGcString\nmore");
       base(name, value);
     });
-    const result = await enableHardwareTrigger(lease);
+    const result = await armTrigger(lease);
     expect(result.lineInverter).toBe("[LineInverter:ArvGcBoolean] Not a ArvGcString");
     expect(camera.setTrigger).toHaveBeenCalledWith("Line3");
   });
 
   it("keeps the opto pair selectable as a bench fallback (inverter is the caller's call)", async () => {
     const { lease, camera, writes } = makeFakeLease();
-    await enableHardwareTrigger(lease, {
+    await armTrigger(lease, {
       triggerSource: "Line0",
       lineSelector: "Line1",
       lineInverter: false,
@@ -188,7 +187,7 @@ describe("enableHardwareTrigger", () => {
   it("refuses one line as both trigger and strobe", async () => {
     const { lease, raw } = makeFakeLease();
     await expect(
-      enableHardwareTrigger(lease, { triggerSource: "Line2", lineSelector: "Line2" }),
+      armTrigger(lease, { triggerSource: "Line2", lineSelector: "Line2" }),
     ).rejects.toThrow("both Line2");
     expect(raw.reconfigure).not.toHaveBeenCalled();
   });
@@ -197,7 +196,7 @@ describe("enableHardwareTrigger", () => {
     const { lease, camera } = makeFakeLease({
       triggerSourceOptions: ["Line0", "Software"],
     });
-    await expect(enableHardwareTrigger(lease)).rejects.toThrow(
+    await expect(armTrigger(lease)).rejects.toThrow(
       "TriggerSource 'Line3' not offered by this camera (options: Line0, Software)",
     );
     expect(camera.setTrigger).not.toHaveBeenCalled();
@@ -208,7 +207,7 @@ describe("enableHardwareTrigger", () => {
     const { lease, camera } = makeFakeLease({
       triggerSourceOptions: ["Line0", "Line2", "Line3", "Software"],
     });
-    await enableHardwareTrigger(lease);
+    await armTrigger(lease);
     expect(camera.setTrigger).toHaveBeenCalledWith("Line3");
   });
 
@@ -217,16 +216,16 @@ describe("enableHardwareTrigger", () => {
     camera.setTrigger.mockImplementation(() => {
       throw new Error("TriggerMode not writable");
     });
-    await expect(enableHardwareTrigger(lease)).rejects.toThrow(
+    await expect(armTrigger(lease)).rejects.toThrow(
       "TriggerMode not writable",
     );
   });
 });
 
-describe("enableSoftwareTrigger", () => {
+describe("a software source", () => {
   it("uses the Software source and still programs the Line2 strobe", async () => {
     const { lease, camera, writes } = makeFakeLease();
-    await enableSoftwareTrigger(lease);
+    await armTrigger(lease, { triggerSource: "Software" });
     expect(camera.setTrigger).toHaveBeenCalledWith("Software");
     // No line to force to Input for a software source.
     expect(writes).toEqual([
@@ -266,20 +265,29 @@ describe("runFree", () => {
   });
 });
 
-describe("disableHardwareTrigger", () => {
+describe("disarmTrigger", () => {
   it("clears triggers through reconfigure (back to free-run)", async () => {
     const { lease, raw, camera } = makeFakeLease();
-    await disableHardwareTrigger(lease);
+    await disarmTrigger(lease);
     expect(raw.reconfigure).toHaveBeenCalledTimes(1);
     expect(camera.clearTriggers).toHaveBeenCalledTimes(1);
     expect(camera.setTrigger).not.toHaveBeenCalled();
+  });
+
+  it("tries twice, and only then says why", async () => {
+    const { lease, camera } = makeFakeLease();
+    camera.clearTriggers.mockImplementationOnce(() => { throw new Error("busy"); });
+    await expect(disarmTrigger(lease)).resolves.toBeUndefined();
+    camera.clearTriggers.mockImplementation(() => { throw new Error("gone"); });
+    await expect(disarmTrigger(lease)).rejects.toThrow("gone");
+    expect(camera.clearTriggers).toHaveBeenCalledTimes(4);
   });
 });
 
 describe("readTriggerConfig", () => {
   it("snapshots LineInverter alongside the line config, per-node errors isolated", async () => {
     const { lease } = makeFakeLease();
-    await enableHardwareTrigger(lease);
+    await armTrigger(lease);
     const snap = readTriggerConfig(lease);
     expect(snap.LineSelector).toBe("Line2");
     expect(snap.LineSource).toBe("ExposureActive");
@@ -314,12 +322,23 @@ describe("strobe lines after triggering", () => {
   it("puts Line2 back as it was free-running when the trigger is disabled", async () => {
     const left = lineCamera("left", { mode: "Input", source: "Off", inverted: false });
     const right = lineCamera("right", { mode: "Output", source: "ExposureActive", inverted: true });
-    for (const { lease } of [left, right]) await enableHardwareTrigger(lease);
+    for (const { lease } of [left, right]) await armTrigger(lease);
     expect(left.lines.Line2).toEqual({ LineMode: "Output", LineSource: "ExposureActive", LineInverter: "true" });
-    for (const { lease } of [left, right]) await disableHardwareTrigger(lease);
+    for (const { lease } of [left, right]) await disarmTrigger(lease);
     expect(left.lines.Line2).toEqual({ LineMode: "Input", LineSource: "Off", LineInverter: "false" });
     expect(right.lines.Line2).toEqual({ LineMode: "Output", LineSource: "ExposureActive", LineInverter: "true" });
     expect(left.global.LineSelector).toBe("Line3");
+  });
+
+  it("keeps the record of a line that did not go back", async () => {
+    const { lease, lines } = lineCamera("locked", { mode: "Input", source: "Off", inverted: false });
+    await armTrigger(lease);
+    const { setFeature } = lease.camera;
+    lease.camera.setFeature = (name, value) => { if (name === "LineMode") throw new Error("locked"); setFeature(name, value); };
+    await expect(disarmTrigger(lease)).rejects.toThrow("Strobe lines not restored: Line2 LineMode: locked");
+    lease.camera.setFeature = setFeature;
+    await disarmTrigger(lease);
+    expect(lines.Line2.LineMode).toBe("Input");
   });
 
   it("remembers the free-run lines for the crash path until they are restored", async () => {
@@ -328,13 +347,13 @@ describe("strobe lines after triggering", () => {
     keepTriggerLines({ remember: (serial, snapshot) => kept.set(serial, snapshot), forget: serial => kept.delete(serial) });
     try {
       const left = lineCamera("left-crash", { mode: "Input", source: "Off", inverted: false });
-      await enableHardwareTrigger(left.lease);
+      await armTrigger(left.lease);
       const snapshot = kept.get("left-crash") as Parameters<typeof restoreTriggerLines>[1];
       expect(snapshot.lines.Line2).toEqual({ mode: "Input", source: "Off", inverted: false });
       // A new process opening the stranded camera.
       expect(restoreTriggerLines(left.lease.camera, snapshot)).toEqual([]);
       expect(left.lines.Line2.LineMode).toBe("Input");
-      await disableHardwareTrigger(left.lease);
+      await disarmTrigger(left.lease);
       expect(kept.has("left-crash")).toBe(false);
     } finally {
       keepTriggerLines({ remember() {}, forget() {} });

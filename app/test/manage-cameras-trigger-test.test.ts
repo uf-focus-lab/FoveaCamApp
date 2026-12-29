@@ -63,14 +63,9 @@ it("a leg that throws fails, is reported and still runs free", async () => {
   expect(log.slice(-2)).toEqual(["warning: A hardware leg: no Line3", "free run"]);
 });
 
-it("tries free run twice before it says that the preview is frozen", async () => {
-  let refusals = 1;
-  const freeRun = vi.fn(async () => { if (refusals-- > 0) throw new Error("busy"); });
-  expect((await test({ freeRun, hardware: null })).log).toEqual(["software"]);
-  expect(freeRun).toHaveBeenCalledTimes(2);
-  refusals = Infinity;
+it("says that the preview is frozen when free run does not come back", async () => {
+  const freeRun = async () => { throw new Error("busy"); };
   expect((await test({ freeRun, hardware: null })).log.at(-1)).toMatch(/^error: A may be stuck in trigger mode .*busy/);
-  expect(freeRun).toHaveBeenCalledTimes(4);
 });
 
 it("says what a failure means, the software path first", () => {

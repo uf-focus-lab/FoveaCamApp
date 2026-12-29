@@ -396,7 +396,7 @@ the session ends.
 **Engage sequence** (each step gates the next; a disengage/idle racing an in-flight
 engage reverts it via an epoch counter):
 
-1. `enableHardwareTrigger(leases.L)` then `.R` — any failure best-effort disables BOTH
+1. `armTrigger(leases.L)` then `.R` — any failure best-effort disables BOTH
    sides, publishes `trigger_blocked: "engage failed: …"`, and stays disengaged.
 2. Budget = `pairTriggerBudget` over both fovea config docs (exposure-authoritative)
    + camera-reported readout floor + the triple's `settleTimeUs`.
@@ -411,7 +411,7 @@ engage reverts it via an epoch counter):
    restarts the exposure live.
 
 **Disengage** (intent off / controller detach or replacement / session idle): exposure
-cancel → config-doc unsubscribe → best-effort `disableHardwareTrigger` on both leases →
+cancel → config-doc unsubscribe → best-effort `disarmTrigger` on both leases →
 telemetry `trigger: null`. On CONTROLLER DETACH the intent stays latched: cameras
 return to free-run, `trigger_blocked` names the reason, and the retry tick re-engages on
 the next enabled controller.
@@ -428,9 +428,8 @@ reason and the check (`triggerFaultMessage`, e.g. `hardware trigger fault:
 every capture failed ("Exposure Timeout") — no camera exposures; check trigger wiring.
 Restoring free-run.`), then DISENGAGES back to free-run (the serialized disengage, so
 the cameras are restored and the views recover instead of freezing). `trigger_blocked`
-carries the compact `triggerFaultBlocked` reason (the tray error holds the detail);
-the disengage suppresses its own warning (`warn=false`) so the reason is not
-triple-surfaced. NO-FLAP: the intent stays latched but a FAULT latch
+carries the compact `triggerFaultBlocked` reason (the tray error holds the detail).
+NO-FLAP: the intent stays latched but a FAULT latch
 (`triggerFaultLatched`) blocks the retry tick from re-engaging — a faulted engage must
 not thrash the leases. The latch CLEARS on intent off→on (the user re-arms after
 fixing the wiring); it is not cleared by a
@@ -438,7 +437,7 @@ bare disengage.
 
 The ACTIVE counterpart lives in **manage-cameras** (`testTrigger`, no separate spec
 file): the Fovea Pair panel's **Trigger** test fires a SOFTWARE trigger
-(`enableSoftwareTrigger` — `TriggerSource=Software` + `camera.softwareTrigger()`) then,
+(`armTrigger` with `TriggerSource=Software` + `camera.softwareTrigger()`) then,
 if a controller is connected and the mirrors are free, ONE hardware pulse per camera:
 the test leases both mirrors, holds them where they are, and sends
 `motion.expose({cameras: [role], pulseUs})` with `pulseUs = max(exposure µs, 5000)`,
@@ -458,7 +457,7 @@ trigger INPUT chain only (MCU→Line3→exposure→frame); the strobe RETURN lin
 (Line2→MCU) is only proven by a live trigger-sync engage (strobe edges in the
 exposure records).
 
-**Teardown invariant.** `disableHardwareTrigger` rides `lease.reconfigure()`, so the
+**Teardown invariant.** `disarmTrigger` rides `lease.reconfigure()`, so the
 disengage of a closing app is AWAITED once its files are finished, strictly BEFORE
 `releaseLeases` — a released lease has no live handle to reconfigure, and a camera left
 in trigger mode has a frozen free-run feed. The engage gate (`triggerEngageAllowed`)
@@ -476,6 +475,8 @@ TriggerMode does not go off under TriggerWidth, TriggerOverlap Off while a trigg
 still armed, then TriggerMode Off. The camera is read back, and one that stays otherwise fails the
 start with its serial and the setting ("Camera 24044020 does not run free: …"). A session that
 wants triggers writes lines, source, exposure mode and overlap when it arms.
+Trigger-sync arms without `holdTriggeredCameras`: that hold writes back the exposure it
+first saw, which would undo an exposure edited while the sync is engaged.
 
 **Trigger mode and the running feed.** A camera's trigger mode changes only while
 its acquisition is stopped: the native camera stops a running acquisition, writes the
@@ -483,9 +484,9 @@ mode and starts it again (`Arv::Camera::set_trigger` / `clear_triggers`), so a s
 costs a frame or two. A mode written during a triggered exposure reads back as written,
 yet the camera may deliver no more frames.
 
-**Strobe lines.** `enableHardwareTrigger` reads the strobe line (and a
+**Strobe lines.** `armTrigger` reads the strobe line (and a
 bidirectional trigger line) as the camera had it free-running before it
-writes Output / ExposureActive; `disableHardwareTrigger` writes it back, so a
+writes Output / ExposureActive; `disarmTrigger` writes it back, so a
 camera whose Line2 was an input is an input again after any app that
 triggered it. The registry keeps the snapshot in the store
 (`camera-trigger-lines/<serial>`) until it is restored: a session that died

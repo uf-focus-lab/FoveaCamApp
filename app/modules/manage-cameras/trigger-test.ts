@@ -74,24 +74,6 @@ export interface TriggerLegs {
 /** Self-test one camera — software leg always, hardware leg iff there is one.
  *  Restores free-run COMPLETELY after each leg, even on throw. */
 export async function testTriggerLegs({ serial, exposureUs, frames, software, hardware, freeRun, report }: TriggerLegs): Promise<TriggerTestVerdict> {
-  /** A camera stuck in trigger mode is the frozen-preview failure class:
-   *  retry the disable once, then report at ERROR naming the consequence. */
-  async function restoreFreeRun(): Promise<void> {
-    let lastErr: unknown;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await freeRun();
-        return;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    report(
-      `${serial} may be stuck in trigger mode — preview frozen; ` +
-        `reset the camera or power-cycle (${firstErrorLine(lastErr, 120)})`,
-      "error",
-    );
-  }
   async function leg(name: string, enable: () => Promise<unknown>, fire: () => unknown) {
     try {
       await enable();
@@ -100,7 +82,10 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
       report(`${serial} ${name} leg: ${err instanceof Error ? err.message : err}`, "warning");
       return "fail";
     } finally {
-      await restoreFreeRun();
+      // A camera stuck in trigger mode is the frozen-preview failure class: name the consequence.
+      await freeRun().catch(err => report(
+        `${serial} may be stuck in trigger mode — preview frozen; ` +
+          `reset the camera or power-cycle (${firstErrorLine(err, 120)})`, "error"));
     }
   }
   const verdict: TriggerTestVerdict = { sw: "skipped", hw: "no-controller" };

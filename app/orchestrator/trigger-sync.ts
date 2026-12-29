@@ -17,8 +17,8 @@ import {
 import type { CalibratedTriple } from "./calibration.js";
 import { cameraConfigPath } from "./camera.js";
 import {
-  disableHardwareTrigger,
-  enableHardwareTrigger,
+  armTrigger,
+  disarmTrigger,
   FOVEA_READOUT_US,
   hasMeasuredFoveaReadout,
   readTriggerConfig,
@@ -84,17 +84,9 @@ function budgetFor(triple: CalibratedTriple): PairTriggerBudget {
 }
 
 async function restore(triple: CalibratedTriple): Promise<void> {
-  for (const eye of eyes) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        await disableHardwareTrigger(triple.leases[eye]);
-        break;
-      } catch (error) {
-        if (attempt === 1)
-          report("trigger-sync", `Failed to restore ${eye} camera free-run: ${firstErrorLine(error, 120)}`, "error");
-      }
-    }
-  }
+  for (const eye of eyes)
+    await disarmTrigger(triple.leases[eye]).catch(error =>
+      report("trigger-sync", `Failed to restore ${eye} camera free-run: ${firstErrorLine(error, 120)}`, "error"));
 }
 
 /** Owns one camera pair's trigger mode for the lifetime of an engagement. */
@@ -173,7 +165,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     try {
       budget = await timeSpan("trigger-sync.engage", async () => {
         for (const eye of eyes) {
-          await enableHardwareTrigger(triple.leases[eye]);
+          await armTrigger(triple.leases[eye]);
           meta[eye] = readTriggerConfig(triple.leases[eye]);
         }
         const armedBudget = budgetFor(triple);

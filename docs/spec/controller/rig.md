@@ -39,7 +39,7 @@ per-process exclusive — `spec/arch/processes.md`).
   Check it against the FLIR GPIO diagram. Line roles follow FLIR's Blackfly S
   GPIO documentation (2026-10-21): Line3 has no output mode, so it is the
   trigger; Line2's output is open drain, so it is the strobe.
-- **Camera programming (host):** `enableHardwareTrigger`
+- **Camera programming (host):** `armTrigger`
   (`app/orchestrator/camera-trigger.ts`) writes, in order:
   `TriggerSource=Line3` (Aravis also sets `TriggerMode=On`,
   `TriggerSelector=FrameStart`, `TriggerActivation=RisingEdge`; Line3 is
@@ -75,7 +75,7 @@ per-process exclusive — `spec/arch/processes.md`).
 - **Opto pair (bench fallback):** Line0/Line1 stay cabled but are not used.
   The opto output (Line1) is open-collector and has the same active-LOW
   shape as Line2, so
-  `enableHardwareTrigger(lease, { triggerSource: "Line0", lineSelector: "Line1" })`
+  `armTrigger(lease, { triggerSource: "Line0", lineSelector: "Line1" })`
   matches `STROBE_ACTIVE_LEVEL` as is; the firmware would also have to
   pulse the opto trigger pins (`Board::camera[].opto_trigger`) instead of
   Line3, which the V0.1 build does not. The opto input wants the MCU pulse

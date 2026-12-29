@@ -37,9 +37,8 @@ import {
 import { read, update, write } from "@orchestrator/store-hub";
 import { report } from "@orchestrator/diagnostics";
 import {
-  disableHardwareTrigger,
-  enableHardwareTrigger,
-  enableSoftwareTrigger,
+  armTrigger,
+  disarmTrigger,
 } from "@orchestrator/camera-trigger";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -383,9 +382,9 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       serial: e.serial,
       exposureUs: safe(() => camera.exposure, 0),
       frames: () => producedFrames(e.serial),
-      software: { enable: () => enableSoftwareTrigger(e.lease), fire: () => camera.softwareTrigger() },
-      hardware: motion && role ? { enable: () => enableHardwareTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
-      freeRun: () => disableHardwareTrigger(e.lease),
+      software: { enable: () => armTrigger(e.lease, { triggerSource: "Software" }), fire: () => camera.softwareTrigger() },
+      hardware: motion && role ? { enable: () => armTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
+      freeRun: () => disarmTrigger(e.lease),
       report: (text, level) => report("trigger-test", text, level),
     });
   }

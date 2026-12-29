@@ -414,7 +414,7 @@ trigger pulse is the exposure. Start holds both foveas with `holdTriggeredCamera
 1. The hold reads frame-rate enable and rate, auto exposure, exposure, gain, trigger
    source, pixel format and the `ExposureMode` / `TriggerActivation` / `TriggerOverlap`
    nodes, refusing a camera whose trigger is already on.
-2. `enableHardwareTrigger(lease)` sets Line3 as the trigger and Line2 as the
+2. `armTrigger(lease)` sets Line3 as the trigger and Line2 as the
    ExposureActive strobe (`LineInverter = true`); a refused LineInverter fails the start.
 3. `applyTriggeredTiming` turns auto exposure and the frame-rate limit off, then sets
    `TriggerWidth` with `LevelHigh`. If the model refuses, it falls back to Timed with

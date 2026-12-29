@@ -85,7 +85,7 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
   controller, and the triple's motion calibration loaded into the motion thread. Any unmet
   reason surfaces on `telemetry.trigger_blocked`.
 - **Engage** (`createTriggerSync`, `@orchestrator/trigger-sync`) serializes on a FIFO op chain so
-  a fast OFF→ON toggle can't interleave enables with in-flight disables: `enableHardwareTrigger` L
+  a fast OFF→ON toggle can't interleave enables with in-flight disables: `armTrigger` L
   then R (revert-on-failure), an epoch guard against disengage-during-await, then one native
   repeating pair exposure on the lease (`cameras: ["L","R"]`, pulse, `afterSettleUs` = the settle
   time, `everyUs` from `pairTriggerBudget`); stopping it cancels the request. A camera timing

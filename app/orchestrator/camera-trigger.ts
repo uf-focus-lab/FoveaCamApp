@@ -47,7 +47,7 @@ export function hasMeasuredFoveaReadout(camera: CameraLease["camera"]): boolean 
  *  firmware would also have to pulse the Line0 pins
  *  (`Board::camera[n].opto_trigger`), which the V0.1 build does not. Verify the names against
  *  `lease.camera.trigger_source_options` on a new camera model
- *  ({@link enableHardwareTrigger} checks it). */
+ *  ({@link armTrigger} checks it). */
 export interface TriggerLines {
   triggerSource?: string;
   lineSelector?: string;
@@ -59,7 +59,7 @@ export interface TriggerLines {
  *  those needs no `LineMode=Input` write. */
 const BIDIRECTIONAL_LINES: ReadonlySet<string> = new Set(["Line2"]);
 
-/** What {@link enableHardwareTrigger} could not program, for the caller's
+/** What {@link armTrigger} could not program, for the caller's
  *  diagnostics. `lineInverter` is the first error line of a failed
  *  `LineInverter` write (null = written). */
 export type HardwareTriggerResult = { lineInverter: string | null };
@@ -211,7 +211,7 @@ export function runFree(camera: CameraLease["camera"]): void {
  * `lease.reconfigure()` so shared-handle mutation stays on the lease's safe
  * path — pipe consumers ride the transient.
  */
-export async function enableHardwareTrigger(
+export async function armTrigger(
   lease: CameraLease,
   {
     triggerSource = "Line3",
@@ -265,34 +265,19 @@ export async function enableHardwareTrigger(
   return result;
 }
 
-/**
- * Trigger self-test flip (manage-cameras §Trigger test): TriggerMode On with
- * `TriggerSource=Software` — the SAME machinery as {@link enableHardwareTrigger}
- * but fired by `camera.softwareTrigger()` instead of a hardware pulse. It
- * exercises the camera → convert-pipe frame path WITHOUT any trigger wiring,
- * so a self-test that flips here, fires software, and sees no frame indicts the
- * camera/stream path — not the trigger cabling (which the hardware leg tests next).
- * Restore with {@link disableHardwareTrigger}.
- */
-export async function enableSoftwareTrigger(lease: CameraLease): Promise<void> {
-  await enableHardwareTrigger(lease, { triggerSource: "Software" });
-}
-
-/** Reverts {@link enableHardwareTrigger} — back to free-run, matching every
- *  other (non-synced) camera, with the lines as they were free-running. */
-export async function disableHardwareTrigger(
-  lease: CameraLease,
-): Promise<void> {
-  const failures: string[] = [];
-  await lease.reconfigure(() => {
+/** Reverts {@link armTrigger}: free run, matching every other (non-synced) camera, with
+ *  the lines as they were free-running. Tries twice; the lines stay recorded until they are back. */
+export async function disarmTrigger(lease: CameraLease): Promise<void> {
+  const disarm = () => lease.reconfigure(() => {
     const { camera } = lease;
     camera.clearTriggers();
     const snapshot = freeRunLines.get(camera.serial);
     if (!snapshot) return;
-    failures.push(...restoreTriggerLines(camera, snapshot));
+    const failures = restoreTriggerLines(camera, snapshot);
+    if (failures.length) throw new Error(`Strobe lines not restored: ${failures.join(", ")}`);
     forgetTriggerLines(camera.serial);
   });
-  if (failures.length) throw new Error(`Strobe lines not restored: ${failures.join(", ")}`);
+  await disarm().catch(disarm);
 }
 
 /** GenICam nodes whose live values name the trigger-sync freeze cause. */

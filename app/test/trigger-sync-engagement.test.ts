@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { LeaseFault } from "@orchestrator/motion-node";
 
 vi.mock("@orchestrator/camera-trigger", () => ({
-  enableHardwareTrigger: async () => {}, disableHardwareTrigger: async () => {}, readTriggerConfig: () => ({}),
+  armTrigger: async () => {}, disarmTrigger: async () => {}, readTriggerConfig: () => ({}),
   hasMeasuredFoveaReadout: () => false, FOVEA_READOUT_US: 0,
 }));
 vi.mock("@orchestrator/camera", () => ({ cameraConfigPath: () => ["cameras"] }));

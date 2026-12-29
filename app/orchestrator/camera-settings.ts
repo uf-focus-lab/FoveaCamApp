@@ -7,7 +7,7 @@ import {
   applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, snapshotTiming, triggeredLimits, UNKNOWN_LIMITS,
   type TimingLimits, type TriggeredTiming,
 } from "@lib/camera-timing";
-import { disableHardwareTrigger, enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "./camera-trigger.js";
+import { armTrigger, disarmTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "./camera-trigger.js";
 import { readGeometry } from "./camera-geometry.js";
 import type { CameraLease } from "./registry.js";
 
@@ -264,7 +264,7 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
       const { camera } = lease;
       if (!triggered.has(side)) {
         triggered.add(side);
-        const { lineInverter } = await enableHardwareTrigger(lease);
+        const { lineInverter } = await armTrigger(lease);
         if (lineInverter) throw new Error(`Strobe LineInverter not written: ${lineInverter}`);
       }
       let timing!: TriggeredTiming;
@@ -301,7 +301,7 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
           await lease.reconfigure(() => void note(restoreCameraSettings(camera, settings)));
         } catch (e) { note([`restore: ${errorLine(e)}`]); }
         if (triggered.delete(side)) {
-          try { await disableHardwareTrigger(lease); }
+          try { await disarmTrigger(lease); }
           catch (e) { note([`trigger off: ${errorLine(e)}`]); }
         }
         const wrong = readbackMismatches(camera, settings);
