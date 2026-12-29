@@ -557,6 +557,20 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.stop();
   });
 
+  it("ends the tour when the planner stops by itself, and only a Start flies again", async () => {
+    const lease = fakeLease(), { deps, last } = rig(lease), session = new RollingSession(deps);
+    await session.start(rigTargets());
+    await toured();
+    const sent = lease.attempts;
+    lease.fault({ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" } as LeaseFault);
+    await vi.waitFor(() => expect(last()).toMatchObject({ phase: "idle", fault: "waiting" }));
+    expect(session.update(rigTargets()).ok).toBe(false);
+    expect(lease.attempts).toBe(sent);
+    expect(await session.start(rigTargets())).toEqual({ ok: true });
+    expect([last().fault, lease.attempts]).toEqual([null, sent + 1]);
+    await session.stop();
+  });
+
   it("refuses a first start without a controller and lets the next one fly", async () => {
     const { deps, last } = rig(fakeLease());
     let gone = true;

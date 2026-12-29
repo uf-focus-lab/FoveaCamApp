@@ -681,7 +681,7 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - Every accepted command energizes the drivers if they are not on; a command
   that throws leaves them as they were. A refused ENABLE arrives as an
   actuation fault `{source: "actuation", kind: "refused"}`.
-- `endsPrograms(fault)` (`motion-session.ts`) names the faults that cleared every program: the
+- `endsPrograms(fault)` (`motion-node.ts`) names the faults that cleared every program: the
   actuation faults `halted` and `closed`, the planner faults `closed` and `hostStale`.
 - Planner refusals from rest throw with the planner's `code` and `lane`; later
   refusals arrive as planner faults. `limits()` gives each lane's
@@ -800,7 +800,7 @@ eyes that do not stand. From it follows:
 
 | | |
 |---|---|
-| Output off, a disarm, a lost link | both eyes stand |
+| Output off, a disarm, a lost link, a stop of the planner's own (`hostStale`, `closed`) | both eyes stand |
 | Opening (`acquire`) | a command to its eyes, if the output is permitted |
 | `steerable(eye)` | **the command**: with the output on and the controller there it wakes the eye, which gets its target again |
 | `follow`, a re-send after a calibration or a reconnect | only send, and wake nobody. What `aim` reaches reads `halted`, never `steerable` |
@@ -810,8 +810,11 @@ eyes that do not stand. From it follows:
 Steering L moves L alone (Split Tracking, Manual Control, a trim in MirrorLink); a direction, which only both
 eyes can take, waits for both. **A standing eye takes no scan, visit or follow; Start names its eyes.** An
 exposure moves nothing and is not checked. Named limits: a command during a lost link can wake its eyes before the
-controller is back, and a halt of the stream itself (`hostStale`, a lease's own `halt()`) lets no eye stand, so a
-re-send moves it again.
+controller is back, and a lease's own `halt()` lets no eye stand, so a re-send moves it again.
+
+**After a stop of the planner's own an app shows what it shows after a halt once the output is on again**, for the
+output never went off: `waiting` where the mirrors follow by themselves, a servo that is off elsewhere. The servo is
+linked again by the command that wakes its eye; nothing links it by itself.
 
 While the mirror output is off a session shows `halted`. **What it shows
 follows the output; the mirrors wait for a command**: `halted` goes when the output is on again

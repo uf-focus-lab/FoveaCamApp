@@ -65,6 +65,11 @@ export type ActuationRefusal = {
 };
 
 export type LeaseFault = MotionFault | ActuationRefusal;
+
+/** The fault cleared every program: both eyes stand until a command names them. */
+export function endsPrograms({ source, kind }: LeaseFault): boolean {
+  return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
+}
 export type LaneLimits = MotionProbe["lanes"][number]["limits"];
 
 type ProbeMaxima = {
@@ -122,7 +127,7 @@ export interface AcquireOptions {
 export interface MotionLease {
   readonly owner: string;
   readonly eyes: readonly Lane[];
-  /** Every eye of the lease stands: the drivers went off, and no command named one since. */
+  /** Every eye of the lease stands: the drivers went off or the planner stopped by itself, and no command named one since. */
   readonly halted: boolean;
   /** Of `eye`, what a send reaches: the eyes that do not stand. */
   moving(eye: Eye): readonly Lane[];
@@ -297,6 +302,7 @@ export class MotionNode {
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
     motion.onFault(fault => {
       if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
+      if (endsPrograms(fault)) this.stand();
       this.judge(); // the planner may have stopped an eye by itself
       this.faultListeners.forEach(cb => cb(fault));
     });
@@ -612,8 +618,12 @@ export class MotionNode {
     }
   }
 
-  private refuse(kind: ActuationRefusal["kind"], detail: string): void {
+  private stand(): void {
     for (const eye of LANES) this.standing.add(eye);
+  }
+
+  private refuse(kind: ActuationRefusal["kind"], detail: string): void {
+    this.stand();
     this.judge();
     const refusal: ActuationRefusal = { source: "actuation", kind, detail };
     this.faultListeners.forEach(cb => cb(refusal));

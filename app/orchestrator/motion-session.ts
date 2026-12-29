@@ -12,7 +12,7 @@
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration, Eye as EyeOrBoth, Shortfall, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
-import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
+import { endsPrograms, motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, isShort, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
@@ -151,7 +151,8 @@ export interface MotionSession {
   readonly calibrated: boolean;
   /** Calibrated with a connected controller bound: a follow can be planned. */
   readonly aimable: boolean;
-  /** Both eyes stand: the drivers went off (switched off, disarmed, or the controller gone) and nothing steered since. */
+  /** Both eyes stand: the drivers went off (switched off, disarmed, or the controller gone) or the planner stopped by itself
+   *  (`hostStale`), and nothing steered since. */
   readonly halted: boolean;
   /** **A command names `eye`, both without one: it wakes them**, and each eye it wakes gets its target again.
    *  False while the output is off or the controller gone. What `aim` reaches reads `halted` instead. */
@@ -249,7 +250,7 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
     opts.halted?.(halted);
   };
   undo.push(lease.onFault(f => {
-    if (f.source !== "actuation" || f.kind === "refused") return;
+    if (!endsPrograms(f)) return;
     lost = f.kind === "closed";
     changed();
   }));
@@ -332,11 +333,6 @@ export const haltReason = (status: StatusView) => linkLost(status) ? `${LINK_LOS
 /** Why `follow` cannot run, from what the app publishes; null = it can. */
 export function followBlock({ ready, motion_status }: { ready: boolean; motion_status: StatusView | null }): string | null {
   return !ready ? "The app is not ready." : motion_status?.kind === "halted" ? haltReason(motion_status) : null;
-}
-
-/** The fault cleared every program: nothing plays until a lease asks again. */
-export function endsPrograms({ source, kind }: LeaseFault): boolean {
-  return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
 }
 
 export function leaseFaultStatus(f: LeaseFault): MotionStatus {

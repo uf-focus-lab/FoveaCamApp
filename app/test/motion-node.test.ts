@@ -590,6 +590,7 @@ describe("MotionNode refusals and records", () => {
     at(6, () => lease.judge());
     at(0, () => motion().emitFault(plannerFault({ lane: null, kind: "hostStale" })));
     expect(told).toEqual([3, 4, 5, 0, 6, 0]);
+    lease.wake("both");
     at(6, () => lease.judge());
     await node.operator(false);
     expect(told.at(-1)).toBe(0);

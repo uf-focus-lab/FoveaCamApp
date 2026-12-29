@@ -11,7 +11,7 @@ import type { ExposureRecord, MotionProbe, Visit, VisitsOptions } from "core/Mot
 import type { MultiTrackResult } from "core/Tracker";
 import { Protocol } from "core/Controller";
 import { guarded, report, type ReportLevel } from "@orchestrator/diagnostics";
-import type { LeaseFault, MotionLease, NativeTrackSource } from "@orchestrator/motion-node";
+import { endsPrograms, type LeaseFault, type MotionLease, type NativeTrackSource } from "@orchestrator/motion-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { hostNowNs } from "@orchestrator/time-align";
 import {
@@ -891,7 +891,7 @@ export class RollingSession {
   }
 
   private faulted(fault: LeaseFault) {
-    if (fault.source === "actuation" && fault.kind !== "refused") return this.halted();
+    if (endsPrograms(fault)) return this.halted();
     const name = fault.source === "planner" || fault.kind === "refused" ? fault.detail || fault.kind : fault.kind;
     const pending = this.pending.at(-1);
     if (fault.source === "planner" && fault.kind === "plan" && pending) {

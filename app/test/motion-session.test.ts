@@ -38,7 +38,7 @@ import { MotionNode } from "@orchestrator/motion-node";
 import { createTrackFollow } from "@modules/disparity-scope/steering";
 import { setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
-import { makeFakeDevice, makeFakeMotion } from "./helpers/fake-device";
+import { makeFakeDevice, makeFakeMotion, plannerFault } from "./helpers/fake-device";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -219,6 +219,7 @@ describe("the halt rule of a motion session", () => {
       /** What reached the stream since the last look: "both" or an eye. */
       sent: () => { const calls = motions.flatMap((m) => m.follow.mock.calls.splice(0) as unknown as [string][]).map(([eye]) => eye); return eyes(calls); },
       linked: () => eyes(motions.flatMap((m) => m.linkSetpoint.mock.calls.splice(0)).map(([eye]) => eye)),
+      stale: () => motions.at(-1)!.emitFault(plannerFault({ lane: null, kind: "hostStale", detail: "host unresponsive" })),
       off: () => node.operator(false), on: () => node.operator(true),
       disarm: () => node.disarmed(device as never),
       unplug: async () => { h.active = null; await node.unbindController(); },
@@ -244,6 +245,7 @@ describe("the halt rule of a motion session", () => {
     "output off": (t) => t.off(),
     disarm: (t) => t.disarm(),
     "lost link": (t) => t.unplug(),
+    "a stop of the planner's own": (t) => t.stale(),
     acquire: async (t) => { await t.session.release(); await t.open(); },
     "steerable L": (t) => t.session.steerable("L"),
     "steerable R": (t) => t.session.steerable("R"),
@@ -259,6 +261,7 @@ describe("the halt rule of a motion session", () => {
     ["output off",                  "LR/", "LR/",     "LR/",     "LR/"],
     ["disarm",                      "LR/", "LR/",     "LR/",     "LR/"],
     ["lost link",                   "LR/", "LR/",     "LR/",     "LR/"],
+    ["a stop of the planner's own", "LR/", "LR/",     "LR/",     "LR/"],
     ["acquire",                     "/both", "/both", "/both",   "/both"],
     ["steerable L",                 "/",   "/both",   "R/",      "R/L"],
     ["steerable R",                 "/",   "L/",      "/both",   "L/R"],
@@ -307,6 +310,21 @@ describe("the halt rule of a motion session", () => {
     expect(t.linked()).toBe("L");
     t.session.steerable("R");
     expect(t.linked()).toBe("R");
+    await t.session.release();
+  });
+
+  it("a stop of the planner's own ends the servos, and only a command links them again", async () => {
+    const shown: unknown[] = [], halted = vi.fn();
+    const t = await opened({ halted, stands: (status) => void shown.push(status?.kind ?? null) });
+    for (const eye of ["L", "R"] as const) t.session.drive(eye, `servo/${eye}`);
+    expect(t.linked()).toBe("LR");
+    t.stale();
+    expect([t.session.halted, halted.mock.calls, shown.at(-1)]).toEqual([true, [[true]], "waiting"]);
+    await t.recalibrate();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect([t.linked(), t.sent()]).toEqual(["", ""]);
+    t.session.steerable("L");
+    expect([t.linked(), t.stands(), shown.at(-1)]).toEqual(["L", "R", null]);
     await t.session.release();
   });
 

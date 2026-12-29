@@ -4,7 +4,7 @@ import { Protocol } from "core/Controller";
 import { errorMessage } from "@lib/util/errors";
 import type { Calibration, ExposureRecord, MirrorRecord } from "core/Motion";
 import { activeController } from "@orchestrator/controller";
-import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
+import { endsPrograms, motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { ExposureJoin } from "@lib/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { sizeOf } from "@orchestrator/graph-nodes";
@@ -23,7 +23,7 @@ import type { RigBlock, RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
-import { LINK_LOST } from "@lib/motion-status";
+import { LINK_LOST, motionFaultTitle } from "@lib/motion-status";
 import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, mirrorCut, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -133,9 +133,9 @@ export async function openHardwareRig(settings: LiveSettings,
     let visitIdBase = 0;
     cleanups.push(lease.onFault(f => {
       lastFault = f;
-      // The operator's switch and a lost link end the run too: its next step would move the mirrors.
-      if (f.source !== "actuation" || f.kind === "refused") return;
-      end(f.kind === "closed" ? new Error(LINK_LOST) : mirrorCut(controller.enabled ? "host" : controller.state?.disarm ?? "unknown"));
+      // Whatever stops the mirrors ends the run too: its next step would move them.
+      if (!endsPrograms(f)) return;
+      end(f.kind === "closed" ? new Error(LINK_LOST) : f.source === "planner" ? new Error(motionFaultTitle(f.kind)) : mirrorCut(controller.enabled ? "host" : controller.state?.disarm ?? "unknown"));
     }));
     const identityCalibration = rawVolts();
     lease.setCalibration(identityCalibration);
