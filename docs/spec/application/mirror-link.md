@@ -17,7 +17,8 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 
 - **`scan-checks.ts`**: A scan starts only with every part it needs, and on cameras that can take it.
 - **`pose.ts`**: Both eyes aim from one target, what the eyes share, and each eye's trim; idle mirrors follow it.
-- **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place.
+- **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place. It
+  outlives a visit, as the checker sets do: which amplitudes were set by hand is still known after a failed opening.
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`files.ts`**: Captures, recordings and frozen decoder frames; closing waits for the capture under way, then the recording.
@@ -1230,8 +1231,8 @@ its opening, and refuses commands from the first step on.
 5. The pending drawing is cancelled, and the graph goes, then the cameras.
 6. Unsaved preferences are written, and all telemetry returns to its default.
 
-**The mirrors go before a recording ends**; Drift, Distortion and Extrinsic do the opposite. Here the scan has to
-stop before anything waits, and after it a recording has no motion left to see: the lease is not held while files finish.
+**The mirrors go before a recording ends**; Drift, Distortion and Extrinsic do the opposite. After the scan stopped,
+a recording has no motion left to see.
 
 **A failed opening lets go of what it held at once**, and offers Retry. The gains are given back however far it got.
 Ending the loop first writes `verge`/`v_shift` to the state and folds `pan` into the target ray, so the held pose is
@@ -1239,7 +1240,9 @@ unchanged (§auto-vergence).
 
 **A command sent while the app opens or closes is refused with `not_ready`**, but for the captures' and recordings'
 own answers. An edit made while it opens holds: MirrorLink's watchers take it at once (`rig.watch`), before the
-saved settings, the defaults from the lenses and the cameras' gains are filled in.
+saved settings, the defaults from the lenses and the cameras' gains are filled in. The page sends no command
+before `ready`, only edits. Limit: a gain edited that early through the whole of `display_profiles` is lost;
+through `preview_gain` it holds.
 
 ## Rig pass {#rig}
 

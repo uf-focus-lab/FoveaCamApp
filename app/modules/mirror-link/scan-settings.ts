@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // The scan and display settings of both eyes: linking, limits, defaults from the field of
-// view, and what is saved.
+// view, and what is saved. They outlive a visit: an edit made between a failed opening and
+// the next is still told from what the last one set.
 // spec: docs/spec/application/mirror-link.md#parts
 
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
@@ -50,15 +51,19 @@ const windowFrom = (v: unknown): [number, number] =>
     ? clampWindow([Number(v[0]), Number(v[1])])
     : [0, WINDOW_MAX];
 
-export function createScanSettings({ s, publishScanGeometry }: {
-  s: ServerSession<typeof mirrorLink>;
-  publishScanGeometry(): void;
-}) {
+export function createScanSettings(s: ServerSession<typeof mirrorLink>) {
+  let publishScanGeometry = (): void => {};
   const scanMode = (): ScanMode =>
     isScanMode(s.state.scan_mode) ? s.state.scan_mode : "ellipse";
 
   let amplitudeMax: number = SCAN_AMP_RANGE.max;
   let scanMaxRates: Record<Eye, number | null> | null = null;
+
+  /** A visit begins: `moved` draws and flies what its edits change. No camera is armed yet. */
+  function enter(moved: () => void): void {
+    publishScanGeometry = moved;
+    scanMaxRates = null;
+  }
 
   /** The scan rate the armed camera of `side` can take. */
   function limitRate(side: Eye, maxHz: number | null): void {
@@ -127,7 +132,8 @@ export function createScanSettings({ s, publishScanGeometry }: {
     saveScan();
   }
 
-  let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
+  const readAmplitudes = (profiles: Record<Eye, ScanProfile>) => ({ L: profiles.L.scan_amp, R: profiles.R.scan_amp });
+  let profileAmplitudes = readAmplitudes(s.state.scan_profiles);
 
   /** Sets a state key, telling its writer only when the value is not the one written. */
   function tell<K extends keyof typeof s.state>(key: K, value: (typeof s.state)[K], by?: Author): void {
@@ -144,6 +150,7 @@ export function createScanSettings({ s, publishScanGeometry }: {
     const previous = s.state.scan_profiles;
     profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
     previousZigzagTiming = readZigzagTiming(profiles);
+    profileAmplitudes = readAmplitudes(profiles);
     tell("scan_profiles", profiles, by);
     for (const key of SCAN_PROFILE_KEYS) tell(key, L[key] as never, by);
     return !same(profiles, previous);
@@ -210,6 +217,7 @@ export function createScanSettings({ s, publishScanGeometry }: {
         set: (profiles: Record<Eye, ScanProfile>) => {
           profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
           previousZigzagTiming = readZigzagTiming(profiles);
+          profileAmplitudes = readAmplitudes(profiles);
           tell("scan_profiles", profiles);
           for (const key of SCAN_PROFILE_KEYS) tell(key, profiles.L[key] as never);
         },
@@ -247,16 +255,16 @@ export function createScanSettings({ s, publishScanGeometry }: {
   const saveScan = () => preferences.save("scan_synced", "scan_profiles", "scan_amp_manual", "zigzag_amp_manual");
   const saveDisplay = () => preferences.save("display_synced", "display_profiles");
 
-  /** Loads what was saved. */
-  async function load(): Promise<void> {
-    if (s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
-    await preferences.load();
+  let loaded: Promise<void> | null = null;
+  /** Loads what was saved, once. */
+  function load(): Promise<void> {
+    if (!loaded && s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
+    return loaded ??= preferences.load();
   }
 
   /** Brings the profiles and the older keys together before they are drawn. */
   function takeEdits(): void {
     if (reconcileScanProfiles()) saveScan();
-    profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
   }
 
   function resetZigzagAmplitude(side: Eye, key: typeof ZIGZAG_AMPLITUDE_KEYS[number], by: Author): void {
@@ -413,7 +421,7 @@ export function createScanSettings({ s, publishScanGeometry }: {
   };
 
   return {
-    tell, preferences, load, takeEdits, takeDefaults, limitRate, watch,
+    enter, tell, preferences, load, takeEdits, takeDefaults, limitRate, watch,
     scanMode, patternParams, planFor,
     editScanProfiles, reconcileScanProfiles, setScanLinked, resetZigzagAmplitude,
     setDisplayProfiles, editDisplay, saveDisplay,

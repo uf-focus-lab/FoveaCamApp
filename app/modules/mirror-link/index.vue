@@ -153,7 +153,7 @@ const dragInteraction = mirrorDragInteraction({
 });
 onBeforeUnmount(dragInteraction.cancel);
 function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
-  if (!pos) return;
+  if (!pos || !telemetry.ready) return;
   void session.call("steerEye", { side, pos });
 }
 
@@ -212,6 +212,7 @@ function patchScanProfile(side: Eye, patch: Partial<ScanProfile>) {
   } else state.scan_profiles = { ...state.scan_profiles, [side]: { ...state.scan_profiles[side], ...patch } };
 }
 function resetZigzagAmplitude(side: Eye, axis: 0 | 1) {
+  if (!telemetry.ready) return;
   lastScanEye = side;
   void session.call("resetZigzagAmplitude", { side, axis });
 }
@@ -254,10 +255,10 @@ watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
 const checkerPsfVisible = computed(() => drawer_height.value > 0 && eyes.some(side => decoderKind(side) === "checker"));
-watch([checkerPsfVisible, () => telemetry.ready], ([visible]) => {
-  void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
+watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
+  if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
-onBeforeUnmount(() => { void session.call("setDecoderPsfVisible", { visible: false }).catch(() => {}); });
+onBeforeUnmount(() => { if (telemetry.ready) void session.call("setDecoderPsfVisible", { visible: false }).catch(() => {}); });
 function sampleReadout(side: "L" | "R") {
   const blocked = ref<import("@lib/chip-grid").ChipGridReadout>();
   watch(() => foveaPipe(side), () => { blocked.value = telemetry.ring[side]?.grid; });
@@ -328,7 +329,7 @@ for (const side of eyes) {
   watch([() => focus()?.row, () => focus()?.column], ([row, column]) => {
     const selectedCell = row === undefined || column === undefined ? null : { row, column };
     const requestId = psfRequestIds.value[side] = ++nextPsfRequestId;
-    void session.call("setDecoderPsfFocus", { side, selectedCell, requestId }).catch(() => {});
+    if (telemetry.ready) void session.call("setDecoderPsfFocus", { side, selectedCell, requestId }).catch(() => {});
   }, { flush: "sync" });
 }
 
@@ -375,6 +376,7 @@ async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, eve
   }
 }
 function patchCheckerCapture(side: Eye, patch: { count?: number; armed?: boolean }) {
+  if (!telemetry.ready) return;
   return session.call("setCheckerCapture", { side, ...patch }).catch(() => {});
 }
 const checkerCount = (side: Eye) => useLocalEcho(() => state.checker_capture[side].count, count => patchCheckerCapture(side, { count }));
@@ -592,10 +594,10 @@ function releaseDof(): void {
   window.removeEventListener("pointerup", releaseDof);
   window.removeEventListener("pointercancel", releaseDof);
   window.removeEventListener("blur", releaseDof);
-  void session.call("holdDof", false);
+  if (telemetry.ready) void session.call("holdDof", false);
 }
 function holdDof(): void {
-  if (dofHeld) return;
+  if (dofHeld || !telemetry.ready) return;
   dofHeld = true;
   window.addEventListener("pointerup", releaseDof);
   window.addEventListener("pointercancel", releaseDof);
@@ -1011,19 +1013,19 @@ const statusR = computed(() => ringStatus("R"));
             </RangeSlider>
             <div class="toggle-row">
               <span>Invert brightness</span>
-              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`"
+              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!telemetry.ready"
                 @update:model-value="patchDisplay(side, { output_invert: $event })" />
             </div>
             <div class="toggle-row" :title="rectifyTitle(side)">
               <span>Rectify</span>
-              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :title="rectifyTitle(side)"
+              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :disabled="!telemetry.ready" :title="rectifyTitle(side)"
                 @update:model-value="patchDisplay(side, { rectify: $event })" />
             </div>
           </div>
           <div class="display-divider">
             <UiButton class="join-profiles" :pressed="state.display_synced" :icon="state.display_synced ? 'link' : 'unlink'"
               :title="state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye'"
-              aria-label="Link gain and display controls" @click="toggleDisplaySync" />
+              aria-label="Link gain and display controls" :disabled="!telemetry.ready" @click="toggleDisplaySync" />
           </div>
         </div>
       </div>
@@ -1119,7 +1121,7 @@ const statusR = computed(() => ringStatus("R"));
           <div class="scan-divider">
             <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
               :title="state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye'"
-              aria-label="Link scan controls" @click="toggleScanSync" />
+              aria-label="Link scan controls" :disabled="!telemetry.ready" @click="toggleScanSync" />
           </div>
         </div>
 

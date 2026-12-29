@@ -37,7 +37,7 @@ import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
-import { createScanSettings } from "./scan-settings";
+import { createScanSettings, type ScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
 import { foveaOptics } from "./fovea-optics";
 import { createWiring } from "./wiring";
@@ -64,7 +64,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       { id: "recording", label: "Preparing recording" },
       { id: "controller", label: "Wiring controller" },
     ],
-    open: (rig, s) => openVisit(rig, s, checkerCollections),
+    open: (rig, s) => openVisit(rig, s, checkerCollections, settings),
     moves: ["startScan", "setConfig"],
     expose(_state, telemetry) {
       return {
@@ -74,6 +74,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       };
     },
   });
+  const settings = createScanSettings(session);
   return Object.assign(session, { closeCheckerCollections: checkerCollections.close });
 }
 
@@ -81,6 +82,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
  *  while it opens must reach them; until then `triple`, `graph` and `motion` are null. */
 async function openVisit(
   rig: Rig<typeof mirrorLink>, s: ServerSession<typeof mirrorLink>, checkerCollections: ReturnType<typeof createCheckerCollections>,
+  settings: ScanSettings,
 ): Promise<Visit<typeof mirrorLink> | null> {
   const { scope } = rig;
   let triple: CalibratedTriple | null = null;
@@ -142,7 +144,7 @@ async function openVisit(
     moved,
   });
 
-  const settings = createScanSettings({ s, publishScanGeometry: moved });
+  settings.enter(moved);
   const { preferences, planFor, saveDisplay } = settings;
 
   /** Focal length of each fovea at neutral aim, in its frame's pixels. */
