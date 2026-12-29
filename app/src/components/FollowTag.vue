@@ -4,7 +4,7 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!-- For an eye that follows by itself: its motion status, and in the same box the button that lets
-     it follow again once the output is back. The box keeps its size when it is empty. -->
+     it follow again once the output is back. -->
 <script setup lang="ts">
 import type { StatusView } from "@lib/motion-status";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -28,13 +28,13 @@ const emit = defineEmits<{ follow: [] }>();
 </template>
 
 <style scoped>
-.follow-tag { display: inline-flex; align-items: center; flex: none; inline-size: 11ch; block-size: 1.6em; line-height: 1.6em; }
+.follow-tag { display: inline-flex; align-items: center; flex: none; block-size: 1.6em; line-height: 1.6em; }
 .halt { margin-inline-start: 1ch; }
 .hidden { visibility: hidden; }
 button {
   display: grid;
   place-items: center;
-  flex: 1;
+  inline-size: 5ch;
   block-size: 100%;
   margin: 0 1ch 0 .5ch;
   padding: 0;

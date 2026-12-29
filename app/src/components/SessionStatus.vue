@@ -8,6 +8,7 @@ import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import { reopenSession, useSessionStatus } from "@lib/orchestrator/client";
 import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
+import StateGlyph from "./StateGlyph.vue";
 
 const props = defineProps<{ name: string | null | undefined; down?: boolean }>();
 const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
@@ -27,33 +28,39 @@ watch(
 </script>
 
 <template>
-  <div v-if="error" class="session-error ui-controls native-controls" :class="{ closed }">
-    <UiButton v-if="closed" icon="error" variant="quiet" :title="error" :aria-label="error" :disabled="down" @click="closed = false" />
-    <template v-else>
-      <span class="reason" role="alert" :title="error">{{ error }}</span>
-      <div class="actions">
-        <UiButton v-if="name && status?.reopen" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" :disabled="down" @click="reopenSession(name)" />
-        <UiButton icon="close" variant="quiet" title="Close" aria-label="Close" :disabled="down" @click="closed = true" />
-      </div>
-    </template>
+  <div v-if="error" class="notice ui-controls native-controls">
+    <div class="session-error" :class="{ closed }">
+      <StateGlyph class="narrow" state="fault" :title="error" />
+      <UiButton v-if="closed" class="wide" icon="error" variant="quiet" :title="error" :aria-label="error" :disabled="down" @click="closed = false" />
+      <span v-else class="reason" role="alert" :title="error">{{ error }}</span>
+      <UiButton v-if="name && status?.reopen" class="retry" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" :disabled="down" @click="reopenSession(name)" />
+      <UiButton v-if="!closed" class="wide" icon="close" variant="quiet" title="Close" aria-label="Close" :disabled="down" @click="closed = true" />
+    </div>
   </div>
 </template>
 
 <style scoped lang="scss">
 /* Shares the one app error identity (P2): --danger family, instantly visible
-   (no fade), role="alert". In the title bar, over no control or picture; a
-   reason longer than two lines opens under the pointer. */
+   (no fade), role="alert". It keeps to the room the title bar leaves it, and
+   its box never changes under the pointer: the whole reason is its title. */
+.notice {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
 .session-error {
   -webkit-app-region: no-drag;
-  position: absolute;
-  inset: 2px 1ch auto auto;
-  inline-size: max-content;
-  /* In a narrow window over the app's name, never over the home button. */
-  max-inline-size: max(100% - 2ch, 280px);
-  min-block-size: 28px;
-  display: grid;
+  display: flex;
   align-items: center;
-  padding: 0 52px 0 1ch;
+  flex: none;
+  box-sizing: border-box;
+  max-inline-size: calc(100% - 1ch);
+  block-size: 30px;
+  margin-inline-end: 1ch;
+  padding: 0 0.5ch 0 1ch;
   border-radius: 4px;
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);
@@ -68,19 +75,16 @@ watch(
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.session-error:is(:hover, :focus-within) .reason { -webkit-line-clamp: none; }
+.closed { padding: 0; }
+.closed .retry { display: none; }
+.narrow { display: none; }
 
-/* Its glyph alone, where the bar was, which opens it again. */
-.closed {
-  padding: 0;
-}
-
-/* Out of the flow: the reason stays where it is, with Retry or without. */
-.actions {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 0.5ch;
-  display: flex;
-  align-items: center;
+/* No room for the reason: its glyph and Retry. */
+@container (max-width: 279px) {
+  .session-error { padding: 0 0 0 1ch; min-inline-size: 28px; }
+  .narrow { display: inline-flex; }
+  .wide { display: none; }
+  .closed .retry { display: inline-flex; }
+  .reason { position: absolute; clip-path: inset(50%); }
 }
 </style>

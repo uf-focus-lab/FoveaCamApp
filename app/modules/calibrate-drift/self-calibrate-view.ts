@@ -125,13 +125,13 @@ export function measureBlock({ ready, mirror, field, motion_status }: { ready: b
 type Fault = { code: string; message: string };
 
 /** The strip's one state: what runs, what stopped it, or how good the result is. */
-export function stripStatus(state: SelfCalibration, refused: Fault | null, motion: StatusView | null = null): { state: Status; title: string; code: string } {
+export function stripStatus(state: SelfCalibration, refused: Fault | null): { state: Status; title: string; code: string } {
   const { phase, grid, estimate, lastFault, applyFault, applied } = state;
   if (phase !== "idle") return { state: "pending", title: "Measuring", code: lastFault?.code ?? "" };
   const ended = refused ?? (lastFault && (!grid || grid.points.some(p => p.state === "pending")) ? lastFault : null);
   if (ended) return { state: STOPPED.includes(ended.code) ? "idle" : "fault", title: ended.message, code: ended.code };
   if (applyFault) return { state: "fault", title: applyFault.message, code: applyFault.code };
-  if (!estimate) return motion ? { state: motion.state, title: motion.title, code: motion.text } : { state: "idle", title: "Not measured", code: "" };
+  if (!estimate) return { state: "idle", title: "Not measured", code: "" };
   const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0;
   if (skipped) return { state: "warning", title: `${skipped} poses skipped`, code: lastFault?.code ?? "" };
   const unsure = DRIFT_PARAMETERS.filter(name => estimate[name].verdict === "inconsistent").map(name => NAMES[name][0]);
