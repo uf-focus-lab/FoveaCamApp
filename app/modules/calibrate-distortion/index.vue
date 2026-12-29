@@ -91,7 +91,7 @@ function toMat(H: number[]) {
         :theme="THEME.L"
       >
         <template #title>
-          <FollowTag :status="statusOver(telemetry.motion_status, 'L')" Lfollow="session.call('follow', undefined)" />
+          <FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" />
           <StateGlyph v-if="telemetry.refused.L && !statusOver(telemetry.motion_status, 'L')" state="fault" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
@@ -147,7 +147,7 @@ function toMat(H: number[]) {
         :theme="THEME.R"
       >
         <template #title>
-          <FollowTag :status="statusOver(telemetry.motion_status, 'R')" Rfollow="session.call('follow', undefined)" />
+          <FollowTag :status="statusOver(telemetry.motion_status, 'R')" @follow="session.call('follow', undefined)" />
           <StateGlyph v-if="telemetry.refused.R && !statusOver(telemetry.motion_status, 'R')" state="fault" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
