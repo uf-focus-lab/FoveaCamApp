@@ -21,17 +21,15 @@ const props = withDefaults(defineProps<{
   tone?: string;
   color?: string;
   interactive?: boolean;
-  /** Off: the pad takes no focus and no keys. */
-  keyboard?: boolean;
   disabled?: boolean;
   step?: number;
   fineStep?: number;
   yDirection?: 'down' | 'up';
   guardband?: number;
   relativeFineRatio?: number;
-}>(), { lim: 200, unit: 'V', digits: 1, label: 'Mirror position', step: 5, yDirection: 'down', relativeFineRatio: .25, keyboard: true });
+}>(), { lim: 200, unit: 'V', digits: 1, label: 'Mirror position', step: 5, yDirection: 'down', relativeFineRatio: .25 });
 
-const emit = defineEmits<{ move: [Position, input?: 'keyboard']; end: [reason: 'release' | 'cancel'] }>();
+const emit = defineEmits<{ move: [Position]; end: [reason: 'release' | 'cancel'] }>();
 const pad = ref<HTMLElement>();
 const travel = ref<SVGSVGElement>();
 const descriptionId = useId();
@@ -41,8 +39,10 @@ const announcement = ref('');
 const pointerId = ref<number>();
 let relativeDrag: RelativeDrag | undefined;
 const aiming = ref<{ target: Position; pointer?: Position }>();
-const pointerFocused = ref(false);
-const keyboardActive = ref(false);
+/** The pad shows its focus ring. Arrow keys steer only then, and a pointer press takes it away. */
+const ring = ref(false);
+/** An arrow key held has moved the marker; letting go of it ends the move as a pointer's release does. */
+let stepping = false;
 const limit = computed(() => Number.isFinite(props.lim) && props.lim > 0 ? props.lim : 200);
 const guardband = computed(() => {
   const ratio = props.guardband ?? defaultGuardband;
@@ -51,12 +51,10 @@ const guardband = computed(() => {
 const fineRatio = computed(() => props.relativeFineRatio > 0 && props.relativeFineRatio <= 1 ? props.relativeFineRatio : .25);
 const precision = computed(() => Number.isFinite(props.digits) ? clamp(Math.trunc(props.digits), 0, 6) : 1);
 const enabled = computed(() => props.interactive && !props.disabled);
-const keyed = computed(() => enabled.value && props.keyboard);
 const ySign = computed(() => props.yDirection === 'up' ? -1 : 1);
-type Demand = Position & { input?: 'keyboard' };
-const steer = frameLatest(({ x, y, input }: Demand) => emit('move', { x, y }, input));
+const steer = frameLatest((pos: Position) => emit('move', pos));
 /** The marker follows the pointer, and hands over to the mirror after the release. */
-const demanded = useLocalEcho<Demand>(() => props.pos, steer.push, {
+const demanded = useLocalEcho<Position>(() => props.pos, steer.push, {
   settleMs: 250, held: () => pointerId.value !== undefined,
 });
 const value = computed(() => ({ x: finite(demanded.value.x), y: finite(demanded.value.y) }));
@@ -171,9 +169,8 @@ function start(event: PointerEvent) {
   if (!at) return;
   event.preventDefault();
   announcement.value = '';
-  pointerFocused.value = true;
-  keyboardActive.value = false;
-  if (keyed.value) pad.value.focus({ preventScroll: true });
+  pad.value.focus({ preventScroll: true });
+  ring.value = stepping = false;
   pointerId.value = event.pointerId;
   if (event.isTrusted) pad.value.setPointerCapture(event.pointerId);
   window.addEventListener('pointermove', move);
@@ -223,7 +220,7 @@ function release(event: PointerEvent) {
 function cancel(event: PointerEvent) {
   if (event.pointerId === pointerId.value) finish('cancel');
 }
-function cancelGesture() { finish('cancel'); }
+function cancelGesture() { finish('cancel'); endSteps('cancel'); }
 
 function contextMenu(event: MouseEvent) {
   if (enabled.value && (relativeDrag || event.ctrlKey)) event.preventDefault();
@@ -254,24 +251,37 @@ watch(enabled, (available) => {
 });
 onBeforeUnmount(cancelGesture);
 
+function focus() { ring.value = !!pad.value?.matches(':focus-visible'); }
 function blur() {
-  pointerFocused.value = false;
-  keyboardActive.value = false;
+  ring.value = false;
+  endSteps('cancel');
+}
+
+function endSteps(reason: 'release' | 'cancel') {
+  if (!stepping) return;
+  stepping = false;
+  steer.flush();
+  emit('end', reason);
+}
+
+/** macOS says nothing of an arrow let go while Command is down, so Command's own release ends the steps too. */
+function keyup(event: KeyboardEvent) {
+  if (event.key.startsWith('Arrow') || event.key === 'Meta') endSteps('release');
 }
 
 function keydown(event: KeyboardEvent) {
-  if (!keyed.value || event.target !== pad.value || pointerId.value !== undefined) return;
+  if (!enabled.value || !ring.value || event.target !== pad.value || pointerId.value !== undefined) return;
   const step = Number.isFinite(props.step) && props.step > 0 ? props.step : 5;
   const fine = props.fineStep && Number.isFinite(props.fineStep) && props.fineStep > 0 ? props.fineStep : step / 10;
   const delta = arrowDelta(event, step, fine);
   if (delta === undefined) return;
   event.preventDefault();
-  keyboardActive.value = true;
+  stepping = true;
   const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
   const next = { ...point.value };
   if (horizontal) next.x = bound(round(next.x + delta, 8));
   else next.y = bound(round(next.y - ySign.value * delta, 8));
-  demanded.value = { ...next, input: 'keyboard' };
+  demanded.value = next;
   announcement.value = description(next);
 }
 </script>
@@ -282,12 +292,12 @@ function keydown(event: KeyboardEvent) {
     :class="{ 'is-interactive': enabled, 'is-aiming': aim, 'is-dragging': pointerId !== undefined,
       'is-disabled': disabled, 'at-limit': limitReached }">
     <div class="pos-layout">
-      <div ref="pad" class="pos-pad" :class="{ 'pointer-focused': pointerFocused, 'keyboard-active': keyboardActive }"
-        :role="interactive ? 'group' : 'img'" :tabindex="keyed ? 0 : undefined"
+      <div ref="pad" class="pos-pad" :class="{ 'has-ring': ring }"
+        :role="interactive ? 'group' : 'img'" :tabindex="enabled ? 0 : undefined"
         :aria-label="label" :aria-describedby="descriptionId" :aria-disabled="disabled || undefined"
-        :aria-keyshortcuts="keyed ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
+        :aria-keyshortcuts="enabled ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined"
         @pointerenter="hover" @pointermove="hover" @pointerleave="leave"
-        @pointerdown="start" @lostpointercapture="cancel" @contextmenu="contextMenu" @keydown="keydown" @blur="blur">
+        @pointerdown="start" @lostpointercapture="cancel" @contextmenu="contextMenu" @keydown="keydown" @keyup="keyup" @focus="focus" @blur="blur">
         <svg class="pos-graphic pos-grid" :viewBox="gridBox" aria-hidden="true">
           <defs>
             <pattern :id="gridId" :x="gridOrigin" :y="gridOrigin" width="1" height="1" patternUnits="userSpaceOnUse">
@@ -329,7 +339,7 @@ function keydown(event: KeyboardEvent) {
         </svg>
       </div>
     </div>
-    <span :id="descriptionId" class="pos-sr">{{ description(value) }}.<template v-if="keyed"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments.</template><template v-if="enabled"> Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
+    <span :id="descriptionId" class="pos-sr">{{ description(value) }}.<template v-if="enabled"> Use the arrow keys to move. Shift moves faster. Control or Command makes fine adjustments. Hold Control or Command when pressing to start a relative drag. Shift and Alt each slow a relative drag.</template></span>
     <span v-if="interactive" class="pos-sr" role="status">{{ announcement }}</span>
   </div>
 </template>
@@ -385,7 +395,7 @@ function keydown(event: KeyboardEvent) {
   --pos-pad-shadow: color-mix(in srgb, var(--pos-accent) 11%, transparent);
 }
 .pos-pad:focus { outline: none; }
-.pos-pad:is(:focus-visible:not(.pointer-focused), .keyboard-active:focus)::after {
+.pos-pad.has-ring::after {
   outline: 2px solid var(--ui-focus, var(--accent-bright));
   outline-offset: 2px;
 }
@@ -425,7 +435,7 @@ function keydown(event: KeyboardEvent) {
 .pos-travel-corners { stroke: var(--pos-muted); opacity: .5; }
 .pos-guide { stroke: var(--pos-muted); stroke-dasharray: 2 4; opacity: 0; }
 .is-aiming .pos-guide,
-.pos-pad:is(:focus-visible:not(.pointer-focused), .keyboard-active:focus) .pos-guide { opacity: .36; }
+.pos-pad.has-ring .pos-guide { opacity: .36; }
 .pos-aim-layer { pointer-events: none; }
 .pos-marker, .pos-reticle {
   position: absolute;

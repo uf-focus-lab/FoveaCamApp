@@ -152,38 +152,65 @@ it("RangeSlider disabled mid-drag lets go and drops what it had not sent", async
   expect(sent).toEqual(before);
 });
 
-it("UiPosView adds up fine arrow steps while the mirror's reading is unchanged", async () => {
+async function pad() {
   const { default: Pad } = await import("@src/ui/UiPosView.vue");
-  const xs: number[] = [];
-  const { app, find } = await mount(Pad, () => ({ pos: { x: 0, y: 0 }, lim: 100, interactive: true,
-    onMove: ({ x }: { x: number }) => { xs.push(x); } }));
-  const pad = find("onKeydown");
-  for (let i = 0; i < 3; i++) {
-    pad.props.onKeydown({ key: "ArrowRight", ctrlKey: true, preventDefault() {}, target: pad });
-    runFrame();
-    await nextTick();
-  }
-  expect(xs).toEqual([0.5, 1, 1.5]);
+  const told: (number | string)[] = [], prevented = vi.fn();
+  const { app, find } = await mount(Pad, () => ({ pos: { x: 0, y: 0 }, lim: 200, interactive: true,
+    onMove: ({ x }: { x: number }) => { told.push(x); }, onEnd: (reason: string) => { told.push(reason); } }));
+  const el = find("onKeydown");
+  return {
+    app, told, prevented, el,
+    /** The browser gives it the focus: with the ring after Tab, without it after a mouse press. */
+    focus: (visible: boolean) => el.props.onFocus(Object.assign(el, { matches: () => visible })),
+    async key(key: string, modifiers = {}) { el.props.onKeydown({ key, preventDefault: prevented, target: el, ...modifiers }); runFrame(); await nextTick(); },
+    up: (key: string) => el.props.onKeyup({ key }),
+  };
+}
+
+it("UiPosView adds up arrow steps of 5, 0.5 with Ctrl and 50 with Shift, and ends them when the key goes up", async () => {
+  const { app, told, focus, key, up } = await pad();
+  focus(true);
+  await key("ArrowRight", { ctrlKey: true });
+  await key("ArrowRight", { ctrlKey: true });
+  await key("ArrowRight");
+  await key("ArrowRight", { shiftKey: true });
+  up("Shift");
+  expect(told).toEqual([0.5, 1, 6, 56]);
+  up("ArrowRight");
+  up("ArrowRight");
+  expect(told).toEqual([0.5, 1, 6, 56, "release"]);
+  await key("ArrowRight", { metaKey: true });
+  up("Meta");
+  expect(told.slice(5)).toEqual([56.5, "release"]);
   app.unmount();
 });
 
-it("UiPosView without a keyboard takes no focus and no keys, and still a drag", async () => {
-  const { default: Pad } = await import("@src/ui/UiPosView.vue");
-  for (const keyboard of [true, false]) {
-    const xs: number[] = [], focus = vi.fn(), prevented = vi.fn();
-    const { app, find } = await mount(Pad, () => ({ pos: { x: 0, y: 0 }, lim: 100, interactive: true, keyboard,
-      onMove: ({ x }: { x: number }) => { xs.push(x); } }));
-    const pad = Object.assign(find("onKeydown"), { focus });
-    expect(pad.props.tabindex).toBe(keyboard ? 0 : undefined);
-    pad.props.onKeydown({ key: "ArrowRight", shiftKey: true, preventDefault: prevented, target: pad });
-    runFrame();
-    await nextTick();
-    expect([xs.length, prevented.mock.calls.length]).toEqual(keyboard ? [1, 1] : [0, 0]);
-    pad.props.onPointerdown(pointer(1000));
-    await nextTick();
-    runFrame();
-    expect(focus).toHaveBeenCalledTimes(keyboard ? 1 : 0);
-    expect(xs.length).toBeGreaterThan(keyboard ? 1 : 0);
-    app.unmount();
-  }
+it("UiPosView takes keys only while it shows its focus ring", async () => {
+  const { app, told, prevented, el, focus, key } = await pad();
+  await key("ArrowRight");
+  focus(false);
+  await key("ArrowRight");
+  expect([told, prevented.mock.calls.length, el.props.class]).toEqual([[], 0, "pos-pad"]);
+  focus(true);
+  await nextTick();
+  expect(el.props.class).toBe("pos-pad has-ring");
+  await key("ArrowRight");
+  el.props.onBlur();
+  await key("ArrowRight");
+  expect(told).toEqual([5, "cancel"]);
+  focus(true);
+  el.props.onPointerdown(pointer(1000));
+  fire("pointerup", pointer(1000, 0));
+  const after = told.length;
+  await key("ArrowRight");
+  expect(told.length).toBe(after);
+  app.unmount();
+});
+
+it("UiPosView ends the steps of a key still down when it goes away", async () => {
+  const { app, told, focus, key } = await pad();
+  focus(true);
+  await key("ArrowRight");
+  app.unmount();
+  expect(told).toEqual([5, "cancel"]);
 });
