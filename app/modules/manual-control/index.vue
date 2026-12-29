@@ -301,7 +301,9 @@ window.addEventListener("keydown", (e) => {
         :title="ROLE.L"
         :feed="frameL"
         :theme="THEME.L"
-      />
+      >
+        <template #title><MotionStatusTag :status="halted" /></template>
+      </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.L"
@@ -320,8 +322,7 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div v-if="halted" class="split-tag on halted"><MotionStatusTag :status="halted" /></div>
-      <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
+      <div class="split-tag" :class="{ on: telemetry.split.l && !halted }" :style="{ '--color': THEME.L }">
         independent
       </div>
     </div>
@@ -401,7 +402,9 @@ window.addEventListener("keydown", (e) => {
         :title="ROLE.R"
         :feed="frameR"
         :theme="THEME.R"
-      />
+      >
+        <template #title><MotionStatusTag :status="halted" /></template>
+      </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.R"
@@ -420,8 +423,7 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div v-if="halted" class="split-tag on halted"><MotionStatusTag :status="halted" /></div>
-      <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
+      <div class="split-tag" :class="{ on: telemetry.split.r && !halted }" :style="{ '--color': THEME.R }">
         independent
       </div>
     </div>
@@ -609,11 +611,8 @@ window.addEventListener("keydown", (e) => {
   &.on {
     opacity: 1;
   }
-  &:not(.halted)::before {
+  &::before {
     content: "⟂ ";
-  }
-  &.halted {
-    pointer-events: auto;
   }
 }
 

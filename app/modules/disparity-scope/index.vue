@@ -43,6 +43,7 @@ import "@src/layouts/camera-row.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -298,8 +299,9 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockMark(telemetry.vergence_lock)));
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
+const halted = computed(() => (isHalt(telemetry.fault) ? telemetry.fault : null));
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
-const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? telemetry.fault.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
+const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
 <template>
@@ -311,7 +313,9 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
   >
     <div class="view">
-      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L" />
+      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
+        <template #title><MotionStatusTag :status="halted" /></template>
+      </StreamView>
       <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.L : null" :lim="voltRange" :color="THEME.L" aria-label="Left mirror position" />
       </MirrorPad>
@@ -366,8 +370,9 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
         <span>Depth</span>
         <span class="value depth">{{ depthText }} m</span>
         <div class="state">
-          <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
-          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
+          <!-- A halt stands in the title row of both eyes. -->
+          <StateGlyph :class="{ hidden: !mark || halted }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
+          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault', hidden: halted }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
                the propagated flag, NOT the programmatic-only PID slot. -->
@@ -379,7 +384,9 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
       <!-- The Debugger sub-window toggle lives in the title bar (AppMeta.debugWindow). -->
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R" />
+      <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
+        <template #title><MotionStatusTag :status="halted" /></template>
+      </StreamView>
       <MirrorPad :refused="refusalOf(telemetry.fault, 'R')" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.R : null" :lim="voltRange" :color="THEME.R" aria-label="Right mirror position" />
       </MirrorPad>

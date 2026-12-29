@@ -9,7 +9,7 @@ import type { StatusView } from "@lib/motion-status";
 import { STATUS_TONE } from "@src/ui/status";
 import StateGlyph from "./StateGlyph.vue";
 
-defineProps<{ status: StatusView | null }>();
+defineProps<{ status: Pick<StatusView, "state" | "text" | "title"> | null }>();
 </script>
 
 <template>
