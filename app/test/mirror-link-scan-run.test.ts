@@ -21,12 +21,13 @@ vi.mock("@orchestrator/camera-settings", async (original) => ({
       return { exposure_mode: "TriggerWidth", exposure_us: pulseUs, frame_rate: 10 };
     },
     limits: () => ({ frame_rate_max: 200, readout_us: 0 }),
-    async restore() { calls.push("restore cameras"); return arm.unrestored; },
+    async restore() { calls.push("restore cameras"); during["restore cameras"]?.(); return arm.unrestored; },
   }),
 }));
 vi.mock("@orchestrator/motion-node", async (original) => ({ ...await original<object>(), motionNode: () => ({ bound: { connected: true } }) }));
 vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report: (_who: string, what: string) => void reports.push(what) }));
 vi.mock("@orchestrator/time-align", async (original) => ({ ...await original<object>(), hostNowNs: () => 1_000_000_000n }));
+import { endsPrograms, type LeaseFault } from "@orchestrator/motion-node";
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
 import { createEyeLane } from "@modules/mirror-link/eye-lane";
 import { eyeScanPlan } from "@modules/mirror-link/scan-program";
@@ -68,7 +69,7 @@ function make() {
     cancelExposure: (id: number) => void calls.push(`cancel ${id}`),
   };
   const refusals: any = { L: null, R: null };
-  const motion = () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => true });
+  const motion = () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => !(is.halted = false) });
   const triple = { leases: {} } as any, queue = createTriggerOpChain();
   const run = createScanRun({
     s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), get stateRevision() { return is.revision; } },
@@ -95,7 +96,7 @@ function make() {
   return {
     run, is, telemetry, refusals, told,
     /** A fault of the lease, until the scan has answered it. */
-    async fault(fault: object) { run.onFault(fault as Parameters<typeof run.onFault>[0]); await queue(async () => {}); },
+    async fault(fault: object) { is.halted ||= endsPrograms(fault as LeaseFault); run.onFault(fault as Parameters<typeof run.onFault>[0]); await queue(async () => {}); },
     async took(what: () => unknown) { calls.length = 0; await what(); return [...calls]; },
     /** An edit, until it has settled. */
     async edit(set: Edit) { change(set); await settle(); },
@@ -322,15 +323,23 @@ it("is settling until both eyes expose on their new windows; an exposure of the 
 });
 
 it.each([
-  { source: "actuation", kind: "closed", detail: "The controller disconnected" },
-  { source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" },
-])("a stream that ends ($source $kind) ends the scan and the edit under way", async (ends) => {
+  [{ source: "actuation", kind: "closed", detail: "The controller disconnected" }, "Mirror output is off · The controller disconnected"],
+  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled"],
+])("a stream that ends (%o) ends the scan and the edit under way", async (ends, title) => {
   const { run, telemetry, fly, change, fault } = make();
   await fly();
   change({ hz: 20 });
   expect(run.settling).toBe(true);
   await fault(ends);
-  expect([run.active, run.settling, telemetry.scan_blocked.kind]).toEqual([false, false, "stopped"]);
+  expect([run.active, run.settling, telemetry.scan_blocked.title]).toEqual([false, false, title]);
+});
+
+it("a command while the cameras are restored after a halt leaves no reason on screen", async () => {
+  const { run, is, telemetry, fly, fault } = make();
+  await fly();
+  during["restore cameras"] = () => { is.halted = false; };
+  await fault(HALT);
+  expect([run.active, telemetry.scan_blocked]).toEqual([false, null]);
 });
 
 // What a recording is told: the revision of the settings each eye flies, null while an edit is under way.

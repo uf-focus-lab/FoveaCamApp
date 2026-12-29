@@ -1,6 +1,6 @@
 # Acceptance
 
-Whole apps, checked locally through the [Agent API](../docs/spec/orchestration/agent-api.md). An agent runs these rows; no gate and no CI job does.
+Whole apps, checked locally through the [Agent API](../docs/spec/orchestration/agent-api.md). An agent runs these rows; the local gate runs `every-app-opens`, and no CI job runs any.
 
 ```sh
 node acceptance/run.mjs                     # every script

@@ -90,7 +90,8 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
   repeating pair exposure on the lease (`cameras: ["L","R"]`, pulse, `afterSettleUs` = the settle
   time, `everyUs` from `pairTriggerBudget`); stopping it cancels the request. A camera timing
   change restarts the exposure with a new budget; a reconnected controller disengages and the
-  retry re-engages on it. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
+  retry re-engages on it. A fault that ends the lease's programs (`endsPrograms`) disengages at once, for the
+  repeating exposure went with them. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
   the achieved Hz on ≥1 s maturity windows.
 - **Telemetry** (`telemetry.trigger`, non-null exactly while engaged) publishes on the pose tick.
   `trigger_blocked` is published on TRANSITIONS only + duplicated to the title-bar tray as a

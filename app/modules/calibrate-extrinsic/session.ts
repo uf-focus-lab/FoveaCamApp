@@ -17,7 +17,7 @@ import {
   tripleConfigPath,
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
-import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { endsPrograms, modelledVolts, motionNode, plannerStop, type MotionLease } from "@orchestrator/motion-node";
 import { createLeaseStatus, followBlock, followWithRefusals, haltBlock } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
@@ -49,7 +49,7 @@ import type { Eye, Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
 import { NO_SHORT } from "@lib/mirror-refusal";
-import { LINK_LOST, OUTPUT_OFF, WAITING_LINK } from "@lib/motion-status";
+import { LINK_LOST, OUTPUT_OFF, stoppedTitle, WAITING_LINK } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
 import { sampleFaultOf, sampleVolts, type MarkerSeen } from "./sample";
@@ -163,7 +163,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
       return { seen: !!target && fresh[role], detectedAtNs, offset: centerRelative };
     };
     return sampleFaultOf({
-      waiting: trackers && !servo && motion?.halted ? haltBlock() ?? "The mirrors wait for a command." : null,
+      waiting: trackers && !servo && motion?.halted ? haltBlock() ?? (motion.stoppedBy ? stoppedTitle(motion.stoppedBy) : "The mirrors wait for a command.") : null,
       servo, sinceNs,
       markers: trackers && { L: seen("L"), C: seen("C"), R: seen("R") },
     });
@@ -364,10 +364,11 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   rig.step("actuation");
   motion = motionNode().acquire("calibrate-extrinsic");
   scope.push(motion.onShortfall(showPreview));
-  scope.push(motion.onFault(({ source, kind }) => {
-    if (source !== "actuation" || kind === "refused") return;
-    linkLost = kind === "closed";
-    void sequence.stop(linkLost ? `${LINK_LOST}.` : OUTPUT_OFF, "halted");
+  scope.push(motion.onFault((fault) => {
+    if (!endsPrograms(fault)) return;
+    linkLost = fault.kind === "closed";
+    const stop = plannerStop(fault);
+    void sequence.stop(linkLost ? `${LINK_LOST}.` : stop ? stoppedTitle(stop) : OUTPUT_OFF, "halted");
   }));
   scope.defer(async () => {
     const held = motion;
@@ -386,7 +387,8 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     const ticker = setInterval(() => {
       calibrate();
       motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
-        : !motion?.halted || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
+        : !motion?.halted || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST }
+        : motion.stoppedBy ? { kind: "waiting", fault: motion.stoppedBy } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
       const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
       const key = mirror
         ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`

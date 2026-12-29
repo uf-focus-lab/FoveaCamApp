@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { MotionStatusError, statusOf, statusView } from "@lib/motion-status";
+import { isHalt, MotionStatusError, statusOf, statusView } from "@lib/motion-status";
 
 describe("statusView", () => {
   it("names a refused eye by its planner fault", () => {
     expect(statusView({ kind: "refused", eye: "L", fault: "Accel" }))
-      .toMatchObject({ state: "warning", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });
+      .toMatchObject({ state: "fault", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });
   });
 
   it("names every precondition by its kind", () => {
@@ -14,6 +14,13 @@ describe("statusView", () => {
     expect(statusView({ kind: "cameraRate", eye: "L", detail: "maximum 30 Hz" }))
       .toMatchObject({ text: "L camera rate", title: "L eye · Camera frame rate below the scan rate · maximum 30 Hz" });
     expect(statusView({ kind: "stopped", detail: "clock lapsed" })).toMatchObject({ text: "stopped", title: "Stopped · clock lapsed" });
+  });
+
+  it("shows a stop of the planner's own as a halt that a command ends", () => {
+    const stalled = statusView({ kind: "waiting", fault: "hostStale" });
+    expect(stalled).toMatchObject({ state: "fault", kind: "waiting", text: "halted", title: "Stopped: the app stalled" });
+    expect(statusView({ kind: "waiting", fault: "plannerSilent" }).title).toBe("Stopped: planner silent");
+    expect([stalled, statusView({ kind: "halted" }), statusView({ kind: "waiting" }), null].map(isHalt)).toEqual([true, true, false, false]);
   });
 
   it("names a stream fault and a mirror output refusal", () => {

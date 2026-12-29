@@ -4,14 +4,16 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
-import { computed, effectScope, shallowRef, watch } from "vue";
+import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import { reopenSession, useSessionStatus } from "@lib/orchestrator/client";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faArrowsRotate } from "../windows/icons";
+import "@src/ui/native-controls.css";
+import UiButton from "@src/ui/UiButton.vue";
 
 const props = defineProps<{ name: string | null | undefined }>();
 const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
 const error = computed(() => status.value?.error ?? null);
+const closed = ref(false);
+watch(error, () => { closed.value = false; });
 
 watch(
   () => props.name,
@@ -25,11 +27,15 @@ watch(
 </script>
 
 <template>
-  <div v-if="error" class="session-error">
-    <span role="alert">{{ error }}</span>
-    <button v-if="name && status?.reopen" type="button" class="retry" title="Retry" aria-label="Retry" @click="reopenSession(name)">
-      <Icon :icon="faArrowsRotate" />
-    </button>
+  <div v-if="error" class="session-error ui-controls native-controls" :class="{ closed }">
+    <UiButton v-if="closed" icon="error" variant="quiet" :title="error" :aria-label="error" @click="closed = false" />
+    <template v-else>
+      <span role="alert">{{ error }}</span>
+      <div class="actions">
+        <UiButton v-if="name && status?.reopen" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" @click="reopenSession(name)" />
+        <UiButton icon="close" variant="quiet" title="Close" aria-label="Close" @click="closed = true" />
+      </div>
+    </template>
   </div>
 </template>
 
@@ -38,11 +44,14 @@ watch(
    (no fade), role="alert". */
 .session-error {
   /* Above the spin-up progress overlay (z-index 20) so a failed spin-up's reason stays legible. */
-  position: relative;
+  position: absolute;
   z-index: 21;
-  margin: 0.5em auto;
-  max-width: calc(60ch + 48px);
-  padding: 0.5em calc(24px + 1ch);
+  /* Over the page, which stays where it is. */
+  inset: 0.5em 0 auto;
+  margin-inline: auto;
+  inline-size: fit-content;
+  max-width: calc(60ch + 96px);
+  padding: 0.5em calc(48px + 1ch);
   border-radius: 0.5em;
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);
@@ -51,30 +60,18 @@ watch(
   font-size: 0.9em;
 }
 
-/* Out of the flow: the reason stays where it is, with the button or without. */
-.retry {
+/* Its glyph alone, which opens it again. */
+.closed {
+  margin-inline: auto 0.5em;
+  padding: 0;
+}
+
+/* Out of the flow: the reason stays where it is, with Retry or without. */
+.actions {
   position: absolute;
   inset-block: 0;
   inset-inline-end: 0.5ch;
-  margin-block: auto;
-  display: inline-grid;
-  place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  color: inherit;
-  cursor: pointer;
-
-  &:hover {
-    background: var(--tint-1);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--accent-bright);
-    outline-offset: 1px;
-  }
+  display: flex;
+  align-items: center;
 }
 </style>

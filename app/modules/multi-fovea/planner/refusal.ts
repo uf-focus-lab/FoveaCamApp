@@ -22,7 +22,9 @@ export const TOUR_HALTED = "halted";
 export const TOUR_LINK_LOST = "noController";
 /** The mirrors can move again: only Start flies a tour, an edit does not. */
 export const TOUR_WAITING = "waiting";
-export const awaitsStart = (fault: string | null) => fault === TOUR_HALTED || fault === TOUR_LINK_LOST || fault === TOUR_WAITING;
+/** The same after a stop of the planner's own; the detail says which. */
+export const TOUR_STALLED = "stalled";
+export const awaitsStart = (fault: string | null) => fault === TOUR_STALLED || fault === TOUR_HALTED || fault === TOUR_LINK_LOST || fault === TOUR_WAITING;
 
 const SCAN_KEYS = ["scan_hz", "scan_amp", "scan_ratio", "scan_axis_deg", "scan_phase", "scan_window"] as const;
 

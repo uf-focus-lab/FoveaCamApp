@@ -22,7 +22,7 @@ function gate(...args: string[]) {
   const { status, stdout, stderr } = spawnSync(process.execPath, [join(repo, "scripts/gate.mjs"), ...args], { encoding: "utf8", env: { ...env, FOVEA_LOCK_DIR: locks } });
   return { status, output: stdout + stderr, last: stdout.trim().split("\n").at(-1)! };
 }
-const BOUNDARIES = ["commit", "--only", "boundaries"];
+const BOUNDARIES = ["commit", "--only", "boundaries"], NO_APPS = ["--skip", "every-app-opens"];
 
 beforeEach(() => {
   made.push(repo = mkdtempSync(join(tmpdir(), "fovea-gate-")), locks = mkdtempSync(join(tmpdir(), "fovea-locks-")));
@@ -65,14 +65,20 @@ it.each([
 });
 
 it("says that nothing ran, with a code of its own, when the native code is the base's", () => {
-  expect(gate("native", "--base", "work")).toMatchObject({ status: 3, last: expect.stringMatching(/^NOTHING RUN.*core-build.*work already holds this commit: name the parent branch/) });
+  expect(gate("native", "--base", "work", ...NO_APPS)).toMatchObject({ status: 3, last: expect.stringMatching(/^NOTHING RUN.*core-build.*work already holds this commit: name the parent branch/) });
   write("app/a.ts", "2");
   git("commit", "-qam", "app only");
-  const { status, output } = gate("native", "--base", "parent");
+  const { status, output } = gate("native", "--base", "parent", ...NO_APPS);
   expect(status).toBe(3);
   expect(output).toMatch(/NOTHING RUN.*no native change since parent/);
   expect(output).not.toMatch(/passed/);
   expect(gate(...BOUNDARIES, "--skip", "boundaries").status).toBe(3);
+});
+
+it("opens every app though no native code changed", () => {
+  mkdirSync(join(repo, "core/dist/.bin"), { recursive: true });
+  write("acceptance/run.mjs", 'process.exit(process.argv[2] === "every-app-opens" && process.env.FOVEA_BACKGROUND === "1" ? 0 : 1)');
+  expect(gate("native", "--base", "work")).toMatchObject({ status: 0, last: expect.stringMatching(/^passed\. Run: every-app-opens\. Skipped: .*core-build/) });
 });
 
 it("sees a native change, committed or not, and tells a commit gate of it", () => {
@@ -83,7 +89,7 @@ it("sees a native change, committed or not, and tells a commit gate of it", () =
 });
 
 it("flies every scenario of motion-virtual when the motion code changed, and says why not otherwise", () => {
-  const NATIVE_STAGES = ["core-build", "simulator", "host-build", "firmware-build", "symbols", "host-tests", "core-tests"];
+  const NATIVE_STAGES = ["core-build", "simulator", "host-build", "firmware-build", "symbols", "host-tests", "core-tests", "every-app-opens"];
   const native = () => gate("native", "--base", "parent", "--skip", NATIVE_STAGES.join());
   write("test/build/motion-virtual", '#!/bin/sh\n[ "$*" = --once ]');
   chmodSync(join(repo, "test/build/motion-virtual"), 0o755);

@@ -24,12 +24,14 @@ import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
+import { isHalt } from "@lib/motion-status";
 import type { Point2d } from "core/Geometry";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
 import { usePatched } from "@src/composables/liveInput";
 import MirrorPad from "@src/components/MirrorPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PosPad, { type Pos } from "@src/components/PosPad.vue";
@@ -113,7 +115,7 @@ function blockedFor(eye: Eye) {
 }
 
 function statusOf(eye: Eye): { text: string; tone: string } {
-  if (telemetry.blocked?.kind === "halted") return { text: telemetry.blocked.text, tone: "danger" };
+  if (telemetry.blocked && isHalt(telemetry.blocked)) return { text: telemetry.blocked.text, tone: "danger" };
   if (dragging[eye]) return { text: "steering", tone: "warn" };
   if (telemetry.tracking[eye]) return { text: "tracking", tone: "ok" };
   const t = telemetry.tracked[eye];
@@ -205,7 +207,7 @@ const drawer_height = ref(0);
             :r="L.stroke * 3" :fill="THEME.L" />
         </template>
       </StreamView>
-      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
@@ -213,6 +215,7 @@ const drawer_height = ref(0);
           unit="V"
           aria-label="Left mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => onSteer('L', p)"
         />
@@ -251,7 +254,7 @@ const drawer_height = ref(0);
             :r="R.stroke * 3" :fill="THEME.R" />
         </template>
       </StreamView>
-      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
@@ -259,6 +262,7 @@ const drawer_height = ref(0);
           unit="V"
           aria-label="Right mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => onSteer('R', p)"
         />

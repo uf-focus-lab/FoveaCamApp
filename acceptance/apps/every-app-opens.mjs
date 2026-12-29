@@ -37,11 +37,11 @@ export default async function ({ row }) {
 
   const refused = await fly({ NO_CONTROLLER: "1", FOUND: "refusing" }, "manage-cameras", "manual-control");
   const [refusing, manual] = ["manage-cameras", "manual-control"].map((app) => refused.find((visit) => visit.app === app));
-  const stuck = /^(activate: )?Camera FAKE-R does not run free: ExposureMode is not Timed/;
+  const stuck = /^Camera FAKE-R does not run free: ExposureMode is not Timed/;
   row("a fovea that refuses free run is named", refusing.listed.join() === "FAKE-L,FAKE-C" && [refusing, manual].every(({ status }) => stuck.test(status)), manual.status);
 
   const held = await fly({ NO_CONTROLLER: "1", FOUND: "held" }, "manage-cameras", "single-capture", "manual-control");
-  const of = (app) => held.find((visit) => visit.app === app), busy = /^(activate: )?Camera FAKE-R did not open: in use by another program$/;
+  const of = (app) => held.find((visit) => visit.app === app), busy = /^Camera FAKE-R did not open: in use by another program$/;
   row("a fovea another program holds is named, the others show", of("manage-cameras").listed.join() === "FAKE-L,FAKE-C" && of("manage-cameras").picture !== null
     && of("liveview").picture !== null && ["manage-cameras", "manual-control"].every((app) => busy.test(of(app).status)), of("manual-control").status);
 

@@ -14,6 +14,7 @@ import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -29,8 +30,9 @@ import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/native-controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import PosPad from "@src/components/PosPad.vue";
-import StateGlyph from "@src/components/StateGlyph.vue";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
@@ -180,12 +182,12 @@ const captureMode = computed<"freerun" | "trigger">({
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
-const halted = computed(() => (telemetry.motion_status?.kind === "halted" ? telemetry.motion_status : null));
+const halted = computed(() => (isHalt(telemetry.motion_status) ? telemetry.motion_status : null));
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
     const refused = telemetry.motion_status;
-    if (refused) return { text: `free-run — ${refused.text}`, tone: "warn", title: refused.title };
+    if (refused) return { text: `free-run — ${refused.text}`, tone: refused.state === "fault" ? "fault" : "warn", title: refused.title };
     const t = telemetry.trigger;
     if (t) {
       const title = `${t.frames} frames, ${t.rejects} rejects, ${t.timeouts} timeouts`;
@@ -297,13 +299,14 @@ window.addEventListener("keydown", (e) => {
         :feed="frameL"
         :theme="THEME.L"
       />
-      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
           :color="THEME.L"
           aria-label="Left mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => dragEye('l', p)"
         >
@@ -315,7 +318,7 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-if="halted" class="split-tag on halted"><MotionStatusTag :status="halted" /></div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
@@ -394,13 +397,14 @@ window.addEventListener("keydown", (e) => {
         :feed="frameR"
         :theme="THEME.R"
       />
-      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
           :color="THEME.R"
           aria-label="Right mirror position"
           :keyboard="false"
+          :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => dragEye('r', p)"
         >
@@ -412,7 +416,7 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-if="halted" class="split-tag on halted"><MotionStatusTag :status="halted" /></div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>
@@ -628,11 +632,7 @@ window.addEventListener("keydown", (e) => {
     content: "⟂ ";
   }
   &.halted {
-    display: flex;
-    align-items: center;
-    gap: 0.4em;
     pointer-events: auto;
-    color: var(--danger-text);
   }
 }
 
@@ -687,6 +687,9 @@ window.addEventListener("keydown", (e) => {
       }
       &.warn {
         color: var(--warn);
+      }
+      &.fault {
+        color: var(--danger-text);
       }
     }
   }

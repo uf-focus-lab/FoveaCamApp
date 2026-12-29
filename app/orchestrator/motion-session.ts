@@ -12,8 +12,8 @@
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration, Eye as EyeOrBoth, Shortfall, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
-import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
-import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { endsPrograms, motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
+import { isHalt, LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, isShort, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
 import { EYES, type Eye } from "@lib/eyes";
@@ -138,9 +138,9 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   shortfall?: (volts: Shortfall) => void;
   /** True when the output is off, false once a steering step restarts motion. */
   halted?: (on: boolean) => void;
-  /** Whether the output is off, for what the app shows: it ends when the output comes on again,
-   *  while the mirrors still stand until the next steering step. */
-  outputOff?: (off: boolean) => void;
+  /** The halt an app shows: while the output is off, though the mirrors stand until the next steering step,
+   *  and from a stop of the planner's own until that step; null when neither. */
+  showHalt?: (status: MotionStatus | null) => void;
   /** Why the mirrors stand after a halt, for an app whose mirrors follow by themselves; null once they move. */
   stands?: (status: MotionStatus | null) => void;
 }
@@ -151,7 +151,8 @@ export interface MotionSession {
   readonly calibrated: boolean;
   /** Calibrated with a connected controller bound: a follow can be planned. */
   readonly aimable: boolean;
-  /** Both eyes stand: the drivers went off (switched off, disarmed, or the controller gone) and nothing steered since. */
+  /** Both eyes stand: the drivers went off (switched off, disarmed, or the controller gone) or the planner stopped by itself
+   *  (`hostStale`), and nothing steered since. */
   readonly halted: boolean;
   /** **A command names `eye`, both without one: it wakes them**, and each eye it wakes gets its target again.
    *  False while the output is off or the controller gone. What `aim` reaches reads `halted` instead. */
@@ -224,19 +225,22 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
         it.end = null;
       } else it.end ??= lease.drive(eye, it.source);
   };
-  let off = false, shown = "null";
-  const showOutput = () => {
-    const node = motionNode(), next = !node.actuationPermitted || off && node.enabling;
-    if (next !== off) {
-      off = next;
-      opts.outputOff?.(off);
-    }
-    const status: MotionStatus | null = off ? { kind: "halted" } : !lease.halted ? null
-      : !node.bound?.connected ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: lost ? WAITING_LINK : null };
+  let off = false;
+  const shown = { showHalt: "null", stands: "null" };
+  const show = (as: keyof typeof shown, status: MotionStatus | null) => {
     const key = JSON.stringify(status);
-    if (key === shown) return;
-    shown = key;
-    opts.stands?.(status);
+    if (key === shown[as]) return;
+    shown[as] = key;
+    opts[as]?.(status);
+  };
+  const showOutput = () => {
+    const node = motionNode();
+    off = !node.actuationPermitted || off && node.enabling;
+    const status: MotionStatus | null = off ? { kind: "halted" } : !lease.halted ? null
+      : !node.bound?.connected ? { kind: "halted", detail: LINK_LOST }
+      : lease.stoppedBy ? { kind: "waiting", fault: lease.stoppedBy } : { kind: "waiting", detail: lost ? WAITING_LINK : null };
+    show("showHalt", off || status?.fault ? status : null);
+    show("stands", status);
   };
   let told = false;
   /** After an eye began to stand, or woke. */
@@ -249,7 +253,7 @@ function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (()
     opts.halted?.(halted);
   };
   undo.push(lease.onFault(f => {
-    if (f.source !== "actuation" || f.kind === "refused") return;
+    if (!endsPrograms(f)) return;
     lost = f.kind === "closed";
     changed();
   }));
@@ -312,10 +316,10 @@ const STATUS_HOLD_MS = 2000;
 export interface LeaseStatus {
   /** Runs a lease call: a throw becomes the status (reported once per label
    *  until it is accepted again) and false; an accepted call clears a status
-   *  older than the hold. `halted` stands until the output is on. */
+   *  older than the hold. A halt stands until `halted(null)`. */
   run(label: string, fn: () => void): boolean;
   fault(f: LeaseFault): void;
-  halted(on: boolean): void;
+  halted(status: MotionStatus | null): void;
   set(status: MotionStatus | null): void;
   current(): StatusView | null;
 }
@@ -334,11 +338,6 @@ export function followBlock({ ready, motion_status }: { ready: boolean; motion_s
   return !ready ? "The app is not ready." : motion_status?.kind === "halted" ? haltReason(motion_status) : null;
 }
 
-/** The fault cleared every program: nothing plays until a lease asks again. */
-export function endsPrograms({ source, kind }: LeaseFault): boolean {
-  return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
-}
-
 export function leaseFaultStatus(f: LeaseFault): MotionStatus {
   if (f.source === "actuation") return { kind: f.kind === "halted" ? "halted" : "output", detail: f.detail };
   if (f.kind === "plan" && f.detail) return { kind: "refused", eye: f.lane, fault: f.detail };
@@ -352,7 +351,7 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
   let since = 0;
   const reported = new Set<string>();
   const set = (status: MotionStatus | null) => {
-    if (view?.kind === "halted" && status && status.kind !== "halted" && status.kind !== "waiting") return;
+    if (isHalt(view) && status && status.kind !== "halted" && status.kind !== "waiting") return;
     const next = status && statusView(status);
     since = now();
     if (next?.text === view?.text && next?.title === view?.title) return;
@@ -364,7 +363,7 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
       try {
         fn();
         reported.delete(label);
-        if (view && view.kind !== "halted" && now() - since >= STATUS_HOLD_MS) set(null);
+        if (view && !isHalt(view) && now() - since >= STATUS_HOLD_MS) set(null);
         return true;
       } catch (error) {
         const status = statusOf(error);
@@ -375,9 +374,8 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
       }
     },
     fault: f => set(leaseFaultStatus(f)),
-    halted(on) {
-      if (on) set({ kind: "halted" });
-      else if (view?.kind === "halted") set(null);
+    halted(status) {
+      if (status || isHalt(view)) set(status);
     },
     set,
     current: () => view,

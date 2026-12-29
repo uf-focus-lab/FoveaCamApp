@@ -20,6 +20,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge } from "@lib/stereo";
+import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
   disparity,
@@ -300,7 +301,7 @@ const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockM
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
-const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
+const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? telemetry.fault.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
 <template>
@@ -366,7 +367,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
         <span class="value depth">{{ depthText }} m</span>
         <div class="state">
           <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
-          <span class="status" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
+          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
                the propagated flag, NOT the programmatic-only PID slot. -->
@@ -559,7 +560,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <legend>Loop</legend>
           <div>
             <span>Status</span>
-            <span :title="mark?.title"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
+            <span :class="{ fault: telemetry.fault?.state === 'fault' }" :title="mark?.title"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
               :title="mark?.title" /><StateGlyph class="fault-glyph" :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
               icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span>
           </div>
@@ -659,6 +660,10 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
     width: 30vw;
     height: 22.5vw;
   }
+}
+
+.fault {
+  color: var(--danger-text);
 }
 
 .fault-glyph {

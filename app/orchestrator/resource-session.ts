@@ -174,7 +174,7 @@ export function defineResourceSession<C extends Contract>(
         if (await def.activate(sc, s) === false) await letGo();
       } catch (e) {
         // A cancelled opening's failure is moot.
-        if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
+        if (!sc.cancelled) s.fail(e instanceof Error ? e.message : String(e));
         await letGo();
       }
       if (sc.cancelled) await sc.drain();

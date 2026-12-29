@@ -26,7 +26,7 @@ import {
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
-import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, stoppedTitle, type StatusView } from "@lib/motion-status";
 import { markerNodes, sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { ConnectorError } from "@lib/connector/types";
 import { matchMagnification } from "@lib/vergence/vergence";
@@ -35,7 +35,7 @@ import { until } from "@orchestrator/until";
 import { calibrateDrift } from "./contract";
 import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate";
 import { createTileMatcher } from "./tile-matcher";
-import { gateOnLock } from "./drift-gate";
+import { gateOnLock, updateRefusal } from "./drift-gate";
 import { markerDrift, storeDrift, updatedDrifts } from "./drift-store";
 
 /** The measured magnification of each eye, for this session and the next steering record it stores. */
@@ -151,7 +151,11 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     return left && right ? { left, right } : null;
   }
 
-  const deriveDrift = (eye: Eye, rawAngle: Point2d | null) => markerDrift(angularFromCenter(), rawAngle, saved[eye]);
+  /** The drift each eye's marker shows now; null for an eye whose marker, or the wide camera's, is not seen. */
+  function measuredDrifts(mirrors = mirrorPos()): EyeDrifts {
+    const of = (eye: Eye, rawAngle: Point2d | null) => gateOnLock(markerDrift(angularFromCenter(), rawAngle, saved[eye]), trackers?.[eye]);
+    return { L: of("L", mirrors?.left ?? null), R: of("R", mirrors?.right ?? null) };
+  }
 
   function publishDetections(): void {
     if (!trackers) return;
@@ -209,7 +213,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     const size = (eye: Eye) => sizeOf(triple.leases[eye].camera);
     const ended = () =>
       !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.")
-      : held.halted ? new ConnectorError("halted", OUTPUT_OFF)
+      : held.halted ? new ConnectorError("halted", held.lease.stoppedBy ? stoppedTitle(held.lease.stoppedBy) : OUTPUT_OFF)
       : null;
     return {
       baselineMm: resolveBaseline(triple.baselineMm),
@@ -301,14 +305,8 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
 
   // Publish the mirror pose and the live derived drift at a modest rate.
   every(200, () => {
-    const c = mirrorPos();
-    s.telemetry({
-      mirror: c,
-      derived: {
-        L: gateOnLock(deriveDrift("L", c?.left ?? null), trackers?.L),
-        R: gateOnLock(deriveDrift("R", c?.right ?? null), trackers?.R),
-      },
-    });
+    const mirror = mirrorPos();
+    s.telemetry({ mirror, derived: measuredDrifts(mirror) });
   });
 
   scope.defer(() => selfCalibration.stop("The app closed."));
@@ -333,11 +331,11 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
       },
       async updateDrift({ role }) {
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
-        const c = mirrorPos();
-        if (!c) return;
-        // Commit only an eye whose tracker is locked; else keep the saved value.
-        const locked = { L: !!trackers?.L.target, R: !!trackers?.R.target };
-        await store(updatedDrifts(role, locked, { L: deriveDrift("L", c.left), R: deriveDrift("R", c.right) }, saved));
+        const next = updatedDrifts(role, measuredDrifts(), saved);
+        if (next) return store(next);
+        if (!trackers) throw new ConnectorError("not_ready", "The app is not ready.");
+        const { code, message } = updateRefusal(role, { L: trackers.L.target, C: trackers.C.target, R: trackers.R.target });
+        throw new ConnectorError(code, message);
       },
       async clearDrift({ role }) {
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");

@@ -20,6 +20,7 @@ import {
 import { defineResourceSession } from "@orchestrator/resource-session";
 import { Channel, defineContract } from "@lib/orchestrator/protocol";
 import { createEndpointPair } from "./fake-endpoint";
+import { followWithRefusals } from "@orchestrator/motion-session";
 import { quiesceController } from "@orchestrator/sessions/controller";
 import { setActiveController } from "@orchestrator/controller";
 import { ControllerStore, setActiveControllerStore } from "@orchestrator/controller-store";
@@ -123,6 +124,28 @@ describe("MotionNode binding", () => {
     await lease.release();
     expect(controller()!.inputs).toEqual([]);
   });
+});
+
+it("a stop of the planner's own halts what was sent before its fault arrived; a closed stream has nothing to halt", () => {
+  const { follow, halt, emitFault } = motion();
+  node.acquire("app").follow("L", { volts: VOLTS });
+  expect(halt).not.toHaveBeenCalled();
+  emitFault(plannerFault({ lane: null, kind: "hostStale" }));
+  expect(halt.mock.calls).toEqual([[]]);
+  expect(halt.mock.invocationCallOrder[0]).toBeGreaterThan(follow.mock.invocationCallOrder[0]!);
+  emitFault(plannerFault({ lane: null, kind: "closed" }));
+  expect(halt).toHaveBeenCalledOnce();
+});
+
+it("a follow between the planner's own stop and its fault is sent to none; a target out of range is still refused", () => {
+  const lease = node.acquire("app"), refused = vi.fn(), follower = followWithRefusals("app", refused);
+  const answer = (code: string) => motion().follow.mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
+  answer("Superseded");
+  expect(follower.follow(lease, "both", { volts: VOLTS })).toBe(false);
+  expect([refused.mock.calls, reports]).toEqual([[], []]);
+  answer("Range");
+  expect(follower.follow(lease, "L", { volts: VOLTS })).toBe(false);
+  expect(refused).toHaveBeenCalledOnce();
 });
 
 describe("an eye stands from a halt until a command names it", () => {
@@ -590,6 +613,7 @@ describe("MotionNode refusals and records", () => {
     at(6, () => lease.judge());
     at(0, () => motion().emitFault(plannerFault({ lane: null, kind: "hostStale" })));
     expect(told).toEqual([3, 4, 5, 0, 6, 0]);
+    lease.wake("both");
     at(6, () => lease.judge());
     await node.operator(false);
     expect(told.at(-1)).toBe(0);

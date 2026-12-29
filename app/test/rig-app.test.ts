@@ -15,7 +15,10 @@ vi.mock("@orchestrator/calibration", () => ({
 }));
 
 vi.mock("@orchestrator/motion-session", () => ({
-  useMotionLease: (scope: { defer(run: () => void): void }) => scope.defer(() => log.push("mirrors")),
+  useMotionLease: (scope: { defer(run: () => void): void }) => {
+    scope.defer(() => log.push("mirrors"));
+    return { lease: { onExposure: () => () => log.push("exposures"), onFault: () => () => log.push("faults") } };
+  },
 }));
 vi.mock("@orchestrator/triple-app", async (original) => ({
   ...await original<object>(),
@@ -26,6 +29,7 @@ vi.mock("@orchestrator/triple-app", async (original) => ({
 }));
 
 import { defineRigApp, type Rig } from "@orchestrator/rig-app";
+import { takeMirrors } from "@modules/mirror-link/mirrors";
 import { onReport } from "@orchestrator/diagnostics";
 import { setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
@@ -135,6 +139,21 @@ it("closing undoes the calls on the rig in reverse, whatever their order", async
     await app.leave();
     expect(log).toEqual([...undone, "release L", "release C", "release R"]);
   }
+});
+
+it("MirrorLink's scan has stopped before the mirrors and the cameras are let go", async () => {
+  open.mockImplementationOnce(async (rig: Rig) => {
+    await rig.cameras();
+    takeMirrors(rig, { aim() {} }, { onExposure() {}, onFault() {} }, () => log.push("forgotten"), async () => {
+      await flush();
+      log.push("scan stopped");
+    });
+    return { commands: { count: async () => 1 }, watch: { size() {} }, busy: () => null };
+  });
+  const app = start();
+  await app.visit();
+  await app.leave();
+  expect(log).toEqual(["scan stopped", "faults", "exposures", "forgotten", "mirrors", "release L", "release C", "release R"]);
 });
 
 it("an app that never asks for cameras opens none, and is ready", async () => {

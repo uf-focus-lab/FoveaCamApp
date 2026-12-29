@@ -379,7 +379,9 @@ time that calibration reaches a bound controller.
 - `telemetry.motion_status` reads `halted` while the mirror output is off, then `waiting` until
   `follow` or another command, in Drift and in Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
 
-With the mirrors on the markers, Update re-derives the stored drift.
+With the mirrors on the markers, Update re-derives the stored drift. An eye that was not measured keeps its saved
+one; with none measured nothing is stored, and the refusal (`no_marker`) and the Save buttons' `title` name the
+cameras without a marker.
 
 ### Storage and who applies the roll {#drift-storage}
 

@@ -12,7 +12,7 @@ export type MotionStatusKind =
   | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "halted" | "waiting" | "stream" | "stopped" | "failed";
 
 /** `fault` is the planner's fault name of a refusal or the kind of a stream
- *  fault; `detail` is the producer's own message, shown in the tooltip. */
+ *  fault, or of the planner's own stop that `waiting` follows; `detail` is the producer's own message, shown in the tooltip. */
 export type MotionStatus = {
   kind: MotionStatusKind;
   eye?: Eye | null;
@@ -29,6 +29,10 @@ export const linkLost = (status: StatusView) => status.title.includes(LINK_LOST)
 export const WAITING = "Waiting since the output went off";
 /** The controller is back, and no command came yet. */
 export const WAITING_LINK = "Waiting since the controller disconnected";
+
+/** The planner stopped the mirrors by itself with `fault`, and no command came yet. */
+export const stoppedTitle = (fault: string) =>
+  `Stopped: ${fault === "hostStale" ? "the app stalled" : STREAM_FAULT[fault]?.text ?? fault}`;
 
 export type StatusView = {
   /** `decide`: it waits for the operator, and nothing failed. */
@@ -141,19 +145,25 @@ export function statusView(status: MotionStatus): StatusView {
   const { kind, eye, fault, detail } = status;
   const named = kind === "refused" && fault ? fault
     : kind === "stream" && fault ? STREAM_FAULT[fault]?.text ?? fault
+    : kind === "waiting" && fault ? TEXT.halted
     : TEXT[kind];
   const head = kind === "refused" && fault ? refusedTitle(fault)
     : kind === "stream" && fault ? motionFaultTitle(fault)
+    : kind === "waiting" && fault ? stoppedTitle(fault)
     : kind === "waiting" && detail ? detail
     : TITLE[kind];
   return {
-    state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : kind === "waiting" ? "decide" : "warning",
+    state: kind === "output" || kind === "halted" || kind === "refused" || kind === "failed" ? "fault" : kind === "waiting" ? fault ? "fault" : "decide" : "warning",
     kind,
     eye: eye ?? null,
     text: eye ? `${eye} ${named}` : named,
     title: [eye && `${eye} eye`, head, !head.includes(detail ?? "") && detail].filter(Boolean).join(" · "),
   };
 }
+
+/** Shown as a halt: the output is off, or the planner stopped the mirrors by itself. A command is refused only for the first. */
+export const isHalt = (view: StatusView | null | undefined): boolean =>
+  view?.kind === "halted" || view?.kind === "waiting" && view.state === "fault";
 
 /** An error that names its status; `statusOf` reads it back. */
 export class MotionStatusError extends Error {

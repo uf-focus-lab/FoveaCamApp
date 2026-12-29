@@ -8,6 +8,8 @@ import {
   gateOnLock,
   driftDelta,
   driftUpdatable,
+  noMarker,
+  updateRefusal,
   DRIFT_NOISE_FLOOR_RAD,
   type LockState,
 } from "@modules/calibrate-drift/drift-gate";
@@ -70,4 +72,15 @@ describe("drift-gate.driftUpdatable", () => {
   it("is true for a first, unsaved measurement above the floor", () => {
     expect(driftUpdatable({ x: DRIFT_NOISE_FLOOR_RAD * 3, y: 0 }, null)).toBe(true);
   });
+});
+
+it("names the cameras an update waits for a marker on: the asked eyes' and the wide one", () => {
+  expect(noMarker("L", { L: {}, C: null, R: null })).toBe("No marker on C");
+  expect(noMarker("ALL", { L: null, C: null, R: {} })).toBe("No marker on L, C");
+  expect(noMarker("R", { L: null, C: {}, R: {} })).toBeNull();
+});
+
+it("an update that measured nothing is never silent: with every marker seen the app is not ready", () => {
+  expect(updateRefusal("L", { L: {}, C: null, R: null })).toEqual({ code: "no_marker", message: "No marker on C." });
+  expect(updateRefusal("L", { L: {}, C: {}, R: null })).toEqual({ code: "not_ready", message: "The app is not ready." });
 });

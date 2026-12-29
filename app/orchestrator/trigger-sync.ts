@@ -23,11 +23,13 @@ import {
   hasMeasuredFoveaReadout,
   readTriggerConfig,
 } from "./camera-trigger.js";
-import type { MotionLease } from "./motion-node.js";
+import { stoppedTitle } from "@lib/motion-status";
+import { endsPrograms, plannerStop, type MotionLease } from "./motion-node.js";
 import { guarded, report, span, timeSpan } from "./diagnostics.js";
 import { subscribe } from "./store-hub.js";
 
 const eyes = ["L", "R"] as const;
+const DETACHED = "controller or camera pair detached";
 
 export type PairExposureRequest = ReturnType<typeof frameRequestFromBudget>;
 
@@ -228,6 +230,10 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     const onFault = motion.onFault(f => {
       if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
         failed("reject", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
+      if (!endsPrograms(f) || faulted) return;
+      // The repeating exposure went with the programs.
+      const cause = plannerStop(f);
+      void stop(cause ? stoppedTitle(cause) : DETACHED, !cause);
     });
     const request = () => frameRequestFromBudget(live?.budget ?? budget, triple.settleTimeUs);
     const refresh = () => {
@@ -253,7 +259,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       if (opts.intent() && live.motion === opts.motion() && controller === live.controller && controller.connected &&
           controller.enabled && live.triple === opts.triple() && opts.poseReady())
         publishTelemetry();
-      else void stop("controller or camera pair detached");
+      else void stop(DETACHED);
     } else if (opts.intent() && !faulted && !engaging) {
       engaging = true;
       void queue(engage).finally(() => { engaging = false; });

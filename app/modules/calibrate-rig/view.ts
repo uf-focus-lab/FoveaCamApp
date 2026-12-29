@@ -3,7 +3,7 @@
 // What the calibration run's window shows, as plain functions.
 // spec: docs/spec/application/calibrate-rig.md#the-window
 
-import { linkLost, WAITING_LINK, type StatusView } from "@lib/motion-status";
+import { isHalt, linkLost, WAITING_LINK, type StatusView } from "@lib/motion-status";
 import type { ScaleSource } from "@lib/target-pattern";
 import type { CanvasStatus } from "@lib/telecanvas";
 import { primaryViewer } from "@lib/telecanvas-peer";
@@ -193,7 +193,7 @@ function next(known: Known, canvas: CanvasStatus): Doing {
     if (motion_status?.kind === "halted") return { state: "fault", label: linkLost(motion_status) ? BLOCKS.no_controller! : BLOCKS.halted!, code: "halted", title: `${linkLost(motion_status) ? "Connect the controller" : "Switch the mirror output on"}, then Continue takes the same step again` };
     if (display) return fault(DISPLAY_FAULTS[display.code]!, display);
     if (run.phase === "waiting" && run.repeat) return fault("Repeat placement", run.lastFault ?? { code: "no_poses", message: "" }, "warning");
-    if (run.phase === "waiting" && run.next === "resume_output") return { state: "decide", label: "Continue", code: "", title: motion_status?.title === WAITING_LINK ? `${WAITING_LINK} · Continue takes the same step again`
+    if (run.phase === "waiting" && run.next === "resume_output") return { state: "decide", label: "Continue", code: "", title: motion_status && (isHalt(motion_status) || motion_status.title === WAITING_LINK) ? `${motion_status.title} · Continue takes the same step again`
       : "The mirror output went off and is on again: Continue takes the same step again" };
     if (run.phase === "waiting" && run.next === "release_platform") return fault("Let the platform go", { code: "superseded", message: "Someone else drives the platform; once they are done, Continue takes the same pose again" }, "warning");
     if (run.phase === "waiting" && run.next) { const [label, title] = move(run); return { state: "decide", label, code: "", title }; }

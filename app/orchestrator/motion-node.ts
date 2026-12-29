@@ -65,6 +65,15 @@ export type ActuationRefusal = {
 };
 
 export type LeaseFault = MotionFault | ActuationRefusal;
+
+/** The fault cleared every program: both eyes stand until a command names them. */
+export function endsPrograms({ source, kind }: LeaseFault): boolean {
+  return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
+}
+/** The kind of a stop the planner made by itself. A closed stream is the lost link. */
+export function plannerStop(fault: LeaseFault): string | null {
+  return fault.source === "planner" && fault.kind !== "closed" && endsPrograms(fault) ? fault.kind : null;
+}
 export type LaneLimits = MotionProbe["lanes"][number]["limits"];
 
 type ProbeMaxima = {
@@ -122,8 +131,10 @@ export interface AcquireOptions {
 export interface MotionLease {
   readonly owner: string;
   readonly eyes: readonly Lane[];
-  /** Every eye of the lease stands: the drivers went off, and no command named one since. */
+  /** Every eye of the lease stands: the drivers went off or the planner stopped by itself, and no command named one since. */
   readonly halted: boolean;
+  /** While `halted`: the kind of the planner's own stop; null when the drivers went off. */
+  readonly stoppedBy: string | null;
   /** Of `eye`, what a send reaches: the eyes that do not stand. */
   moving(eye: Eye): readonly Lane[];
   /** A command names `eye`. Returns the eyes it woke; none while the output is off. */
@@ -243,8 +254,9 @@ export class MotionNode {
   private readonly arbiter = new ActuationArbiter();
   private readonly leases = new Set<MotionLeaseImpl>();
   private readonly eyeOwner: Record<Lane, MotionLeaseImpl | null> = { L: null, R: null };
-  /** **An eye stands from a halt until a command names it.** Every time the drivers go off is a halt. */
-  private readonly standing = new Set<Lane>();
+  /** **An eye stands from a halt until a command names it.** Every time the drivers go off is a halt, and so is
+   *  a stop of the planner's own, whose kind is kept with the eye (null: the drivers). */
+  private readonly standing = new Map<Lane, string | null>();
   private readonly trackOwner = new Map<number, MotionLeaseImpl>();
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
@@ -297,6 +309,8 @@ export class MotionNode {
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
     motion.onFault(fault => {
       if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
+      if (endsPrograms(fault)) this.stand(plannerStop(fault));
+      if (plannerStop(fault)) motion.halt(); // nothing sent before this fault arrived may fly on
       this.judge(); // the planner may have stopped an eye by itself
       this.faultListeners.forEach(cb => cb(fault));
     });
@@ -421,7 +435,7 @@ export class MotionNode {
     const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner, { profile: opts.profile }));
     for (const eye of eyes) {
       this.eyeOwner[eye] = lease;
-      this.standing.add(eye);
+      this.standing.set(eye, null);
     }
     this.wake(eyes); // opening is a command
     this.leases.add(lease);
@@ -435,6 +449,11 @@ export class MotionNode {
   /** @internal */
   moving(eyes: readonly Lane[]): Lane[] {
     return eyes.filter(eye => !this.standing.has(eye));
+  }
+
+  /** @internal */
+  stoppedBy(eyes: readonly Lane[]): string | null {
+    return eyes.map(eye => this.standing.get(eye)).find(Boolean) ?? null;
   }
 
   /** @internal */
@@ -612,8 +631,13 @@ export class MotionNode {
     }
   }
 
+  /** An eye that stands already keeps its cause, unless the drivers go off. */
+  private stand(stoppedBy: string | null): void {
+    for (const eye of LANES) if (!stoppedBy || !this.standing.has(eye)) this.standing.set(eye, stoppedBy);
+  }
+
   private refuse(kind: ActuationRefusal["kind"], detail: string): void {
-    for (const eye of LANES) this.standing.add(eye);
+    this.stand(null);
     this.judge();
     const refusal: ActuationRefusal = { source: "actuation", kind, detail };
     this.faultListeners.forEach(cb => cb(refusal));
@@ -684,6 +708,10 @@ class MotionLeaseImpl implements MotionLease {
     return !this.node.moving(this.eyes).length;
   }
 
+  get stoppedBy(): string | null {
+    return this.halted ? this.node.stoppedBy(this.eyes) : null;
+  }
+
   moving(eye: Eye): readonly Lane[] {
     return this.node.moving(eyesOf(eye));
   }
@@ -732,7 +760,13 @@ class MotionLeaseImpl implements MotionLease {
     const moving = this.moving(eye), only = moving.length < eyes.length ? moving[0] : undefined;
     const sent = !moving.length ? null : only ? partOf(target, only) : target;
     if (!sent) return [];
-    motion.follow(only ?? eye, sent);
+    try {
+      motion.follow(only ?? eye, sent);
+    } catch (error) {
+      // The planner stopped by itself and its fault is on the way: no target was refused, and the halt says the rest.
+      if ((error as { code?: unknown }).code === "Superseded") return [];
+      throw error;
+    }
     this.judge();
     this.engage();
     return moving;

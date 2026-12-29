@@ -9,6 +9,7 @@ You may find the full license in project root directory.
 import type { StatusView } from "@lib/motion-status";
 import UiIcon from "@src/ui/UiIcon.vue";
 import MotionStatusTag from "./MotionStatusTag.vue";
+import StateGlyph from "./StateGlyph.vue";
 
 defineProps<{ status: StatusView | null }>();
 const emit = defineEmits<{ follow: [] }>();
@@ -16,21 +17,26 @@ const emit = defineEmits<{ follow: [] }>();
 
 <template>
   <span class="follow-tag">
-    <button v-if="status?.kind === 'waiting'" type="button" :title="`${status.title} · follow the markers with both eyes`" aria-label="Follow the markers" @click="emit('follow')">
-      <UiIcon name="play" :size="12" />
-    </button>
+    <template v-if="status?.kind === 'waiting'">
+      <StateGlyph class="halt" :class="{ hidden: status.state !== 'fault' }" state="fault" :title="status.title" />
+      <button type="button" :title="`${status.title} · follow the markers with both eyes`" aria-label="Follow the markers" @click="emit('follow')">
+        <UiIcon name="play" :size="12" />
+      </button>
+    </template>
     <MotionStatusTag v-else :status="status" />
   </span>
 </template>
 
 <style scoped>
 .follow-tag { display: inline-flex; align-items: center; flex: none; inline-size: 10ch; block-size: 1.6em; line-height: 1.6em; }
+.halt { margin-inline-start: 1ch; }
+.hidden { visibility: hidden; }
 button {
   display: grid;
   place-items: center;
-  inline-size: 8ch;
+  flex: 1;
   block-size: 100%;
-  margin: 0 0 0 1ch;
+  margin: 0 1ch 0 .5ch;
   padding: 0;
   border: 1px solid var(--decide);
   border-radius: 4px;
