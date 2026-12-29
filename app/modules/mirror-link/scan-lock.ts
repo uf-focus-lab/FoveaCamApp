@@ -13,10 +13,10 @@ import type { ServerSession } from "@orchestrator/runtime";
 import { hostNowNs } from "@orchestrator/time-align";
 import { createVisionWorker } from "@orchestrator/vision-worker-host";
 import type { mirrorLink } from "./contract";
+import type { EyeLane } from "./eye-lane";
 import { firstPassNs, type EyeRun } from "./eye-run";
 import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
 import { OpticalLock, phaseSamplingPlan, unknownDrift, type ClockDrift, type LockStatus } from "./optical-lock";
-import type { ScanRun } from "./scan-run";
 import type { Wiring } from "./wiring";
 
 export interface ScanLockDeps {
@@ -29,15 +29,11 @@ export interface ScanLockDeps {
   settledNs(): bigint;
   scanPipe(side: Eye): string | undefined;
   readers: Pick<Wiring, "openReader" | "closeReader">;
-  anchorFor: ScanRun["anchorFor"];
-  playEye: ScanRun["playEye"];
-  exposeEye: ScanRun["exposeEye"];
+  lane: Pick<EyeLane, "offsetNs" | "shift" | "unshift" | "anchorFor" | "play" | "expose">;
 }
 
-export function createScanLock({ s, triple, eyes, settling, settledNs, scanPipe, readers, anchorFor, playEye, exposeEye }: ScanLockDeps) {
+export function createScanLock({ s, triple, eyes, settling, settledNs, scanPipe, readers, lane }: ScanLockDeps) {
   const { openReader, closeReader } = readers;
-  /** Offset of each eye's phase anchor (ns). */
-  const offsetNs: Record<Eye, number> = { L: 0, R: 0 };
   /** Learned by the lock, kept while a scan runs: an edit may replace the lock, not the clocks. */
   const clockDrift: Record<Eye, ClockDrift> = { L: unknownDrift(), R: unknownDrift() };
 
@@ -69,7 +65,7 @@ export function createScanLock({ s, triple, eyes, settling, settledNs, scanPipe,
       let { revision } = eye, editedNs = 0n;
       let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
       const publish = (status: LockStatus, misaligned: number | null = null, fault: PictureFault | null = null) => {
-        phaseFeedback[side] = { status, misaligned, fault, ...seen, offsetUs: offsetNs[side] / 1000 };
+        phaseFeedback[side] = { status, misaligned, fault, ...seen, offsetUs: lane.offsetNs[side] / 1000 };
         s.telemetry({ snake_feedback: { ...phaseFeedback } });
       };
       if (!params) { publish("Check timing"); continue; }
@@ -112,23 +108,23 @@ export function createScanLock({ s, triple, eyes, settling, settledNs, scanPipe,
           }
           const delta = loop.observe(misaligned);
           if (delta) {
-            offsetNs[side] += delta;
-            const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
+            lane.shift(side, delta);
+            const anchorNs = lane.anchorFor(side, eye.plan, eye.referenceNs);
             stepping = true;
-            void playEye(side, eye.plan, eye.center, { phaseAnchorNs: anchorNs }, eye.plan.profile).then((played) => {
+            void lane.play(side, eye.plan, eye.center, { phaseAnchorNs: anchorNs }, eye.plan.profile).then((played) => {
               if (!current()) return;
               if (played.refusal) {
-                offsetNs[side] -= delta;
+                lane.shift(side, -delta);
                 stopPhase(side);
                 publish("Refused");
                 return;
               }
               eye.anchorNs = anchorNs;
-              exposeEye(side, eye);
+              lane.expose(side, eye);
               stepping = false;
               publish(loop.state, misaligned, fault);
             }, (e) => {
-              offsetNs[side] -= delta;
+              lane.shift(side, -delta);
               stopPhase(side);
               publish("Refused");
               if (statusOf(e).kind !== "cancelled") report("mirror-link", side + " phase replan: " + errorLine(e), "warning");
@@ -149,12 +145,12 @@ export function createScanLock({ s, triple, eyes, settling, settledNs, scanPipe,
   }
 
   return {
-    offsetNs, feedback: phaseFeedback, stop: stopPhase, sync: syncPhaseWorkers,
+    feedback: phaseFeedback, stop: stopPhase, sync: syncPhaseWorkers,
     /** The pictures of the last edit may show either setting. */
     edited: (side: Eye) => phaseWorkers[side]?.edited(),
     /** The scan ended: the next one learns anew. */
     reset() {
-      offsetNs.L = offsetNs.R = 0;
+      lane.unshift();
       for (const side of EYES) clockDrift[side] = unknownDrift();
     },
   };

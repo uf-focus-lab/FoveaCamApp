@@ -40,6 +40,7 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { same } from "@orchestrator/persist-keys";
 import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
+import { createEyeLane } from "./eye-lane";
 import { createScanLock } from "./scan-lock";
 import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
@@ -169,6 +170,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     let readStreamFaults = (): StreamFaults => ({});
 
+    const lane = createEyeLane({ motion: () => motion });
     const lock = createScanLock({
       s,
       triple: () => triple,
@@ -177,9 +179,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       settledNs: () => scan.settledNs,
       scanPipe: side => scanPipes[side]?.pipeId,
       readers: wiring,
-      anchorFor: (...of) => scan.anchorFor(...of),
-      playEye: (...of) => scan.playEye(...of),
-      exposeEye: (...of) => scan.exposeEye(...of),
+      lane,
     });
 
     const gains = createGainRun({
@@ -190,7 +190,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     });
 
     const scan = createScanRun({
-      s, pose, settings, drawing, vergence, wiring, lock, gains,
+      s, pose, settings, drawing, vergence, wiring, lane, lock, gains,
       tellReaders: scanning => scanning ? decoders.pushRingEnabled() : decoders.scanEnded(),
       triple: () => triple,
       motion: () => motion,
@@ -240,7 +240,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scanActive: () => scan.active,
       scanAllowed: () => scan.allowed,
       readouts: () => scan.readouts,
-      lock: side => ({ offsetNs: lock.offsetNs[side], feedback: lock.feedback[side] }),
+      lock: side => ({ offsetNs: lane.offsetNs[side], feedback: lock.feedback[side] }),
       lastRecord: scan.lastRecord,
       intrinsic: side => cameraIntrinsics[side],
       isRectified: side => wiring.rectified.has(side),

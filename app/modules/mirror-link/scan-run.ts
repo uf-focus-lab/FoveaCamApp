@@ -5,32 +5,26 @@
 // offsets from the eye's phase anchor. spec: docs/spec/application/mirror-link.md#lifecycle
 
 import type { RecordedInForce } from "../../../docs/schema/fovea.js";
-import type { ExposureRecord, ScanPhase } from "core/Motion";
+import type { ExposureRecord } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import {
-  readoutSpacingUs,
-  UNKNOWN_LIMITS,
-  type TimingLimits,
-  type TriggeredTiming,
-} from "@lib/camera-timing";
+import type { TriggeredTiming } from "@lib/camera-timing";
 import { EYES, type Eye } from "@lib/eyes";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { errorLine } from "@lib/util/errors";
-import { usToNs } from "@lib/util/time";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { holdTriggeredCameras, type TriggeredHold } from "@orchestrator/camera-settings";
 import { report } from "@orchestrator/diagnostics";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { endsPrograms, type MotionSession } from "@orchestrator/motion-session";
 import { same } from "@orchestrator/persist-keys";
 import type { ServerSession } from "@orchestrator/runtime";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { ScanProfile, ScanRefusal, ScanTelemetry, mirrorLink } from "./contract";
+import type { ScanTelemetry, mirrorLink } from "./contract";
 import type { Drawing } from "./drawing";
 import { createExposureWatch } from "./exposure-watch";
-import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
+import { firstPassNs, fliesOther, flownOf, isRefused, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
+import type { EyeLane } from "./eye-lane";
 import type { Flies, GainRun } from "./gain-run";
 import type { Pose } from "./pose";
 import { startRefusal, validateTiming } from "./scan-checks";
@@ -38,7 +32,6 @@ import type { ScanLock } from "./scan-lock";
 import {
   appliedScan,
   keepWindows,
-  nextSlotNs,
   refusalFor,
   sameTiming,
   scanProgram,
@@ -69,7 +62,8 @@ export interface ScanRunDeps {
   vergence: Pick<VergenceRun, "flown" | "stay" | "sync" | "stopAutomatic">;
   wiring: Pick<Wiring, "holdCameras" | "releaseCameras" | "syncScanPipes" | "retireScanPipes">;
   gains: Pick<GainRun, "apply" | "applyEye">;
-  lock: Pick<ScanLock, "offsetNs" | "edited" | "reset">;
+  lane: EyeLane;
+  lock: Pick<ScanLock, "edited" | "reset">;
   /** What flies changed, or a running scan ended: for the readers of the pictures. */
   tellReaders(scanning: boolean): void;
   triple(): CalibratedTriple | null;
@@ -82,7 +76,7 @@ export interface ScanRunDeps {
 }
 
 export function createScanRun(deps: ScanRunDeps) {
-  const { s, pose, vergence, lock, gains, tellReaders, triple, motion, focalPx, queue } = deps;
+  const { s, pose, vergence, lane, lock, gains, tellReaders, triple, motion, focalPx, queue } = deps;
   const { planFor, tell, limitRate, takeEdits } = deps.settings;
   const { refusals, setRefusal, drawSoon, drawScanGeometry } = deps.drawing;
   const { syncScanPipes, retireScanPipes } = deps.wiring;
@@ -138,15 +132,10 @@ export function createScanRun(deps: ScanRunDeps) {
   }
 
   // -- camera programming (spec §exposure-windows) -------------------------
-  /** The fovea cameras in trigger mode while a scan runs. */
-  let cameras: TriggeredHold | null = null;
-  const limitsOf = (side: Eye): TimingLimits => cameras?.limits(side) ?? UNKNOWN_LIMITS;
-
   /** Arms `side` for `pulseUs`; the armed camera's rate limit is the scan's. */
   async function armEye(side: Eye, t: CalibratedTriple, pulseUs: number): Promise<TriggeredTiming> {
-    cameras ??= holdTriggeredCameras(t.leases);
-    const timing = await cameras.arm(side, pulseUs);
-    const max = limitsOf(side).frame_rate_max;
+    const timing = await lane.arm(side, t.leases, pulseUs);
+    const max = lane.limits(side).frame_rate_max;
     limitRate(side, Number.isFinite(max) ? max : null);
     return timing;
   }
@@ -154,9 +143,7 @@ export function createScanRun(deps: ScanRunDeps) {
   /** Restores the cameras after `leave`, even when that throws. */
   async function disarmCameras(leave?: () => void): Promise<void> {
     await deps.wiring.releaseCameras(async () => {
-      const held = cameras;
-      cameras = null;
-      const failures = await held?.restore() ?? [];
+      const failures = await lane.disarm();
       if (failures.length)
         report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
     }, leave);
@@ -166,42 +153,11 @@ export function createScanRun(deps: ScanRunDeps) {
   let run: { id: number; eyes: Record<Eye, EyeRun> } | null = null;
   let runIds = 0;
   let revisions = 0;
-  /** Labels each phase anchor's exposures for the scan pipes. */
-  let exposurePrograms = 0;
 
   const flies = (): Flies => scanActive && run ? { L: run.eyes.L.plan.mode, R: run.eyes.R.plan.mode } : null;
 
-  function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
-    return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lock.offsetNs[side]));
-  }
-
-  /** The readout each camera needs from a close to its next open, as the
-   *  motion stream holds the eye's exposures to it. */
-  function readoutUs(side: Eye): number {
-    return readoutSpacingUs(limitsOf(side));
-  }
-
-  /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
-   *  of a path leaving the mirror's range, which leaves the running program
-   *  untouched. */
-  async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, phase: ScanPhase, accepted: ScanProfile | null, keepTurns = false):
-      Promise<{ applied: AppliedScan; anchorNs: bigint; refusal: null } | { applied: null; refusal: ScanRefusal }> {
-    motion()!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-    try {
-      const drawn = await motion()!.lease.scan(side, scanProgram(plan, center, keepTurns), phase);
-      const timing = side === "L" ? drawn.left : drawn.right;
-      if (!timing) throw new Error(`the planner drew no ${side} scan`);
-      return { applied: appliedScan(plan, timing, readoutUs(side)), anchorNs: drawn.phaseAnchorNs, refusal: null };
-    } catch (e) {
-      const error = e as { code?: unknown; message?: unknown };
-      if (typeof error.code !== "string") throw e;
-      if (error.code === "Superseded") throw new MotionStatusError({ kind: "cancelled" });
-      return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
-    }
-  }
-
   /** Finds the turns of these eyes' scans off this thread, both at once,
-   *  until a stop or `signal`: `playEye` then answers at once. */
+   *  until a stop or `signal`: `lane.play` then answers at once. */
   async function findTurns(
     eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[],
     { keepTurns = false, signal }: { keepTurns?: boolean; signal?: AbortSignal } = {},
@@ -248,7 +204,7 @@ export function createScanRun(deps: ScanRunDeps) {
       if (!back.refused) return void Object.assign(eye, back);
       setRefusal(side, refusalFor(fault.detail, plan.profile, previous.plan.profile));
       Object.assign(eye, back, { revision: ++revisions });
-      exposeEye(side, eye);
+      lane.expose(side, eye);
       setInForce(side, null, BigInt(inForce[side]?.atSteadyNs ?? hostNowNs()));
       if (settlesPending === 0) restoreInForce(side);
       setSettling(true);
@@ -256,32 +212,6 @@ export function createScanRun(deps: ScanRunDeps) {
       publishReadouts();
       moved();
     });
-  }
-
-  /** Replace the eye's exposures: one repeating trigger per window at its
-   *  offset from the phase anchor, from the next slot that can still be met,
-   *  labelled with its window (`slot`) and this anchor (`program`). They
-   *  start once the eye is on the scan path, then fire through every later
-   *  edit; new ones take over from the ones they replace. */
-  function exposeEye(side: Eye, eye: EyeRun): void {
-    const replaced = eye.requests;
-    const fromNs = hostNowNs() + (replaced.length ? 0n : EXPOSE_LEAD_NS);
-    const { windows, periodUs } = eye.applied;
-    const periodNs = usToNs(periodUs);
-    const program = ++exposurePrograms;
-    const opens = windows.map(w => nextSlotNs(eye.anchorNs + usToNs(w.tOffsetUs), periodNs, fromNs));
-    eye.requests = windows.map((w, slot) =>
-      motion()!.lease.expose({
-      cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, replaces: replaced, slot, program,
-    }));
-    eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
-    eye.replacing = replaced.length > 0;
-    eye.lastOkTriggerNs = 0n;
-  }
-
-  function cancelEye(eye: EyeRun): void {
-    for (const id of eye.requests) motion()?.lease.cancelExposure(id);
-    eye.requests = [];
   }
 
   async function startScanNow(asked: number, signal?: AbortSignal): Promise<boolean> {
@@ -320,8 +250,8 @@ export function createScanRun(deps: ScanRunDeps) {
       for (const side of EYES) {
         const plan = plans[side];
         const center = eyeCenter(side);
-        const anchorNs = anchorFor(side, plan, referenceNs);
-        const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs }, null);
+        const anchorNs = lane.anchorFor(side, plan, referenceNs);
+        const played = await lane.play(side, plan, center, { phaseAnchorNs: anchorNs }, null);
         setRefusal(side, played.refusal);
         if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
         streamed = true;
@@ -336,10 +266,10 @@ export function createScanRun(deps: ScanRunDeps) {
         await leaveIfCancelled();
       }
       // The armed cameras' readouts space the windows.
-      m.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+      lane.spaceReadouts();
       for (const side of EYES) {
-        drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
-        validateTiming(side, drawn[side].applied, timings[side], limitsOf(side));
+        drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, lane.readoutUs(side));
+        validateTiming(side, drawn[side].applied, timings[side], lane.limits(side));
       }
       const eyes = {} as Record<Eye, EyeRun>;
       for (const side of EYES) {
@@ -347,7 +277,7 @@ export function createScanRun(deps: ScanRunDeps) {
           plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
           requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, refused: null, revision: ++revisions, startedAtNs: referenceNs, stateRevision,
         };
-        exposeEye(side, eyes[side]);
+        lane.expose(side, eyes[side]);
       }
       run = { id: ++runIds, eyes };
       scanActive = true;
@@ -373,7 +303,7 @@ export function createScanRun(deps: ScanRunDeps) {
       vergence.sync();
       cancelReplace();
       try {
-        if (current) for (const side of EYES) cancelEye(current.eyes[side]);
+        if (current) for (const side of EYES) lane.cancel(current.eyes[side]);
         if (streamed) {
           pose.tracked = false; // an eye's scan took its lane from the loop
           aim();
@@ -417,7 +347,7 @@ export function createScanRun(deps: ScanRunDeps) {
       if (isRefused(eye, plan, center, editing)) continue;
       eye.refused = null;
       let { referenceNs, carryPhase } = phaseOf(plan, eye, current.eyes[side === "L" ? "R" : "L"]);
-      let anchorNs = anchorFor(side, plan, referenceNs);
+      let anchorNs = lane.anchorFor(side, plan, referenceNs);
       const sameProgram = samePath && !carryPhase && anchorNs === eye.anchorNs;
       let applied = eye.applied;
       if (sameProgram) {
@@ -426,11 +356,11 @@ export function createScanRun(deps: ScanRunDeps) {
           drawScanGeometry();
         }
         if (same(plan.profile, eye.plan.profile)) continue;
-        applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
+        applied = appliedScan(plan, eye.applied.timing, lane.readoutUs(side));
       } else {
         // The lock may take a refused step back while this plays: the next replan's.
-        const offsetNs = anchorFor(side, plan, 0n);
-        const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs, carryPhase }, eye.plan.profile, editing);
+        const offsetNs = lane.anchorFor(side, plan, 0n);
+        const played = await lane.play(side, plan, center, { phaseAnchorNs: anchorNs, carryPhase }, eye.plan.profile, editing);
         setRefusal(side, played.refusal);
         if (played.refusal) {
           drawScanGeometry();
@@ -450,10 +380,10 @@ export function createScanRun(deps: ScanRunDeps) {
           // A TriggerWidth camera exposes for the pulse: only a Timed one is armed for it.
           if (timing.exposure_mode === "Timed") {
             timing = await armEye(side, t, pulseUs);
-            motion()!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-            applied = appliedScan(plan, applied.timing, readoutUs(side));
+            lane.spaceReadouts();
+            applied = appliedScan(plan, applied.timing, lane.readoutUs(side));
           }
-          validateTiming(side, applied, timing, limitsOf(side));
+          validateTiming(side, applied, timing, lane.limits(side));
         } catch (e) {
           return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
         }
@@ -464,7 +394,7 @@ export function createScanRun(deps: ScanRunDeps) {
         stateRevision: plan === newest ? newestRevision : askedRevision,
         keptTurns: sameProgram ? eye.keptTurns : editing && !!plan.fastest,
       });
-      if (rewindowed) exposeEye(side, eye);
+      if (rewindowed) lane.expose(side, eye);
       changed = true;
     }
     if (!changed) return;
@@ -486,7 +416,7 @@ export function createScanRun(deps: ScanRunDeps) {
     cancelReplace();
     try {
       await disarmCameras(() => {
-        for (const side of EYES) if (current) cancelEye(current.eyes[side]);
+        for (const side of EYES) if (current) lane.cancel(current.eyes[side]);
         aim();
         retireScanPipes();
       });
@@ -523,7 +453,7 @@ export function createScanRun(deps: ScanRunDeps) {
   function publishReadouts(): void {
     if (!run) return;
     const { eyes } = run;
-    const readout = (side: Eye) => eyeReadout(side, eyes[side], limitsOf(side), focalPx(side));
+    const readout = (side: Eye) => eyeReadout(side, eyes[side], lane.limits(side), focalPx(side));
     const both = { L: readout("L"), R: readout("R") };
     splitReadouts = both;
     activeScan = scanReadout(both);
@@ -686,7 +616,7 @@ export function createScanRun(deps: ScanRunDeps) {
     /** The published readouts. */
     get readouts() { return { scan: activeScan, eyes: splitReadouts }; },
     start, stop, stopNow: stopScanNow, abort: abortScanNow, moved, scheduleReplace,
-    anchorFor, playEye, exposeEye, onExposure, onFault, motionPerf, tick: tickScan,
+    onExposure, onFault, motionPerf, tick: tickScan,
     lastRecord: watch.lastRecord,
     open() { scanAllowed = true; },
     /** No start succeeds from here on; one under way leaves. */

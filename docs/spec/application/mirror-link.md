@@ -24,6 +24,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
   the cameras comes before the first is armed, and goes after they are restored.
 - **`exposure-watch.ts`**: A run's exposures are counted, and an eye that confirms none is warned of once.
 - **`scan-readouts.ts`**: What an eye flies becomes what the views, captures and accessories read.
+- **`eye-lane.ts`**: One eye's program and its exposures hang on the same phase anchor, which the optical lock shifts.
 - **`scan-lock.ts`**: The optical lock moves only a Snake's phase anchor, never while an edit waits for its settle.
 - **`gain-run.ts`**: Each eye has the gain of what it is told it flies, and gets its own back at the end.
 - **`fovea-optics.ts`**: What each fovea sees at neutral aim, from its own lens calibration or the wide camera's.
@@ -40,7 +41,7 @@ Still to do:
 - The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
   and the order of a swap above both.
 - `scan-run.ts` reaches back into the session, which the move onto the one shape has to settle:
-  - Cycle: the lock, which needs `playEye`, `exposeEye`, `anchorFor`, `editing` and `settledNs`.
+  - Read only: the lock asks it what flies, `editing` and `settledNs`.
   - Session variables: `triple()`, `motion()`, `streamFaults()`, `focalPx`.
   - Shared: `queue`, `pose.tracked` (written), `s.stateRevision`.
 

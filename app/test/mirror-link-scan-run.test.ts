@@ -26,6 +26,7 @@ vi.mock("@orchestrator/motion-node", async (original) => ({ ...await original<ob
 vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report: () => {} }));
 vi.mock("@orchestrator/time-align", async (original) => ({ ...await original<object>(), hostNowNs: () => 1_000_000_000n }));
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
+import { createEyeLane } from "@modules/mirror-link/eye-lane";
 import { eyeScanPlan } from "@modules/mirror-link/scan-program";
 import { createScanRun, type ScanRunDeps } from "@modules/mirror-link/scan-run";
 import { createTriggerOpChain } from "@lib/trigger-sync";
@@ -64,6 +65,7 @@ function make() {
     cancelExposure: (id: number) => void calls.push(`cancel ${id}`),
   };
   const refusals: any = { L: null, R: null };
+  const motion = () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => true });
   const triple = { leases: {} } as any, queue = createTriggerOpChain();
   const run = createScanRun({
     s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), stateRevision: 1 },
@@ -76,10 +78,10 @@ function make() {
       async releaseCameras(restore: () => Promise<void>, leave = () => {}) { leave(); await restore(); calls.push("let cameras go"); },
     },
     gains: { applyEye: async (side: Eye) => void calls.push(`gain ${side}`), apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
-    lock: { offsetNs: { L: 0, R: 0 }, edited() {}, reset() {} },
+    lane: createEyeLane({ motion } as any), lock: { edited() {}, reset() {} },
     tellReaders() {},
     triple: () => triple,
-    motion: () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => true }),
+    motion,
     streamFaults: () => ({}), focalPx: () => null, queue,
   } as unknown as ScanRunDeps);
   const settle = async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); await queue(async () => {}); };
