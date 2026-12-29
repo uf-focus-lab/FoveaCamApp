@@ -798,7 +798,12 @@ input.value {
   align-items: center;
   gap: 1ch;
 
+  & > :deep(button) { flex: none; }
   .verdict {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.8em;
     font-variant-numeric: tabular-nums;
     cursor: help;
