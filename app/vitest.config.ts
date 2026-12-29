@@ -50,6 +50,6 @@ export default defineConfig({
     hookTimeout: 60_000,
     setupFiles: ["test/helpers/patient.ts", "test/helpers/memory-graph.ts"],
     // Compiled for the window, not the server: these tests mount components and watch them re-render.
-    testTransformMode: { web: ["drag-rate", "ui-number-field", "claim-badge", "frame-view-fullscreen"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
+    testTransformMode: { web: ["drag-rate", "ui-number-field", "claim-badge", "intrinsic-record-chip"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
   },
 });

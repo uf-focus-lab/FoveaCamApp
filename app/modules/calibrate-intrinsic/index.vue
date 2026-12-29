@@ -12,11 +12,10 @@ You may find the full license in project root directory.
 import { computed, onUnmounted, ref, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { calibrateIntrinsic, MIN_SOLVE_SAMPLES, type RecordThumb } from "./contract";
+import { calibrateIntrinsic, MIN_SOLVE_SAMPLES } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
-import FrameView from "@src/components/FrameView.vue";
 import NavBack from "@src/components/NavBack.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import CameraRole from "@src/components/CameraRole.vue";
@@ -31,8 +30,8 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
-import { makeMat } from "@lib/mat";
 import { DictionaryTypeSelector } from "./dictionary-selector";
+import RecordChip from "./RecordChip.vue";
 import type { PreDefinedDictionary } from "core/Vision";
 
 const session = useSession(calibrateIntrinsic, "calibrate-intrinsic");
@@ -42,11 +41,6 @@ const { state, telemetry } = session;
 new Recording(session, "calibrate-intrinsic");
 // Capture facade — camera-icon toggle of the shared preview window.
 new Capture(session, "calibrate-intrinsic");
-
-// Wrap a record's downscaled Mono8 preview in a Mat for FrameView.
-function thumbMat(t: RecordThumb) {
-  return makeMat(t.data, [t.height, t.width], 1);
-}
 
 // CHECKER projection: the physical square size is renderer-local — it scales the
 // projected board only, never the corner-count math the session solves on.
@@ -209,15 +203,7 @@ const pendingWrites = usePendingWrites();
     <div class="right">
       <h2>Captured Records ({{ telemetry.recordCount }})</h2>
       <div class="records">
-        <div
-          v-for="rec in telemetry.records"
-          :key="rec.id"
-          class="record-chip"
-          title="Click to remove"
-          @click="session.call('removeRecord', { id: rec.id })"
-        >
-          <FrameView :mat="thumbMat(rec)" width="100%" />
-        </div>
+        <RecordChip v-for="rec in telemetry.records" :key="rec.id" :record="rec" :session="session" />
       </div>
       <div class="buttons">
         <span class="needed" :class="{ hidden: enough }" :title="shortfall">{{ telemetry.sampleCount }} / {{ MIN_SOLVE_SAMPLES }}</span>
@@ -323,16 +309,6 @@ const pendingWrites = usePendingWrites();
       gap: 0.5rem;
       align-content: flex-start;
       overflow-y: auto;
-    }
-    .record-chip {
-      inline-size: 8rem;
-      padding: 0.4em;
-      border-radius: 0.4em;
-      background: var(--tint-2);
-      cursor: pointer;
-      &:hover {
-        background: var(--tint-4);
-      }
     }
     .buttons {
       display: grid;
