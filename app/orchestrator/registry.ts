@@ -20,6 +20,7 @@ import { keepTriggerLines, restoreTriggerLines, runFree, type TriggerLineSnapsho
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear, rigAllowed } from "./hardware-gate.js";
 import { releaseNodes } from "./graph.js";
+import { whileLocked } from "./until.js";
 import { errorLine } from "@lib/util/errors";
 
 interface Shared {
@@ -34,11 +35,8 @@ export interface CameraLease {
   /** The shared native handle (property reads/writes act on the real camera). */
   readonly camera: Camera;
   /**
-   * Run `mutate` (e.g. a pixel-format change) against the shared handle. Camera
-   * frames flow through B's native `camera:<serial>` producer, not the JS loop,
-   * so this is just a hook to mutate the shared camera safely; renderers/vision
-   * workers read the
-   * pipe and tolerate the transient.
+   * Run `mutate` against the shared handle. The camera keeps streaming: what it
+   * refuses then (its pixel format) is written with its nodes undeclared.
    */
   reconfigure(mutate: () => void | Promise<void>): Promise<void>;
   /** Release this lease; the camera is closed when the last lease drops. */
@@ -189,16 +187,6 @@ async function restoreStrandedSettings(camera: Camera): Promise<void> {
   else await clear(cameraSettingsPath(camera.serial)).catch(() => {});
 }
 
-/** A handle just released may hold the device locked a moment longer. */
-async function whileLocked(write: () => void): Promise<void> {
-  for (const until = Date.now() + 3000; ; await new Promise((r) => setTimeout(r, 250)))
-    try {
-      return write();
-    } catch (error) {
-      if (Date.now() >= until) throw error;
-    }
-}
-
 /** Promote a freshly-opened `Camera` into the registry as a new `Shared`
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
@@ -290,8 +278,6 @@ export async function acquire(serial: string): Promise<CameraLease | null> {
       return s.camera;
     },
     async reconfigure(mutate) {
-      // No JS preview loop to pause — mutate the shared
-      // handle directly; B's native producer + pipe consumers ride the change.
       await mutate();
     },
     release() {
