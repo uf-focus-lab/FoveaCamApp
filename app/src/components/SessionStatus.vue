@@ -46,10 +46,10 @@ watch(
 .session-error {
   -webkit-app-region: no-drag;
   position: absolute;
-  inset: 2px 1ch auto;
-  margin-inline: auto;
-  inline-size: fit-content;
-  max-inline-size: calc(100% - 2ch);
+  inset: 2px 1ch auto auto;
+  inline-size: max-content;
+  /* In a narrow window over the app's name, never over the home button. */
+  max-inline-size: max(100% - 2ch, 280px);
   min-block-size: 28px;
   display: grid;
   align-items: center;
