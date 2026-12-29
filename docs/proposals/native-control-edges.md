@@ -90,7 +90,6 @@ display, telemetry, calibration solvers.
 
 | App | A starved or failed node |
 |---|---|
-| Split Tracking | the eye holds its last angle; ten misses release it as *lost* |
 | Multi Tracking | the visit holds or is skipped by the planner's track age, as today |
 | Disparity Scope | both eyes hold the last point; *tracker lost* after ten misses or a stall |
 | MirrorLink | the centre holds; status names the stale side |
@@ -98,8 +97,8 @@ display, telemetry, calibration solvers.
 
 ## 6. Order and what stays in JS
 
-(a) ports, transports, gate with the full debt list; (b) the exposure join; (c) `servo`,
-`mirror-out` for Split Tracking; (d) `template-match`, `vergence` for
+(a) ports, transports, gate with the full debt list; (b) the exposure join; (c) `servo`
+(no app declares it now) and `mirror-out`; (d) `template-match`, `vergence` for
 Disparity Scope, then MirrorLink; (e) `marker` and the marker servo.
 
 Stays by decision: calibration solvers, tour composition and strip re-planning (they change a plan, not a sample).

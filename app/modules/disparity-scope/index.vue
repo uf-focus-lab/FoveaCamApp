@@ -41,6 +41,7 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
+import { waitingForCameras } from "@src/components/not-ready";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -310,8 +311,8 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
   >
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L" />
-      <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L">
-        <PosPad class="ui-controls native-controls" :pos="telemetry.volt.L" :lim="voltRange" :color="THEME.L" aria-label="Left mirror position" />
+      <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
+        <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.L : null" :lim="voltRange" :color="THEME.L" aria-label="Left mirror position" />
       </MirrorPad>
     </div>
     <div class="view">
@@ -378,8 +379,8 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R" />
-      <MirrorPad :refused="refusalOf(telemetry.fault, 'R')" :short="telemetry.short.R">
-        <PosPad class="ui-controls native-controls" :pos="telemetry.volt.R" :lim="voltRange" :color="THEME.R" aria-label="Right mirror position" />
+      <MirrorPad :refused="refusalOf(telemetry.fault, 'R')" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
+        <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.R : null" :lim="voltRange" :color="THEME.R" aria-label="Right mirror position" />
       </MirrorPad>
     </div>
   </div>

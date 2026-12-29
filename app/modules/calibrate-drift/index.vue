@@ -6,6 +6,7 @@ import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
+import { refusalOf } from "@lib/mirror-refusal";
 import { useTripleBaseline } from "@lib/triple-baseline";
 import { useSession, usePipeView, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -13,6 +14,7 @@ import { calibrateDrift } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import TripleStage from "@src/components/TripleStage.vue";
+import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad, { type Pos } from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
@@ -89,9 +91,11 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <div class="pad" :title="padBlock">
-          <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"
-            :color="THEME[role]" :aria-label="`${role === 'L' ? 'Left' : 'Right'} mirror angle`" @select="(p) => (override[role].value = radians(p))" />
+        <div class="pad">
+          <MirrorPad :refused="refusalOf(telemetry.motion_status, role)" :short="null" :waiting="padBlock">
+            <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"
+              :color="THEME[role]" :aria-label="`${role === 'L' ? 'Left' : 'Right'} mirror angle`" @select="(p) => (override[role].value = radians(p))" />
+          </MirrorPad>
         </div>
       </template>
       <template v-else>
