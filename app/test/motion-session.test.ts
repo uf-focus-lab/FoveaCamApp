@@ -319,7 +319,7 @@ describe("the halt rule of a motion session", () => {
     const shown: (string | null)[] = [], halted = vi.fn();
     const t = await opened({ halted, stands: (status) => void shown.push(status && statusView(status).title) });
     for (const eye of ["L", "R"] as const) t.session.drive(eye, `servo/${eye}`);
-    expect(t.linked()).toBe("LR");
+    expect([t.linked(), t.sent()]).toEqual(["LR", "both"]);
     t.stale();
     expect([t.session.halted, halted.mock.calls, shown.at(-1)]).toEqual([true, [[true]], STALLED]);
     expect(t.status.current()).toMatchObject({ state: "fault", text: "halted", title: STALLED });
@@ -337,7 +337,7 @@ describe("the halt rule of a motion session", () => {
     const t = await opened({ stands: (status) => void (stands = status && statusView(status).title) });
     t.stale();
     await t.off();
-    expect([stands, t.status.current()?.kind]).toEqual(["Mirror output is off", "halted"]);
+    await vi.waitFor(() => expect([stands, t.status.current()?.kind]).toEqual(["Mirror output is off", "halted"]));
     await t.on();
     t.stale();
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -319,7 +319,7 @@ export class RollingSession {
     const block = this.deps.haltBlock?.();
     if (block) {
       // Without a controller from the start nothing went off: an edit may still start the first tour.
-      if (block === OUTPUT_OFF && !this.standing) this.stand();
+      if (block === OUTPUT_OFF && !this.standing) this.stand(null);
       return failure(block, "warning");
     }
     let roster: TargetRoster;
