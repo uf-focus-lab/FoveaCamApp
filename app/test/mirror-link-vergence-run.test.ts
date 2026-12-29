@@ -6,6 +6,7 @@ import type { VergenceResult } from "core/Tracker";
 import type { MotionSession } from "@orchestrator/motion-session";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { createPose } from "@modules/mirror-link/pose";
+import { clampAutoVergenceTimeout } from "@modules/mirror-link/vergence-timeout";
 import { createVergenceRun, type VergenceRunDeps } from "@modules/mirror-link/vergence-run";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -30,7 +31,8 @@ function make({ camera = true } = {}) {
     planned: { L: PLANNED, R: PLANNED },
     conv: { A2P: { C: ({ x, y }: { x: number; y: number }) => ({ x: x * 1000, y: y * 1000 }) } },
   } as any : null;
-  const is = { held: false, yields: false };
+  const is = { held: false, yields: false, halted: false, fails: null as "declare" | "tap" | "link" | null };
+  const lost = (step: typeof is.fails) => { if (is.fails === step) throw new Error("no such node"); };
   const short = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   const motion = {
     lease: { setTrack() {}, shortfall: short }, halted: false, aimable: true,
@@ -48,13 +50,13 @@ function make({ camera = true } = {}) {
   const run = createVergenceRun({
     s, pose, optics: () => triple,
     nodes: {
-      declare() { const loop = run.declared(); calls.push(loop ? "nodes on" : "nodes off"); if (loop) set = loop.params.set; },
+      declare() { const loop = run.declared(); if (loop) { lost("declare"); set = loop.params.set; } calls.push(loop ? "nodes on" : "nodes off"); },
       tell: params => { set = params.set; calls.push(params.hold ? "held" : "told"); },
       strip() {}, scales() {},
-      tap: read => { answer = read; return () => void calls.push("untap"); },
+      tap: read => { lost("tap"); answer = read; return () => void calls.push("untap"); },
     },
-    tracks: { link: () => void calls.push("tracks on"), drop: () => void calls.push("tracks off") },
-    hold: () => is.held, yields: () => is.yields, halted: () => false,
+    tracks: { link() { lost("link"); calls.push("tracks on"); }, drop: () => void calls.push("tracks off") },
+    hold: () => is.held, yields: () => is.yields, halted: () => is.halted,
     queue: op => void op(), moved: () => {},
   } satisfies VergenceRunDeps);
   run.sees({ wide: { width: 1000, height: 1000 }, fovea: { width: 500, height: 500 } });
@@ -62,9 +64,9 @@ function make({ camera = true } = {}) {
     calls, state, telemetry, pose, run, is, short,
     node: () => set,
     /** The node's answer after write `n`, its last unless named, moved to `dof`. */
-    answers: (dof: { panX?: number; verge?: number }, n = set.n) => answer({
+    answers: (dof: { panX?: number; verge?: number }, n = set.n, found: object = {}) => answer({
       verdict: "stepped", settled: false, set: n, pairs: 0, repeating: false,
-      dof: { panX: 0, panY: 0, verge: 0, v_shift: 0, ...dof },
+      dof: { panX: 0, panY: 0, verge: 0, v_shift: 0, ...dof }, ...found,
     } as unknown as VergenceResult),
     took(what: () => void) { calls.length = 0; what(); return [...calls]; },
   };
@@ -81,6 +83,23 @@ describe("the loop's owner", () => {
     run.startAutomatic(2);
     vi.advanceTimersByTime(1);
     expect(run.engaged).toBe(false);
+  });
+
+  it("keeps the time it started with; the next run takes the one set since", () => {
+    const { run, state } = make();
+    run.startAutomatic(1);
+    state.auto_vergence_timeout_s = .5;
+    vi.advanceTimersByTime(TIMEOUT_MS - 1);
+    expect(run.engaged).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(run.engaged).toBe(false);
+    run.startAutomatic(2);
+    vi.advanceTimersByTime(500);
+    expect(run.engaged).toBe(false);
+  });
+
+  it.each([[0, .1], [99, 30], [NaN, 2], ["1", 2]])("given %s s, runs for %s s", (asked, taken) => {
+    expect(clampAutoVergenceTimeout(asked)).toBe(taken);
   });
 
   it("by hand, never runs out, whether it started so or was taken over", () => {
@@ -126,6 +145,83 @@ describe("start and stop", () => {
     expect(pose.centerAngles()).toEqual(before);
     expect(took(run.stop)).toEqual([]);
   });
+
+  it.each([
+    ["declare", []], ["tap", ["nodes on"]], ["link", ["nodes on", "untap"]],
+  ] as const)("a start that fails at %s lets go of what it built, and the next one runs", (step, built) => {
+    const { run, is, state, pose, took } = make();
+    is.fails = step;
+    const asked = took(() => expect(() => run.start()).toThrow("no such node"));
+    expect(asked.filter(call => call !== "told")).toEqual([...built, "tracks off", "nodes off"]);
+    expect([run.engaged, run.looping, pose.tracked, state.auto_vergence]).toEqual([false, false, false, false]);
+    is.fails = null;
+    expect(run.start()).toBe(true);
+  });
+
+  it("the sliders' settings are written at the stop, not while the loop runs", () => {
+    const { run, state, answers, took } = make();
+    state.verge = .1;
+    run.start();
+    expect(took(() => answers({ verge: .5 }))).toEqual([]);
+    expect(state.verge).toBe(.1);
+    run.stop();
+    expect(state.verge).toBe(.5);
+  });
+});
+
+it("says the mirrors do not follow while the output is off, and for a moment after a pair found so", () => {
+  const { run, is, telemetry, answers } = make();
+  const status = (found = {}) => { answers({ verge: .5 }, undefined, found); return telemetry.vergence_status; };
+  run.start();
+  expect(status()).toBe("hunting");
+  is.halted = true;
+  expect(status()).toBe("hold: mirrors not following");
+  is.halted = false;
+  expect(status({ verdict: "not following" })).toBe("hold: mirrors not following");
+  expect(status({ settled: true })).toBe("hold: mirrors not following");
+  vi.advanceTimersByTime(100);
+  expect(status({ settled: true })).toBe("tracking");
+});
+
+it("stands on the pose a scan starts from until the scan is over, whatever its pairs say", () => {
+  const { run, is, pose, telemetry, node, answers, took } = make();
+  run.start();
+  answers({ panX: .01, verge: .2 });
+  run.stay();
+  expect(node().dof).toMatchObject({ verge: .2 });
+  is.held = true;
+  expect(took(run.sync)).toEqual(["held"]);
+  answers({ panX: .08, verge: .9 });
+  expect([pose.dof.pan.x, pose.dof.verge, telemetry.vergence_status]).toEqual([.01, .2, "paused: scanning"]);
+  is.held = false;
+  expect(took(run.sync)).toEqual(["told"]);
+});
+
+it("a steer restarts it on the new target without the pan it had found", () => {
+  const { run, pose, node, answers } = make();
+  run.start();
+  answers({ panX: .01, verge: .2 });
+  pose.target = { x: 12, y: 8 };
+  run.retarget();
+  expect(node()).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0 } });
+  expect(pose.dof.verge).toBe(.2);
+});
+
+it("shows where each eye matched, once per pair", () => {
+  const { run, telemetry, answers } = make();
+  const matched = (pairs: number, x: number) => answers({}, undefined, {
+    pairs, target: { x: 100, y: 50 }, scores: { L: .9, R: .8 }, eyes: { L: { place: { x, y: 2 } }, R: { place: null } },
+  });
+  run.start();
+  matched(1, 5);
+  const places = { L: { x: 105, y: 52, score: .9 }, R: null };
+  expect(telemetry.vergence_places).toEqual(places);
+  matched(1, 7);
+  expect(telemetry.vergence_places).toEqual(places);
+  matched(2, 7);
+  expect(telemetry.vergence_places.L.x).toBe(107);
+  run.stop();
+  expect(telemetry.vergence_places).toEqual({ L: null, R: null });
 });
 
 it("shows the pose it is held on, also when a later result than the last one shown reached it", () => {

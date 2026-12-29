@@ -58,4 +58,10 @@ describe("the armed camera", () => {
     expect(refused("L", scan("zigzag"), timing(5000), limits)).toEqual(["exposure", "L"]);
     expect(refused("L", scan("sawtooth"), timing(5000), limits)).toBeNull();
   });
+
+  it("refuses a Snake whose windows leave no time to read the sensor", () => {
+    const slow = { ...limits, readout_us: 9500 };
+    expect(refused("L", scan("zigzag", [0, 10_000]), timing(), slow)).toEqual(["readout", "L"]);
+    expect(refused("L", scan("zigzag", [0]), timing(), slow)).toBeNull();
+  });
 });

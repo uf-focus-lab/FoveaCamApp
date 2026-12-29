@@ -81,6 +81,15 @@ describe("snake", () => {
     expect(drawn.validFraction).toBe(.84);
   });
 
+  it("alternates frames when a batch opens within the readout of the one before, over two of the planner's periods", () => {
+    const plan = eyeScanPlan(profile({ scan_mode: "zigzag", zigzag_rows: 4, zigzag_batch_rows: 1,
+      zigzag_row_duration_us: 9000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 10_000 }));
+    const sweeps = [0, 1, 2, 3].map(k => ({ startUs: k * 10_000, lengthUs: 9000 }));
+    const drawn = appliedScan(plan, timing({ periodUs: 60_000, rows: 4, rowUs: 9000, turnUs: 1000, sweeps, validFraction: .6 }), 2000);
+    expect([drawn.periodUs, drawn.batches, drawn.validFraction]).toEqual([120_000, [0, 2, 1, 3], .3]);
+    expect(drawn.windows.map(w => w.tOffsetUs)).toEqual([0, 20_000, 70_000, 90_000]);
+  });
+
   it("exposes the outer rows no longer than the others, whatever they hold into the flyback", () => {
     const plan = eyeScanPlan(profile({ scan_mode: "zigzag", zigzag_rows: 4, zigzag_batch_rows: 2,
       zigzag_row_duration_us: 9000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 10_000 }));

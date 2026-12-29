@@ -2,12 +2,14 @@
 // The order of the lease and camera calls that start, change and end a scan.
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ExposureRecord } from "core/Motion";
 import type { Eye } from "@lib/eyes";
+import type { RecordedInForce } from "../../docs/schema/fovea.js";
 
-const { calls, arm, during } = vi.hoisted(() => ({
-  calls: [] as string[], arm: { fails: null as Eye | null },
-  /** What lands while the named call is still open. */
-  during: {} as Record<string, (() => void) | undefined>,
+const { calls, arm, during, reports } = vi.hoisted(() => ({
+  calls: [] as string[], arm: { fails: null as Eye | null, unrestored: [] as string[] }, reports: [] as string[],
+  /** What lands while the named call is still open. A search goes on until the promise it answers ends, or for good. */
+  during: {} as Record<string, (() => void | Promise<void>) | undefined>,
 }));
 vi.mock("@orchestrator/camera-settings", async (original) => ({
   ...await original<object>(),
@@ -19,11 +21,11 @@ vi.mock("@orchestrator/camera-settings", async (original) => ({
       return { exposure_mode: "TriggerWidth", exposure_us: pulseUs, frame_rate: 10 };
     },
     limits: () => ({ frame_rate_max: 200, readout_us: 0 }),
-    async restore() { calls.push("restore cameras"); return []; },
+    async restore() { calls.push("restore cameras"); return arm.unrestored; },
   }),
 }));
 vi.mock("@orchestrator/motion-node", async (original) => ({ ...await original<object>(), motionNode: () => ({ bound: { connected: true } }) }));
-vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report: () => {} }));
+vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report: (_who: string, what: string) => void reports.push(what) }));
 vi.mock("@orchestrator/time-align", async (original) => ({ ...await original<object>(), hostNowNs: () => 1_000_000_000n }));
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
 import { createEyeLane } from "@modules/mirror-link/eye-lane";
@@ -31,7 +33,7 @@ import { eyeScanPlan } from "@modules/mirror-link/scan-program";
 import { createScanRun, type ScanRunDeps } from "@modules/mirror-link/scan-run";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 
-beforeEach(() => { calls.length = 0; arm.fails = null; for (const call in during) delete during[call];
+beforeEach(() => { calls.length = reports.length = 0; arm.fails = null; arm.unrestored = []; for (const call in during) delete during[call];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 });
 afterEach(() => void vi.useRealTimers());
@@ -41,7 +43,7 @@ const SETTLE_MS = 300;
 /** Every call the scan makes, in order; request ids count from 1. */
 function make() {
   const say = (call: string) => () => void calls.push(call);
-  const is = { mode: "ellipse" as ScanProfile["scan_mode"], amp: 1, hz: 10, halted: false, refuse: null as string | null };
+  const is = { mode: "ellipse" as ScanProfile["scan_mode"], amp: 1, hz: 10, halted: false, refuse: null as string | null, refuses: null as Eye | null, revision: 1 };
   let ids = 0;
   const telemetry: any = {};
   /** What the decoders were told, scanning or not. */
@@ -52,12 +54,11 @@ function make() {
       calls.push(`prepare ${side}`);
       const lands = during[`prepare ${side}`];
       if (!lands) return;
-      lands();
-      await new Promise(() => {}); // the search goes on: only leaving it ends the wait
+      await (lands() ?? new Promise(() => {}));
     },
     async scan(side: Eye, program: any, { phaseAnchorNs }: any) {
       calls.push(`scan ${side}`);
-      if (is.refuse) throw Object.assign(new Error("too fast"), { code: is.refuse });
+      if (is.refuse && (is.refuses ?? side) === side) throw Object.assign(new Error("too fast"), { code: is.refuse });
       const periodUs = program.fastest?.periodUs ?? program.shape.periodUs;
       const drawn = { periodUs, rows: 0, rowUs: periodUs, turnUs: 0, backUs: 0, sweeps: [{ startUs: 0, lengthUs: periodUs / 2 }],
         validFraction: 1, fastest: false, reach: 1, toleranceD: 60, residualD: 0, residualRad: 0, limitUse: { acceleration: 0, slew: 0, voltage: 0 } };
@@ -70,7 +71,7 @@ function make() {
   const motion = () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => true });
   const triple = { leases: {} } as any, queue = createTriggerOpChain();
   const run = createScanRun({
-    s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), stateRevision: 1 },
+    s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), get stateRevision() { return is.revision; } },
     pose: { tracked: false, eyeCenter: () => ({ x: 0, y: 0 }), aim: say("aim") },
     settings: { planFor: () => eyeScanPlan({ ...DEFAULT_SCAN_PROFILE, scan_mode: is.mode, scan_amp: is.amp, scan_hz: is.hz }), tell() {}, limitRate() {}, takeEdits() {} },
     drawing: { refusals, setRefusal: (side: Eye, refusal: unknown) => { refusals[side] = refusal; }, drawSoon() {}, drawScanGeometry() {} },
@@ -79,13 +80,16 @@ function make() {
       holdCameras: say("hold cameras"), syncScanPipes: say("pipes"), retireScanPipes: say("no pipes"),
       async releaseCameras(restore: () => Promise<void>, leave = () => {}) { leave(); await restore(); calls.push("let cameras go"); },
     },
-    gains: { applyEye: async (side: Eye) => void calls.push(`gain ${side}`), apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
+    gains: { async applyEye(side: Eye) { calls.push(`gain ${side}`); during[`gain ${side}`]?.(); }, apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
     lane: createEyeLane({ motion } as any), lock: { edited() {}, reset() {} },
     tellReaders: (scanning: boolean) => void told.push(scanning),
     triple: () => triple,
     motion,
     streamFaults: () => ({}), focalPx: () => null, queue,
   } as unknown as ScanRunDeps);
+  type Edit = Partial<Pick<typeof is, "mode" | "amp" | "hz" | "refuse">>;
+  /** A write of the settings, at once: the state has a new revision. */
+  function change(set: Edit) { Object.assign(is, set, { revision: is.revision + 1 }); run.scheduleReplace(); }
   const settle = async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); await queue(async () => {}); };
   run.open();
   return {
@@ -94,13 +98,21 @@ function make() {
     async fault(fault: object) { run.onFault(fault as Parameters<typeof run.onFault>[0]); await queue(async () => {}); },
     async took(what: () => unknown) { calls.length = 0; await what(); return [...calls]; },
     /** An edit, until it has settled. */
-    async edit(set: Partial<Pick<typeof is, "mode" | "amp" | "hz">>) {
-      Object.assign(is, set);
-      run.scheduleReplace();
-      await settle();
+    async edit(set: Edit) { change(set); await settle(); },
+    change,
+    /** What a recording is told the left eye flies, or the right one, from now on. */
+    follow() {
+      const told: RecordedInForce[] = [];
+      run.followInForce(record => void told.push(record));
+      return (eye: Eye) => told.filter(record => record.eye === eye).map(record => record.inForce);
     },
+    /** An exposure of request `requestId`, as its record arrives. */
+    exposed: (side: Eye, requestId: number, triggerNs = 5n) => run.onExposure({
+      id: 1, cameras: [side], origin: "request", status: "Ok", requestId, triggerNs, triggerUs: 1n, plannedOpenUs: 1n,
+    } as unknown as ExposureRecord),
     /** A started scan, past the settle every start ends with. */
     async fly() { await run.start(); await settle(); },
+    settle,
   };
 }
 const START = ["prepare L", "prepare R", "scan L", "scan R", "hold cameras", "arm L", "arm R", "expose L", "expose R", "pipes", "gain L", "gain R", "aim"];
@@ -167,23 +179,25 @@ it("a halt or a Stop overtakes a start asked before it", async () => {
   }
 });
 
-it("a halt or a Stop during the search or the arming leaves there, and restores what was armed", async () => {
+it("a halt, a Stop or a cancelled call leaves the start where it is, and restores what was armed", async () => {
   const left = {
     "prepare L": ["prepare L", "prepare R", "no pipes", "let cameras go", "gains preview"],
     "arm L": [...START.slice(0, 6), "aim", "no pipes", ...RELEASE],
+    "gain L": [...START.slice(0, 11), "cancel 1", "cancel 2", "aim", "no pipes", ...RELEASE],
   };
   const nothingFlies = ["aim", "no pipes", "let cameras go", "gains preview", "aim"];
-  for (const [at, calls] of Object.entries(left)) for (const overtake of ["halt", "stop"]) {
-    const { run, fault, took } = make();
+  for (const [at, calls] of Object.entries(left)) for (const overtake of ["halt", "stop", "cancel"]) {
+    const { run, fault, took } = make(), call = new AbortController();
     let ended: Promise<void> | undefined;
     during[at] = () => {
+      if (overtake === "cancel") return call.abort();
       if (overtake === "halt") run.halted();
       ended = overtake === "halt" ? fault(HALT) : run.stop();
     };
     expect(await took(async () => {
-      expect(await run.start()).toBe(false);
+      expect(await run.start(call.signal)).toBe(false);
       await ended;
-    }), `${overtake} in ${at}`).toEqual(overtake === "halt" ? calls : [...calls, ...nothingFlies]);
+    }), `${overtake} in ${at}`).toEqual(overtake === "stop" ? [...calls, ...nothingFlies] : calls);
     expect(run.active).toBe(false);
     delete during[at];
   }
@@ -239,4 +253,160 @@ it("nothing is replanned while the output is off, and no start succeeds once clo
   await run.stop();
   run.close();
   expect(await took(() => run.start())).toEqual([]);
+});
+
+it("a start one eye's planner refuses arms no camera, and aims the eye that already flew", async () => {
+  const { run, is, telemetry, refusals, took } = make();
+  Object.assign(is, { refuse: "Range", refuses: "R" });
+  expect(await took(() => run.start())).toEqual([...START.slice(0, 4), "aim", "no pipes", "let cameras go", "gains preview"]);
+  expect([run.active, telemetry.scan_blocked.kind, refusals.L, refusals.R.fault]).toEqual([false, "refused", null, "Range"]);
+});
+
+it("a search that takes long is shown until it ends", async () => {
+  const { run, telemetry } = make();
+  during["prepare L"] = () => {};
+  const started = run.start();
+  await vi.advanceTimersByTimeAsync(149);
+  expect(telemetry.scan_preparing).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(telemetry.scan_preparing).toBe(true);
+  await run.stop();
+  expect([await started, telemetry.scan_preparing]).toEqual([false, false]);
+});
+
+it("an edit made while the scan starts flies once it runs", async () => {
+  const { run, change, fly } = make();
+  during["arm L"] = () => change({ hz: 20 });
+  await fly();
+  expect(run.run!.eyes.L.plan.hz).toBe(20);
+});
+
+it("of many edits at once only the newest is asked for", async () => {
+  const { run, fly, change, settle, took } = make();
+  await fly();
+  expect(await took(async () => {
+    for (const hz of [11, 12, 13]) change({ hz });
+    await settle();
+  })).toEqual(["prepare L", "prepare R", "scan L", "expose L for 1", "scan R", "expose R for 2", "pipes", "gains flown"]);
+  expect(run.run!.eyes.L.plan.hz).toBe(13);
+});
+
+it("an edit a newer command superseded blames no control and leaves the scan flying", async () => {
+  const { run, refusals, fly, edit } = make();
+  await fly();
+  await edit({ amp: 3, refuse: "Superseded" });
+  expect([run.active, run.settling, run.run!.eyes.L.plan.profile.scan_amp, refusals.L]).toEqual([true, false, 1, null]);
+  await edit({ refuse: null });
+  expect(run.run!.eyes.L.plan.profile.scan_amp).toBe(3);
+});
+
+it("says which camera settings did not come back", async () => {
+  const { run, fly } = make();
+  await fly();
+  arm.unrestored = ["L TriggerActivation: locked"];
+  await run.stop();
+  expect(reports).toEqual([expect.stringMatching(/restore incomplete: L TriggerActivation/)]);
+});
+
+it("is settling until both eyes expose on their new windows; an exposure of the old ones counts for nothing", async () => {
+  const { run, telemetry, fly, edit, exposed } = make();
+  await fly();
+  await edit({ hz: 20 });
+  exposed("L", 1);
+  exposed("R", 2);
+  expect([telemetry.scan_settling, run.run!.eyes.L.lastOkTriggerNs]).toEqual([true, 0n]);
+  exposed("L", 3, 7n);
+  expect(run.settling).toBe(true);
+  exposed("R", 4);
+  expect([telemetry.scan_settling, run.run!.eyes.L.lastOkTriggerNs]).toEqual([false, 7n]);
+});
+
+it.each([
+  { source: "actuation", kind: "closed", detail: "The controller disconnected" },
+  { source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" },
+])("a stream that ends ($source $kind) ends the scan and the edit under way", async (ends) => {
+  const { run, telemetry, fly, change, fault } = make();
+  await fly();
+  change({ hz: 20 });
+  expect(run.settling).toBe(true);
+  await fault(ends);
+  expect([run.active, run.settling, telemetry.scan_blocked.kind]).toEqual([false, false, "stopped"]);
+});
+
+// What a recording is told: the revision of the settings each eye flies, null while an edit is under way.
+
+it("an edit is in force once a whole pass flew on it, and nothing is once the scan ends", async () => {
+  const { run, is, fly, edit, follow } = make();
+  expect(follow()("L")).toEqual([]);
+  await fly();
+  const told = follow();
+  expect([told("L"), told("R")]).toEqual([[1], [1]]);
+  await edit({ amp: 2 });
+  is.revision++; // a setting the scan does not fly
+  run.scheduleReplace();
+  expect(told("L")).toEqual([1, null, 2]);
+  await run.stop();
+  expect([told("L"), told("R")]).toEqual([[1, null, 2, null], [1, null, 2, null]]);
+  expect(follow()("L")).toEqual([]);
+});
+
+it("is in force from a whole pass after the edit was taken", async () => {
+  const { run, fly, edit } = make(), from: bigint[] = [];
+  await fly();
+  run.followInForce(({ eye, inForce, atSteadyNs }) => { if (eye === "L" && inForce === 2) from.push(BigInt(atSteadyNs)); });
+  await edit({ amp: 2 });
+  const { settledAtNs, applied } = run.run!.eyes.L;
+  expect(from).toEqual([(settledAtNs > run.settledNs ? settledAtNs : run.settledNs) + BigInt(1000 * (applied.periodUs + applied.windows[0]!.pulseUs))]);
+});
+
+it("a refused edit leaves the settings last flown in force, also when it is refused late", async () => {
+  const { fly, edit, settle, fault, follow } = make();
+  await fly();
+  await edit({ amp: 2 });
+  const told = follow();
+  await edit({ amp: 3, refuse: "Range" });
+  await edit({ amp: 4, refuse: null });
+  expect(told("L")).toEqual([2, null, 2, null, 4]);
+  await edit({ hz: 20 });
+  await fault({ source: "planner", kind: "plan", lane: "L", detail: "Range" });
+  await settle();
+  expect([told("L").at(-1), told("R").at(-1)]).toEqual([4, 5]);
+});
+
+/** A Sawtooth whose edit flies on the turns in hand, while its settle searches for its own until `found`. */
+async function searching(refuse: string | null = null) {
+  const made = make(), search = { found() {} };
+  made.is.mode = "sawtooth";
+  await made.fly();
+  made.change({ amp: 2, refuse });
+  await vi.advanceTimersByTimeAsync(100);
+  during["prepare L"] = () => new Promise<void>(resolve => { search.found = resolve; });
+  await vi.advanceTimersByTimeAsync(SETTLE_MS - 100);
+  return { ...made, search };
+}
+
+it("is settling while an edit waits behind the settle of the one before", async () => {
+  const { run, change, settle, search } = await searching();
+  change({ amp: 3 });
+  await vi.advanceTimersByTimeAsync(SETTLE_MS);
+  search.found();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(run.settling).toBe(true);
+  delete during["prepare L"];
+  search.found();
+  await settle();
+  expect([run.settling, run.run!.eyes.L.plan.profile.scan_amp]).toEqual([false, 3]);
+});
+
+it("no settings are in force while an edit is under way behind one that is refused", async () => {
+  const { is, change, settle, follow, search } = await searching("Range");
+  const told = follow();
+  change({ amp: 3 });
+  delete during["prepare L"];
+  search.found();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(told("L")).toEqual([null]);
+  is.refuse = null;
+  await settle();
+  expect(told("L")).toEqual([null, 3]);
 });

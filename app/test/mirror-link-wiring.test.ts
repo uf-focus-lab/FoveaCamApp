@@ -16,18 +16,19 @@ const eye = (scan_mode: string, periodUs = 20_000) => ({
 }) as unknown as Flown[Eye];
 
 /** L's decoder reads; the graph answers with the pipes it was given. */
-function make({ decoding = true } = {}) {
+function make({ decoding = true, calibrated = true } = {}) {
   calls.length = 0;
   const state = structuredClone(mirrorLink.state) as any;
   for (const side of ["L", "R"]) state.display_profiles[side].rectify = false;
+  const aim = { x: 0 };
   let flown: Flown | null = null, attaching = true, refuse = false, built = decoding;
   const wiring = createWiring({
     s: { state, setState: (key: string, value: Record<Eye, string | null>) => void calls.push(`${key} ${value.L} ${value.R}`) } as any,
     triple: () => ({
-      undistort: {}, leases: { L: { camera: { serial: "l" } }, R: { camera: { serial: "r" } } },
-      conv: { A2H: { L: () => [1], R: () => [1] } },
+      undistort: calibrated ? {} : null, leases: { L: { camera: { serial: "l" } }, R: { camera: { serial: "r" } } },
+      conv: { A2H: { L: ({ x }: { x: number }) => [x], R: ({ x }: { x: number }) => [x] } },
     }) as any,
-    standingAngles: () => ({ l: { x: 0, y: 0 }, r: { x: 0, y: 0 } }),
+    standingAngles: () => ({ l: { x: aim.x, y: 0 }, r: { x: aim.x, y: 0 } }),
     declare() {
       if (refuse) throw new Error("no such node");
       calls.push(`graph ${[...Object.values(wiring.scanPipes).map(p => p!.pipeId), ...wiring.rectified, ...wiring.readers.keys()].join(" ")}`.trim());
@@ -46,7 +47,7 @@ function make({ decoding = true } = {}) {
     attaching: () => attaching,
   });
   return {
-    wiring, state,
+    wiring, state, aim,
     fly: (L: Flown[Eye] | null, R = L) => { flown = L && { L, R: R! }; },
     leave: () => { attaching = false; },
     refuse: () => { refuse = true; },
@@ -95,9 +96,22 @@ describe("the wiring of a scan's pipes", () => {
   });
 });
 
+it("a decoder reads the fovea's own pipe; the original algorithm the subtracted exposures while they exist", () => {
+  const { wiring, state, fly } = make();
+  const triple = { leases: { L: { camera: { serial: "l" } } } } as any;
+  const reads = () => (["pixels", "checker"] as const).map(kind => wiring.decoderSource(triple, "L", kind));
+  state.decoder_eyes.L.algorithm = "original";
+  expect(reads()).toEqual(["camera/l/convert", "camera/l/convert"]);
+  fly(eye("sawtooth"), eye("ellipse"));
+  wiring.syncScanPipes();
+  expect(reads()).toEqual([L1, "camera/l/convert"]);
+  state.decoder_eyes.L.algorithm = "adaptive";
+  expect(reads()[0]).toBe("camera/l/convert");
+});
+
 describe("rectification", () => {
   it("swaps the views' pipe with no reader on it, and only while it may", () => {
-    const { wiring, state, took } = make();
+    const { wiring, state, aim, took } = make();
     state.display_profiles.L.rectify = true;
     expect(took(wiring.syncRectify)).toEqual([]);
     wiring.open();
@@ -106,10 +120,19 @@ describe("rectification", () => {
       "rectifyPipes camera/l/undistort null", "decoders on",
     ]);
     expect(took(wiring.pushNominalH)).toEqual([]);
+    aim.x = .1;
+    expect(took(wiring.pushNominalH)).toEqual(["warp camera/l/undistort"]);
     state.display_profiles.L.rectify = false;
     expect(took(wiring.syncRectify)).toEqual([
       "decoders off", "rectifyPipes null null", "graph", "graph", "rectifyPipes null null", "decoders on",
     ]);
+  });
+
+  it("is none without a wide calibration", () => {
+    const { wiring, state, took } = make({ calibrated: false });
+    state.display_profiles.L.rectify = true;
+    wiring.open();
+    expect(took(wiring.syncRectify)).toEqual([]);
   });
 
   it("refused, leaves the eye on its raw pipe", () => {
