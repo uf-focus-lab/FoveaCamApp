@@ -459,7 +459,7 @@ function mouseEdge(point: FramePointer | null) {
 
     .trouble {
       flex: none;
-      width: 7ch;
+      &:not(.on) { display: none; }
     }
 
     .titlebar-icon {

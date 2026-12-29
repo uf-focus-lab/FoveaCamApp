@@ -134,7 +134,7 @@ const pendingWrites = usePendingWrites();
           <UiButton @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Checker)</UiButton>
           <UiButton @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Marker)</UiButton>
           <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
-          <ConfirmPopover icon="reset" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
+          <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
             title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
             @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
         </div>

@@ -298,6 +298,7 @@ const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockM
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const halted = computed(() => (isHalt(telemetry.fault) ? telemetry.fault : null));
+const overEye = (eye: "L" | "R") => halted.value ?? (refusalOf(telemetry.fault, eye) && telemetry.fault);
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
 const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
@@ -312,7 +313,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
   >
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-        <template #title><MotionStatusTag :status="halted" /></template>
+        <template #title><MotionStatusTag :status="overEye('L')" /></template>
       </StreamView>
       <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.L : null" :lim="voltRange" :color="THEME.L" aria-label="Left mirror position" />
@@ -383,7 +384,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-        <template #title><MotionStatusTag :status="halted" /></template>
+        <template #title><MotionStatusTag :status="overEye('R')" /></template>
       </StreamView>
       <MirrorPad :refused="refusalOf(telemetry.fault, 'R')" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad class="ui-controls native-controls" :pos="telemetry.ready ? telemetry.volt.R : null" :lim="voltRange" :color="THEME.R" aria-label="Right mirror position" />

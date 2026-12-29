@@ -29,14 +29,14 @@ const emit = defineEmits<{ follow: [] }>();
 
 <style scoped>
 .follow-tag { display: inline-flex; align-items: center; flex: none; block-size: 1.6em; line-height: 1.6em; }
-.halt { margin-inline-start: 1ch; }
+.halt { margin-inline-start: .5ch; }
 .hidden { visibility: hidden; }
 button {
   display: grid;
   place-items: center;
   inline-size: 5ch;
   block-size: 100%;
-  margin: 0 1ch 0 .5ch;
+  margin: 0 .5ch;
   padding: 0;
   border: 1px solid var(--decide);
   border-radius: 4px;
