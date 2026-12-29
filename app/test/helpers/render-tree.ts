@@ -9,6 +9,7 @@ function node(tag: string): Node {
     tag, children: [], parent: null, props: {}, listeners: {}, value: "",
     addEventListener: (type: string, fn: (event: any) => void) => { self.listeners[type] = fn; },
     removeEventListener() {}, matches: () => false, getRootNode: () => ({}),
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
   };
   Object.defineProperty(self, "parentElement", { get: () => self.parent });
   return markRaw(self);

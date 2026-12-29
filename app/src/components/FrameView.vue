@@ -356,7 +356,7 @@ function mouseEdge(point: FramePointer | null) {
         v-if="fullscreen"
         class="titlebar-icon fullscreen"
         title="Toggle fullscreen"
-        @click="expand"
+        @click.stop="expand"
       >
         <Icon :icon="faExpand" />
       </button>
