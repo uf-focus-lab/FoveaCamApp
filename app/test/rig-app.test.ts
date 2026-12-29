@@ -245,30 +245,6 @@ it("applies at its start what was written while it opened", async () => {
   expect(app.telemetry).toMatchObject({ ready: true, shown: 5 });
 });
 
-it("hands writes over from `rig.watch` on, first those made before it, each once", async () => {
-  const seen: unknown[] = [];
-  open.mockImplementationOnce(async (rig: Rig, s) => {
-    rig.watch({ size: (value: number) => void seen.push(value) });
-    s.setState("size", 1); // what an opening loads or derives
-    await slow;
-    return await rig.cameras() ? { commands: { count: async () => 1 }, watch: { size() {} }, busy: () => null } : null;
-  });
-  let done = () => {};
-  slow = new Promise((resolve) => (done = resolve));
-  const app = start();
-  await app.resize(4);
-  await app.visit();
-  expect(seen).toEqual([4]);
-  await app.resize(5);
-  done();
-  await app.settled();
-  expect(seen).toEqual([4, 5]);
-  await app.resize(6);
-  await app.leave();
-  await app.resize(7);
-  expect(seen).toEqual([4, 5, 6]);
-});
-
 it.each([false, true])("without cameras opens only an app that goes on without them (%s)", async (optional) => {
   rig.missing = true;
   camerasOptional = optional;

@@ -20,7 +20,6 @@ import type { ServerSession, SessionDefinition } from "./runtime.js";
 import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot } from "./triple-app.js";
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
-type Watch<C extends Contract> = NonNullable<SessionDefinition<C>["watch"]>;
 export type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
 type KitFiles<C extends Contract> = "captureShot" extends keyof Commands<C> ? FileCommand & keyof Commands<C> : never;
 
@@ -40,9 +39,6 @@ export interface Rig<C extends Contract = any> {
   readonly scope: ResourceScope;
   /** Leases the calibrated cameras. Null, with the reason told, without them, or once the visit ended. */
   cameras(): Promise<CalibratedTriple | null>;
-  /** Takes state writes from here on, first those the opening missed. For an app that loads or
-   *  derives state while it opens; others give the visit's `watch`. */
-  watch(watch: Watch<C>): void;
   /** The visit's stream graph. */
   graph(): OwnedGraph;
   /** Leases both mirrors for these cameras. */
@@ -58,8 +54,7 @@ export interface Rig<C extends Contract = any> {
 export interface Visit<C extends Contract> {
   /** All but, of an app with captures, the file commands: the kit serves those the visit does not. */
   commands: Omit<Commands<C>, KitFiles<C>> & Partial<Pick<Commands<C>, KitFiles<C>>>;
-  /** Unless `rig.watch` took them. */
-  watch?: Watch<C>;
+  watch?: SessionDefinition<C>["watch"];
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
 }
@@ -111,20 +106,13 @@ export function defineRigApp<C extends Contract>(
     let unfinished: AnyVisit | null = null;
     /** State written since the cameras were leased, which an opening past its first reads would miss. */
     const early = new Map<string, Caller>();
-    /** Who takes state writes now. */
-    let watching: Watchers | null = null;
     const files = "captureShot" in contract.commands ? captureAndRecord(name, s) : null;
     const closed = `${name} is not open`;
     const fileCommands = files?.commands as Record<string, Handler> | undefined;
 
     const written = (value: unknown, key: string, by: Caller): void => {
-      if (watching) watching[key]?.(value, key, by);
+      if (visit) visit.watch?.[key]?.(value, key, by);
       else early.set(key, by);
-    };
-    const takeWrites = (watchers: Watchers, missed: Map<string, Caller>): void => {
-      watching = watchers;
-      for (const [key, by] of missed) written((s.state as Record<string, unknown>)[key], key, by);
-      early.clear();
     };
     const handler = (command: string): Handler => async (arg, ctx) => {
       const run = visit?.commands[command] ?? fileCommands?.[command];
@@ -132,8 +120,8 @@ export function defineRigApp<C extends Contract>(
       return run(arg, ctx);
     };
 
-    /** The visit's calls on the rig; `leased` once they asked for cameras. `before`: written while no visit was open. */
-    function rigOf(scope: ResourceScope, step: (id: string) => void, before: Map<string, Caller>) {
+    /** The visit's calls on the rig; `leased` once they asked for cameras. */
+    function rigOf(scope: ResourceScope, step: (id: string) => void) {
       let triple: CalibratedTriple | null | undefined;
       let graph: OwnedGraph | null = null;
       const leased = () => {
@@ -147,9 +135,6 @@ export function defineRigApp<C extends Contract>(
           triple = await openTriple(scope, s);
           early.clear();
           return scope.cancelled ? null : triple;
-        },
-        watch(watch) {
-          if (!scope.cancelled) takeWrites(watch as Watchers, new Map([...before, ...early]));
         },
         graph: () => graph ??= ownGraph(scope, name),
         mirrors: (options) => useMotionLease(scope, { ...options, owner: name, triple: leased() }),
@@ -174,22 +159,22 @@ export function defineRigApp<C extends Contract>(
       // Taken first, so it runs last.
       scope.defer(() => {
         ended = true;
-        unfinished = watching = null;
+        unfinished = null;
       });
-      const before = new Map(early);
       early.clear();
       const { rig, missing } = rigOf(scope, (id) => {
         if (current) monitor?.done(current);
         (monitor ??= s.progressMonitor(steps)).start(current = id);
-      }, before);
+      });
       const opened = await app.open(rig, visitSession(s, () => ended, () => { told = true; }));
       if (scope.cancelled || !opened) return { opened: false, complete: false }; // stays at its step
       visit = unfinished = opened as unknown as AnyVisit;
       // No call reaches a visit that is ending.
       scope.defer(() => {
-        visit = watching = null;
+        visit = null;
       });
-      if (!watching) takeWrites(unfinished.watch ?? {}, early);
+      for (const [key, by] of early) written((s.state as Record<string, unknown>)[key], key, by);
+      early.clear();
       const complete = !missing();
       if ("ready" in contract.telemetry && !told) s.telemetry({ ready: complete } as never);
       (monitor as ProgressMonitor | null)?.complete();

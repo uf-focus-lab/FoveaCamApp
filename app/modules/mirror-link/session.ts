@@ -30,7 +30,6 @@ import { report } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
-import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import { createEyeLane } from "./eye-lane";
 import { createScanLock } from "./scan-lock";
 import { createScanRun } from "./scan-run";
@@ -40,7 +39,7 @@ import { createIdleRecord } from "./idle-record";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
 import { createDragRelease } from "./drag-release";
-import { createScanSettings, type ScanSettings } from "./scan-settings";
+import { createScanSettings, type DisplayChange, type ScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
 import { foveaOptics } from "./fovea-optics";
 import { createWiring } from "./wiring";
@@ -81,8 +80,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
   return Object.assign(session, { closeCheckerCollections: checkerCollections.close });
 }
 
-/** One visit of the app. Its parts are made before the cameras are leased, since an edit made
- *  while it opens must reach them; until then `triple`, `graph` and `motion` are null. */
+/** One visit of the app. Its parts are made before the cameras are leased, since an edit of the
+ *  settings reaches them while it opens; until then `triple`, `graph` and `motion` are null. */
 async function openVisit(
   rig: Rig<typeof mirrorLink>, s: ServerSession<typeof mirrorLink>, checkerCollections: ReturnType<typeof createCheckerCollections>,
   settings: ScanSettings,
@@ -148,7 +147,8 @@ async function openVisit(
     moved,
   });
 
-  settings.enter(moved);
+  const leaveSettings = settings.enter({ moved, shown: showDisplay });
+  scope.defer(leaveSettings);
   const { preferences, planFor, saveDisplay } = settings;
 
   /** Focal length of each fovea at neutral aim, in its frame's pixels. */
@@ -224,7 +224,7 @@ async function openVisit(
 
   /** Brings the views and the cameras to the displays taken, on the scan ops' chain: a rectification
    *  moves the scan pipes, and a gain must not interleave with an arm or a restore on its lease (spec §gain). */
-  function showDisplay({ rectifyChanged, gainsChanged }: ReturnType<ScanSettings["editDisplay"]>): void {
+  function showDisplay({ rectifyChanged, gainsChanged }: DisplayChange): void {
     if (rectifyChanged) void queueScanOp(async () => {
       const failure = syncRectify();
       if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
@@ -280,60 +280,6 @@ async function openVisit(
     exposedAtNs: side => scan.run?.eyes[side].lastOkTriggerNs ?? 0n,
     timing: () => scan.readouts.eyes,
     shoot: files.shoot,
-  });
-
-  rig.watch({
-    // Everything that moves or reshapes the commanded pattern republishes
-    // the drawn geometry (never per tick — spec §views), which while
-    // scanning also replans the changed eyes (spec §actuation). Verge and Shift
-    // ARE the loop's DOF: while it runs a write moves the loop.
-    verge() {
-      const byHand = vergence.set({ verge: s.state.verge });
-      moved();
-      if (byHand) motion?.steerable();
-    },
-    shift() {
-      const byHand = vergence.set({ v_shift: radians(s.state.shift) });
-      moved();
-      if (byHand) motion?.steerable();
-    },
-    baseline() {
-      vergence.sync();
-      moved();
-    },
-    tuning() {
-      vergence.retune();
-    },
-    auto_vergence(on) {
-      drag.supersede();
-      vergence.byHand();
-      void queueScanOp(async () => {
-        if (on) vergence.start();
-        else vergence.stop();
-      });
-    },
-    auto_vergence_timeout_s(value) {
-      const timeout = clampAutoVergenceTimeout(value);
-      if (timeout !== value) s.setState("auto_vergence_timeout_s", timeout);
-      preferences.save("auto_vergence_timeout_s");
-    },
-    ...settings.watch,
-    snake_lock() {
-      void queueScanOp(async () => {
-        for (const side of EYES) if (!s.state.snake_lock[side]) lock.stop(side);
-        lock.sync();
-      });
-    },
-    decoder_eyes() {
-      preferences.save("linear_algorithms");
-      syncDecoderNode();
-    },
-    display_profiles(profiles, _key, by) { showDisplay(settings.editDisplays(profiles, by)); },
-    display_synced(_linked, _key, by) {
-      showDisplay(settings.editDisplays(s.state.display_profiles, by));
-      // Linked eyes share one gain range, unlinked ones have their own.
-      gains.applySoon(() => scan.flies);
-    },
   });
 
   scope.defer(preferences.flush);
@@ -469,6 +415,8 @@ async function openVisit(
   if (t.undistort) pose.target = t.conv.A2P.C(pose.targetAngle, false);
   s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
   moved();
+  // Again, so that closing starts with it: an edit made meanwhile is saved and reaches no camera.
+  scope.defer(leaveSettings);
 
   return {
     commands: {
@@ -584,6 +532,44 @@ async function openVisit(
       setConfig: connectorCommands.setConfig,
       capture: connectorCommands.capture,
       ...files.commands,
+    },
+    watch: {
+      // Everything that moves or reshapes the commanded pattern republishes
+      // the drawn geometry (never per tick — spec §views), which while
+      // scanning also replans the changed eyes (spec §actuation). Verge and Shift
+      // ARE the loop's DOF: while it runs a write moves the loop.
+      verge() {
+        const byHand = vergence.set({ verge: s.state.verge });
+        moved();
+        if (byHand) motion?.steerable();
+      },
+      shift() {
+        const byHand = vergence.set({ v_shift: radians(s.state.shift) });
+        moved();
+        if (byHand) motion?.steerable();
+      },
+      baseline() {
+        vergence.sync();
+        moved();
+      },
+      tuning() {
+        vergence.retune();
+      },
+      auto_vergence(on) {
+        drag.supersede();
+        vergence.byHand();
+        void queueScanOp(async () => {
+          if (on) vergence.start();
+          else vergence.stop();
+        });
+      },
+      snake_lock() {
+        void queueScanOp(async () => {
+          for (const side of EYES) if (!s.state.snake_lock[side]) lock.stop(side);
+          lock.sync();
+        });
+      },
+      decoder_eyes: syncDecoderNode,
     },
     busy: files.busy,
   };
