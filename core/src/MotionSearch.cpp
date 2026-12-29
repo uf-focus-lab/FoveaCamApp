@@ -205,7 +205,7 @@ Lane Stream::laneNow(int e) const {
   {
     std::scoped_lock lk(configMtx_);
     calibration = calibration_;
-    profile = askedProfile_;
+    profile = askedProfile_.now();
   }
   return Lane(laneConfig(calibration, profile, e));
 }
@@ -339,7 +339,7 @@ std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], 
         stand(eyes, claim.of);
         post([eyes, of = claim.of, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
-          if (const uint8_t moving = p.halts.movable(eyes, of))
+          if (const uint8_t moving = p.s.movable(eyes, of))
             p.setPrograms(moving, both);
         });
       });
@@ -353,7 +353,7 @@ std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitReque
       [&](uint8_t) {
         stand(LEFT | RIGHT, claim.of);
         post([list, repeat, jumps, of = claim.of](Planner &p) mutable {
-          if (p.halts.movable(LEFT | RIGHT, of) == (LEFT | RIGHT))
+          if (p.s.movable(LEFT | RIGHT, of) == (LEFT | RIGHT))
             p.setVisits(std::move(list), repeat, jumps);
         });
       });

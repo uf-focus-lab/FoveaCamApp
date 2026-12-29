@@ -61,14 +61,11 @@ public:
                   const std::function<double(bool headHeld)> &earliestUs, bool snapshot);
 
   void forget() { lost_.clear(); }
-  void restarted() { refusals_ = 0; }
 
   size_t lost() const { return lost_.size(); }
   // When the first of the lost was sent, and the last found lost.
   int64_t lostSentNs() const { return lostSentNs_; }
   int64_t lostSinceNs() const { return lostSinceNs_; }
-  // The lane was refused more often in a row than a program is kept through.
-  bool hopeless() const { return refusals_ > 3; }
 
 private:
   // Packets whose reply was lost, or refused for following one, in order.
@@ -78,7 +75,6 @@ private:
   // its continuations are refused with it.
   std::optional<uint64_t> retried_;
   uint64_t refusedThrough_ = 0;
-  uint32_t refusals_ = 0;
 };
 
 } // namespace Motion

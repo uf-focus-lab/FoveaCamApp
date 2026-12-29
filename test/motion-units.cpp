@@ -76,6 +76,15 @@ static void reserve() {
   EXPECT(r.outlasted() && r.us(1701 * MS) == 150'000);
 }
 
+// Two grants wait in the queue: a STATE read before the second overrides neither.
+static void askedProfile() {
+  AskedProfile p;
+  p.ask(Profile::Baseline, 10);
+  p.ask(Profile::Lifted, 20);
+  EXPECT(!p.reported(Profile::Baseline, 15) && p.now() == Profile::Lifted);
+  EXPECT(p.reported(Profile::Baseline, 20) && p.now() == Profile::Baseline);
+}
+
 static void claims() {
   constexpr uint8_t BOTH = LEFT | RIGHT;
   // A newer request takes its own eye and leaves the other.
@@ -551,14 +560,6 @@ static void repair() {
     const LaneRepair::Found f = r.reconcile(40, {5, 0}, [](bool) { return 0.0; }, snapshot);
     EXPECT(f.held.empty() && f.again.empty() && f.restart == !snapshot);
     EXPECT(snapshot ? f.takeBackFrom == 5000 : !f.takeBackFrom);
-  }
-  {
-    LaneRepair r;
-    for (int i = 0; i < 4; i++)
-      EXPECT(reply(r, a, answer(Failure::Rejected, Status::Range)).verdict == V::Restart);
-    EXPECT(r.hopeless());
-    r.restarted();
-    EXPECT(!r.hopeless());
   }
 }
 
@@ -1512,6 +1513,7 @@ int main() {
   markerServo();
   reserve();
   claims();
+  askedProfile();
   hostGate();
   starvedTour();
   trackStamps();

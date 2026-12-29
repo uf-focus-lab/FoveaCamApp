@@ -97,7 +97,9 @@ Everything else. Four families, all self-contained:
   floods, the open-time drain, close, hang-up, overflow and pipelining (`57`), decoding, the native link, the
   keep-alive and close (`58`), and the halt and disarm of an environment that
   ends (`126`).
-  The peer says only what the test has it say; no test here models the firmware.
+  The peer says only what the test has it say.
+- **One test on the firmware simulator** (`test/build/fovea-fw-sim`): JS that hung
+  sends nothing until it has seen the planner's stop (`130`).
 - **Worker environment lifetime tests** — reader/writer constructors survive
   other workers exiting (`14`, `16`), and pending native async Vision work
   survives forced worker termination (`56`). Test `56` uses a child process

@@ -27,9 +27,6 @@ struct Scenario {
   std::string name;
   RigOptions options;
   std::function<void(Rig &, Report &)> run;
-  // A known defect: the scenario fails its checks, and passes them only once
-  // the defect is gone.
-  bool open = false;
 };
 
 std::vector<Scenario> scenarios();

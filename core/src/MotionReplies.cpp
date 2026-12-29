@@ -151,12 +151,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     return markResync(e, "continuation of a refused head");
   if (res.failure != Failure::Rejected)
     return markResync(e, refusal(res));
-  const bool drops = l.repair.hopeless() && l.program.kind != Program::Kind::Idle;
-  if (drops) {
-    s.dropped(e, l.program);
-    l.program = {};
-  }
-  if (blamed(res.status) || drops) {
+  if (blamed(res.status)) {
     FaultRecord rec;
     rec.source = FaultRecord::Source::Controller;
     rec.kind = "refused";
@@ -248,8 +243,14 @@ void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t re
   lastStateNs = received;
   const bool wentOff = enabled && !st.enabled;
   enabled = st.enabled != 0;
-  if (enabled && st.profile <= uint8_t(Profile::Lifted) && asked >= grantedNs)
-    setProfile(Profile(st.profile));
+  if (const auto said = Profile(st.profile); enabled && said <= Profile::Lifted) {
+    const bool newest = [&] {
+      std::scoped_lock lk(s.configMtx_);
+      return s.askedProfile_.reported(said, asked);
+    }();
+    if (newest)
+      setProfile(said);
+  }
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
     l.braking = st.lanes[e].flags & Packet::LANE_BRAKING;

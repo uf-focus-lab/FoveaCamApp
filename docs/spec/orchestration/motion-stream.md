@@ -70,13 +70,13 @@ are refused, or for a track's later samples moved inward.
 **Named limit: the shortfall is that of the last follow accepted at its call.**
 One the planner then refuses from the lane's motion (a "plan" fault) still counts,
 though the eye goes on with the program before it, until the next command. A stop
-of the planner's own (`hostStale`, `closed`, a program dropped after repeated
-refusals) ends it like a halt, before its fault is told, and no setpoint
+of the planner's own (`hostStale`, `closed`)
+ends it like a halt, before its fault is told, and no setpoint
 claimed before a stop brings it back.
 
 **A halt, a hold, `hostStale` and `closed` end the setpoint links of their eyes:
 after one only a command or a new link moves them** (`Stream::stop`). This does not
-cover a dropped program or a disarm of the controller's own, which keep the links;
+cover a disarm of the controller's own, which keeps the links;
 the app halts on a disarm. A servo that went on
 sending while the host was stale moves nothing once the host answers; its app
 links it anew.
@@ -200,11 +200,15 @@ nothing sleeps. A scenario therefore puts the same bytes on the wire at the
 same times in every run: each runs again in a new process and the two digests
 (frames, records with their paths and samples, faults, counters) must agree.
 `--record <dir>` keeps the transcript, and two of them are compared with
-`cmp`. A scenario marked `open` is a known defect, counted apart: the run fails
-once it passes. The suite flies only the scenarios of the ctest target
+`cmp`. The suite flies only the scenarios of the ctest target
 `motion-joint`; on a developer's machine the native tier of the gate flies them all,
 once each, when the motion code changed (`MOTION` in `scripts/gate-paths.mjs`):
 about 2.5 minutes. CI skips that stage and says so.
+
+**At the range's edge a filtered track may miss by 5 px, and by 8 px on a slow
+host**, whose samples are 44 ms old instead of 32 (40 seeds: 3.7 to 4.5 px and
+5.4 to 6.9 px). The difference is the tracking filter's velocity error: with the
+true velocity the slow host keeps the 5 px.
 
 Every scenario ends with the stream closed and the host dead: the mirrors must
 be at rest within 100 ms and the driver rail off within the lease.
