@@ -70,8 +70,8 @@ export function markerDrift(marker: Point2d | null, raw: Point2d | null, saved: 
   return marker && raw ? driftBetween(marker, raw, saved?.roll) : null;
 }
 
-/** What Update stores: the eyes of `role` whose tracker is locked, else the saved values. */
-export function updatedDrifts(role: "L" | "R" | "ALL", locked: Record<Eye, boolean>, measured: EyeDrifts, saved: EyeDrifts): EyeDrifts {
-  const of = (eye: Eye) => ((role === eye || role === "ALL") && locked[eye] ? measured[eye] : saved[eye]);
-  return { L: of("L"), R: of("R") };
+/** What Update stores: the eyes of `role` that were measured, the others as saved; null when none was. */
+export function updatedDrifts(role: "L" | "R" | "ALL", measured: EyeDrifts, saved: EyeDrifts): EyeDrifts | null {
+  const L = role === "R" ? null : measured.L, R = role === "L" ? null : measured.R;
+  return L || R ? { L: L ?? saved.L, R: R ?? saved.R } : null;
 }

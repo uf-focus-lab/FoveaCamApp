@@ -35,7 +35,7 @@ import { until } from "@orchestrator/until";
 import { calibrateDrift } from "./contract";
 import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate";
 import { createTileMatcher } from "./tile-matcher";
-import { gateOnLock } from "./drift-gate";
+import { gateOnLock, noMarker } from "./drift-gate";
 import { markerDrift, storeDrift, updatedDrifts } from "./drift-store";
 
 /** The measured magnification of each eye, for this session and the next steering record it stores. */
@@ -151,7 +151,11 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     return left && right ? { left, right } : null;
   }
 
-  const deriveDrift = (eye: Eye, rawAngle: Point2d | null) => markerDrift(angularFromCenter(), rawAngle, saved[eye]);
+  /** The drift each eye's marker shows now; null for an eye whose marker, or the wide camera's, is not seen. */
+  function measuredDrifts(mirrors = mirrorPos()): EyeDrifts {
+    const of = (eye: Eye, rawAngle: Point2d | null) => gateOnLock(markerDrift(angularFromCenter(), rawAngle, saved[eye]), trackers?.[eye]);
+    return { L: of("L", mirrors?.left ?? null), R: of("R", mirrors?.right ?? null) };
+  }
 
   function publishDetections(): void {
     if (!trackers) return;
@@ -301,14 +305,8 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
 
   // Publish the mirror pose and the live derived drift at a modest rate.
   every(200, () => {
-    const c = mirrorPos();
-    s.telemetry({
-      mirror: c,
-      derived: {
-        L: gateOnLock(deriveDrift("L", c?.left ?? null), trackers?.L),
-        R: gateOnLock(deriveDrift("R", c?.right ?? null), trackers?.R),
-      },
-    });
+    const mirror = mirrorPos();
+    s.telemetry({ mirror, derived: measuredDrifts(mirror) });
   });
 
   scope.defer(() => selfCalibration.stop("The app closed."));
@@ -333,11 +331,10 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
       },
       async updateDrift({ role }) {
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
-        const c = mirrorPos();
-        if (!c) return;
-        // Commit only an eye whose tracker is locked; else keep the saved value.
-        const locked = { L: !!trackers?.L.target, R: !!trackers?.R.target };
-        await store(updatedDrifts(role, locked, { L: deriveDrift("L", c.left), R: deriveDrift("R", c.right) }, saved));
+        const next = updatedDrifts(role, measuredDrifts(), saved);
+        if (next) return store(next);
+        const missing = trackers && noMarker(role, { L: trackers.L.target, C: trackers.C.target, R: trackers.R.target });
+        if (missing) throw new ConnectorError("no_marker", `${missing}.`);
       },
       async clearDrift({ role }) {
         if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
