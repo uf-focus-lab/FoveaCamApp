@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SESSION_FACTORIES = new Set(['defineSession', 'defineResourceSession', 'defineRigApp']);
+const SESSION_FACTORIES = new Set(['defineSession', 'defineRigApp']);
 
 export function generateAgentContracts() {
   const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);

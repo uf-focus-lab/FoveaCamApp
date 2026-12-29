@@ -5,8 +5,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Process-boundary gate (npm run check:boundaries). Enforces two invariants as
-// TRANSITIVE import walks — a shallow grep of `app/orchestrator/` misses the
+// Process-boundary gate (npm run check:boundaries). Enforces four invariants, the
+// first three as TRANSITIVE import walks — a shallow grep of `app/orchestrator/` misses the
 // exact case this exists for: a session importing `@lib/config`, which imports
 // Vue, pulling all of Vue into the utility process (fixed by @lib/config-schema).
 //
@@ -21,6 +21,9 @@
 //      reach, only the frame surface's worker may load a native module, and it
 //      loads the ring reader the preload names. Nothing there imports the
 //      orchestrator or a node builtin, by any spelling, or makes a worker itself.
+//   4. One app shape         — an app under `app/modules/` is made by the kit
+//      (`defineRigApp`), never by the session factories below it.
+//      See docs/spec/orchestration/orchestrator-runtime.md#rig-app.
 //
 // Zero dependencies, plain Node. Exits non-zero (and prints each violation with
 // the import chain that reaches it) on any breach.
@@ -225,13 +228,21 @@ const processViolations = scan(
   },
 );
 
+// --- gate 4: one app shape ---------------------------------------------------
+
+const factoryViolations = walkDir(join(APP, "modules"), [".ts", ".vue"]).flatMap((file) => {
+  const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  return [...new Set(code.match(/\bdefine(?:Resource)?Session\b/g))].map((spec) => ({ file, spec, chain: [file] }));
+});
+
 // --- verdict ----------------------------------------------------------------
 
 console.log("Process-boundary gates:");
 const failed =
   report("orchestrator zero-Vue", vueViolations) |
   report("renderer zero-core (type-only OK)", coreViolations) |
-  report("renderer loads nothing native but the ring reader", [...processViolations, ...loaders]);
+  report("renderer loads nothing native but the ring reader", [...processViolations, ...loaders]) |
+  report("apps are made by the kit", factoryViolations);
 
 if (failed) {
   console.error("\nBoundary gate FAILED — see violations above.");

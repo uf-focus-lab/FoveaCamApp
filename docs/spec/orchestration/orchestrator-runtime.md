@@ -84,8 +84,9 @@ a port close runs guarded, so one throw does not stop the rest; a request after
 `Channel.close()` rejects at once.
 
 Built on the `session-resources` primitives (DisposerBag/releaseLeases still used
-inside `activate`); this adds the drain machinery around them. Additive:
-`defineResourceSession` sits alongside `defineSession`, so sessions migrate one at a time.
+inside `activate`); this adds the drain machinery around them. `defineResourceSession` is the
+lower half of [the kit](#rig-app): an app calls `defineRigApp`, which `npm run check:boundaries`
+enforces, and the shared `pipes`, `system` and `controller` call `defineSession`.
 
 A failed opening shows its reason and drains at once: the cameras and mirrors it held are free
 while its window still stands, and the next try starts from nothing. An `activate` that returns false

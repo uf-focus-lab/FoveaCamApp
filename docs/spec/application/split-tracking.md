@@ -16,7 +16,7 @@ mirrors from one center-camera target).
 
 ## Sources / leasing {#leasing}
 
-`app/modules/split-tracking/session.ts` on `defineResourceSession`. Leases the
+`app/modules/split-tracking/session.ts` on [the kit](../orchestration/orchestrator-runtime.md#rig-app). Leases the
 L/C/R triple via `acquireTriple` → `CalibratedTriple` (the calibration
 conversions `conv.V2A`/`conv.A2V` + `undistort` feed the servo Jacobian).
 `publishSerials` → `state.serials`; per-eye frame `size` published for the

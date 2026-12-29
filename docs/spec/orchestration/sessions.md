@@ -61,9 +61,9 @@ An edit or a command may come before the opening is done. An edit holds once the
 ends with its peer's connection or with the process. What was reported before the app's window attached is
 sent to it when it does.
 
-## 2. Resource scopes (`defineResourceSession`)
+## 2. Resource scopes
 
-Sessions with hardware own their lifecycle through a **ResourceScope**:
+A visit ([the kit](orchestrator-runtime.md#rig-app)) owns what it takes through a **ResourceScope**:
 
 - `scope.use(acquire, release)` — acquire a resource; releases run LAST,
   after every deferred cleanup (leases outlive the loops using them).
