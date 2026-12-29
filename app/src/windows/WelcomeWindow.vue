@@ -273,14 +273,14 @@ function openConfig() {
   .group {
     display: flex;
     flex-direction: column;
-    padding: 0.5rem 0;
-    margin: 0.5rem 0;
+    padding: 0.25rem 0;
+    margin: 0.25rem 0;
     &:not(:first-child) {
       border-top: 1px solid var(--tint-4);
     }
     h2 {
       font-size: 1em;
-      margin: 1rem 1.5rem;
+      margin: 0.5rem 1.5rem;
       color: var(--text-dim);
       font-weight: bolder;
     }
@@ -288,7 +288,7 @@ function openConfig() {
 
   button {
     font-size: 1.2em;
-    padding: 0.5em 0.8em;
+    padding: 0.3em 0.8em;
     background: none;
     border: none;
     color: var(--color);
@@ -316,7 +316,7 @@ function openConfig() {
   .footnote {
     color: var(--text-disabled);
     text-align: center;
-    padding: 1em 0;
+    padding: 0.5em 0;
   }
 }
 </style>
