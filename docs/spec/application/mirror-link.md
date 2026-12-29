@@ -868,8 +868,8 @@ one-line hover, one reset; plus Min Match
 Score) — the SAME keys, defaults, ranges and hovers as
 Disparity Scope's, out of `@lib/vergence/tuning`; the **Scan Pattern** pane
 (`ScanPatternPane.vue`, below); and Preview Gain, Scan Gain, the Ring Reader toggle,
-the **Rectify** toggle (the Ring Reader row's Off | On
-`SingleSelect` on `rectify`, disabled until `ready`; its hover appends "Unavailable: no
+the **Rectify** toggle (`UiToggle`, as the Ring
+Reader row, on `rectify`, disabled until `ready`; its hover appends "Unavailable: no
 calibration; views show the raw image." while it is on, `ready`, and `rectifyPipes` is
 null) and a
 Status row. Scan Gain follows the selected mode; Preview Gain applies during alignment. The §ring-views

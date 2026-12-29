@@ -11,6 +11,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
 import { computed, ref, watch } from "vue";
@@ -55,9 +56,6 @@ import { claimsOn } from "@src/composables/claims";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInput";
-import SingleSelect, {
-  type SingleSelectOption,
-} from "@src/inputs/single-select.vue";
 import type { TrackerType } from "./contract";
 
 const session = useSession(disparity, "disparity-scope");
@@ -93,16 +91,16 @@ const voltRange = useMirrorVoltRange();
 
 // Object-tracker engine choices — bound to `state.tracker_type`; the session
 // hot-swaps on the fly and pins this back on a degraded swap (spec §tracker).
-const TRACKER_OPTIONS: readonly SingleSelectOption<TrackerType>[] = [
+const TRACKER_OPTIONS: readonly { value: TrackerType; label: string; title: string }[] = [
   {
     value: "hybrid",
-    label: "Hybrid (NCC + re-detect)",
-    title: "Locks mono needles / low-texture; re-acquires after occlusion.",
+    label: "Hybrid",
+    title: "NCC + re-detect. Locks mono needles / low-texture; re-acquires after occlusion.",
   },
   {
     value: "kcf",
-    label: "KCF (GRAY)",
-    title: "Classic correlation filter; fast, but silent-forever once lost.",
+    label: "KCF",
+    title: "On gray. Classic correlation filter; fast, but silent-forever once lost.",
   },
 ];
 
@@ -230,8 +228,8 @@ const kernel_h = computed<number>({
 // the session's: `telemetry.trigger` is non-null exactly while engaged, and
 // `trigger_blocked` names why it's still waiting.
 // Segmented control (the Tracker Type idiom) over the boolean state key —
-// SingleSelect is string/number-generic, so a tiny computed proxy maps it.
-const CAPTURE_OPTIONS: readonly SingleSelectOption<"freerun" | "trigger">[] = [
+// UiSegmented chooses among strings, so a computed proxy maps it.
+const CAPTURE_OPTIONS: readonly { value: "freerun" | "trigger"; label: string; title: string }[] = [
   {
     value: "freerun",
     label: "Free-run",
@@ -490,12 +488,12 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
              engaged the ACTIVE option tints warn (intent ≠ effect cue) and
              the always-rendered Status row stays compact (text swaps only,
              layout-stable), the blocked DETAIL its title. -->
-        <SingleSelect
+        <UiSegmented
           v-model="captureMode"
           :options="CAPTURE_OPTIONS"
-          class="capture-select"
+          class="choice"
           :class="{ pending: capturePending }"
-          aria-label="Capture mode"
+          label="Capture mode"
         />
         <div class="entry">
           <span>Status</span>
@@ -602,10 +600,11 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           <span>Type</span>
         </div>
         <!-- Tracker engine — swaps on the fly; always shows the ACTIVE engine (spec §tracker). -->
-        <SingleSelect
+        <UiSegmented
           v-model="state.tracker_type"
+          class="choice"
           :options="TRACKER_OPTIONS"
-          aria-label="Tracker type"
+          label="Tracker type"
         />
         <label class="entry">
           <span>Kernel</span>
@@ -736,15 +735,18 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     gap: 0.5ch;
   }
 
-  .capture-select {
+  // As wide as the column.
+  .choice {
+    display: flex;
+    width: 100%;
     margin: 0.35em 0;
+    font-size: 12px;
 
-    // Intent on, not engaged — the selected option itself shows intent ≠
-    // effect (warn outline; the blocked detail is the status title).
-    &.pending :deep(.option.active) {
-      border-color: var(--warn);
-      background: color-mix(in srgb, var(--warn) 14%, transparent);
-    }
+    :deep(button) { flex: 1 1 auto; min-width: 0; padding-inline: 3px; }
+
+    // Intent on, not engaged: the choice itself shows intent ≠ effect (the
+    // blocked detail is the status title).
+    &.pending :deep(button.is-selected) { background-color: var(--warn); }
   }
 
   .entry {

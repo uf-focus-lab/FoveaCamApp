@@ -18,9 +18,6 @@ import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import SingleSelect, {
-  type SingleSelectOption,
-} from "@src/inputs/single-select.vue";
 import { isEmpty, radians } from "@lib/util";
 import Capture from "@src/capture";
 import Recording from "@src/record";
@@ -40,6 +37,7 @@ import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiSegmented from "@src/ui/UiSegmented.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
@@ -160,7 +158,7 @@ const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
 // refuses the write). Engagement is the session's: `telemetry.trigger` is
 // non-null exactly while engaged, and `trigger_blocked` names why it waits.
 // Segmented control over the boolean, via a tiny computed proxy.
-const CAPTURE_OPTIONS: readonly SingleSelectOption<"freerun" | "trigger">[] = [
+const CAPTURE_OPTIONS: readonly { value: "freerun" | "trigger"; label: string; title: string }[] = [
   {
     value: "freerun",
     label: "Free-run",
@@ -504,14 +502,14 @@ window.addEventListener("keydown", (e) => {
                engaged the ACTIVE option tints warn (intent ≠ effect cue) and the
                always-rendered Status row stays compact (text swaps only), the
                blocked DETAIL its title. -->
-          <div class="capture-mode">
+          <div class="capture-mode ui-controls native-controls">
             <span class="label">Capture Mode</span>
-            <SingleSelect
+            <UiSegmented
               v-model="captureMode"
               :options="CAPTURE_OPTIONS"
-              class="capture-select"
+              class="choice"
               :class="{ pending: capturePending }"
-              aria-label="Capture mode"
+              label="Capture mode"
             />
             <div class="status-row">
               <span>Status</span>
@@ -649,13 +647,17 @@ window.addEventListener("keydown", (e) => {
     letter-spacing: 0.02em;
   }
 
-  .capture-select {
-    // Intent on, not engaged — the selected option shows intent ≠ effect
-    // (warn outline; the blocked detail is the status title).
-    &.pending :deep(.option.active) {
-      border-color: var(--warn);
-      background: color-mix(in srgb, var(--warn) 14%, transparent);
-    }
+  // As wide as the column.
+  .choice {
+    display: flex;
+    width: 100%;
+    font-size: 12px;
+
+    :deep(button) { flex: 1 1 auto; min-width: 0; padding-inline: 3px; }
+
+    // Intent on, not engaged: the choice itself shows intent ≠ effect (the
+    // blocked detail is the status title).
+    &.pending :deep(button.is-selected) { background-color: var(--warn); }
   }
 
   .status-row {
