@@ -24,7 +24,7 @@ import { report } from "./diagnostics.js";
 import type { SessionConnectors } from "../lib/connector/types.js";
 import { askAccessories } from "./accessories.js";
 import { hostNowNs } from "./time-align.js";
-import type { RecordedChange, RecordedInForce } from "../../docs/schema/fovea.js";
+import type { RecordedChange, RecordedIdle, RecordedInForce } from "../../docs/schema/fovea.js";
 
 /** The telemetry patch a recording session publishes (the exact shape both
  *  existing controllers already emit — the drop split rides
@@ -48,7 +48,7 @@ export interface RecordingAcquisition {
 }
 
 /** Tells the whole state at once, then every change that is set, not found, until the returned function runs. */
-export type SettingsSource = (tell: (change: Omit<RecordedChange, "atSteadyNs"> | RecordedInForce) => void) => () => void;
+export type SettingsSource = (tell: (change: Omit<RecordedChange, "atSteadyNs"> | RecordedInForce | Omit<RecordedIdle, "atSteadyNs">) => void) => () => void;
 
 export interface RecordingServiceConfig {
   /** Graph node id — `recorder/<session>`. */

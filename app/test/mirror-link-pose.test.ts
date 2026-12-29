@@ -24,6 +24,7 @@ function make({ refuses, short, angle = PLANNED.angle, halted = false, aimable =
   } as unknown as MotionSession;
   const conv = { A2V: { L: PLANNED.volts, R: PLANNED.volts } };
   return createPose({
+    idle: { send: (_eyes, _still, follow) => follow() },
     s: { state: { verge: 0, shift: 0, baseline: 200 } } as unknown as PoseDeps["s"],
     triple: () => ({ conv, planned: { L: { ...PLANNED, angle }, R: PLANNED } }) as unknown as ReturnType<PoseDeps["triple"]>,
     motion: () => motion,

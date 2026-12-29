@@ -14,6 +14,7 @@ import type { MotionSession } from "@orchestrator/motion-session";
 import type { ServerSession } from "@orchestrator/runtime";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import type { mirrorLink } from "./contract";
+import type { IdleRecord } from "./idle-record";
 import { scanAngles } from "./scan";
 
 /** Below this a `verge`/`shift` write is the loop's own mirror, not a slider move. */
@@ -29,9 +30,10 @@ export interface PoseDeps {
   /** The loop's nodes run and feed the eyes' tracks. */
   looping(): boolean;
   scanning(): boolean;
+  idle: Pick<IdleRecord, "send">;
 }
 
-export function createPose({ s, triple, motion, engaged, looping, scanning }: PoseDeps) {
+export function createPose({ s, triple, motion, engaged, looping, scanning, idle }: PoseDeps) {
   const pose = {
     /** The scan center: always whatever `steer` last set (spec §targeting). */
     target: { x: 0, y: 0 } as Point2d,
@@ -152,10 +154,10 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     const h = heldDof();
     const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
     if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-      m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
+      idle.send(EYES, true, () => m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) }));
     else {
       const A = centerAngles();
-      m.follow("both", { angles: [A.l, A.r] });
+      idle.send(EYES, true, () => m.follow("both", { angles: [A.l, A.r] }));
     }
   }
 
@@ -164,7 +166,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
   function followLoop(m: MotionSession): void {
     if (!m.aimable) return;
     restTracks(m.lease, { ray: pose.targetAngle, ...heldDof(), baselineMm: s.state.baseline, turn: eyeTrim });
-    const taken = EYES.map(eye => m.follow(eye, { track: TRACK[eye] }));
+    const taken = EYES.map(eye => idle.send([eye], false, () => m.follow(eye, { track: TRACK[eye] })));
     pose.tracked = taken.every(Boolean);
   }
 

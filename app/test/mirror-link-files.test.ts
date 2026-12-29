@@ -29,6 +29,7 @@ function make() {
     s: { connectors: {}, telemetry: (patch: object) => void Object.assign(telemetry, patch), followState: source("state") },
     triple: () => ({ leases: { L: { camera: "l" }, C: { camera: "c" }, R: { camera: "r" } } }),
     scan: { get allowed() { return is.allowed; }, followInForce: source("in force") },
+    idle: { follow: source("idle") },
     decoders: { decoderKind: (side: string) => side === "R" ? "checker" : null, inspections: {}, inspectionIds: { L: null, R: null } },
     checkerCollections: {
       collect: async (sources: unknown[]) => sources,
@@ -48,13 +49,13 @@ beforeEach(() => {
   rig.helper = { build() {}, saving: false, activeCapture: null, saveShot: async (path: string) => ({ path }), stop: async () => void rig.calls.push("stop capture") };
 });
 
-it("a recording follows the settings and what each eye flies, and lets go of both", () => {
+it("a recording follows the settings, what each eye flies and how it stands idle, and lets go of all", () => {
   make();
   const told: string[] = [];
   const end = rig.recording.settings((what: string) => told.push(what));
-  expect([rig.recording.id, told, rig.calls]).toEqual(["recorder/mirror-link", ["state", "in force"], []]);
+  expect([rig.recording.id, told, rig.calls]).toEqual(["recorder/mirror-link", ["state", "in force", "idle"], []]);
   end();
-  expect(rig.calls).toEqual(["unfollow state", "unfollow in force"]);
+  expect(rig.calls).toEqual(["unfollow state", "unfollow in force", "unfollow idle"]);
   expect(rig.recording.streams()).toEqual({ "left-fovea": "l", center: "c", "right-fovea": "r" });
 });
 

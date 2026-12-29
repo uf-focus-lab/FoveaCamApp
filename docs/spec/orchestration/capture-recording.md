@@ -333,6 +333,8 @@ patch is not in it.
   last message in file order whose `atSteadyNs` is not later holds; `atSteadyNs` can go back from one
   message to the next. In the other apps, an exposure's own record in `motion/exposures` says what
   it flew.
+- MirrorLink also says how far short of its aim each idle eye stands: `{ shortfall: { L, R }, atSteadyNs }`
+  ([recording](../application/mirror-link.md#recording)).
 - When the planner refuses an edit, the revision last flown is in force again. A recording started
   after that begins with the refused values and does not hold those flown; `inForce` is then lower
   than its first `rev`.

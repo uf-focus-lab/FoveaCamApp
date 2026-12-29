@@ -51,7 +51,15 @@ export type RecordedChange = {
  *  holds (`atSteadyNs` can go back); its settings are every `set` with `rev` up to `inForce`. */
 export type RecordedInForce = { inForce: number | null; eye: "L" | "R"; atSteadyNs: string };
 
-export type RecordedSettings = RecordedChange | RecordedInForce;
+/** From `atSteadyNs`, how far short of its still aim each eye stands at the edge of its range: volts per axis,
+ *  asked minus flown, zero when it reaches the aim. Null for an eye without a still aim: it scans, follows
+ *  a track, or was halted. */
+export type RecordedIdle = {
+  shortfall: Record<"L" | "R", { x: number; y: number } | null>;
+  atSteadyNs: string;
+};
+
+export type RecordedSettings = RecordedChange | RecordedInForce | RecordedIdle;
 
 export type RecordedAccessories =
   /** The accessories' own descriptions, asked at recording start; a peer that failed has `fault`. */

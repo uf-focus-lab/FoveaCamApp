@@ -36,6 +36,7 @@ import { createScanLock } from "./scan-lock";
 import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
 import { takeMirrors } from "./mirrors";
+import { createIdleRecord } from "./idle-record";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
 import { createDragRelease } from "./drag-release";
@@ -114,8 +115,9 @@ async function openVisit(
   });
   const { scanPipes, openReader, closeReader, syncRectify, pushNominalH } = wiring;
 
+  const idle = createIdleRecord(() => motion);
   const pose = createPose({
-    s,
+    s, idle,
     triple: () => triple,
     motion: () => motion,
     engaged: () => vergence.engaged,
@@ -199,7 +201,7 @@ async function openVisit(
   });
 
   const scan = createScanRun({
-    s, pose, settings, drawing, vergence, wiring, lane, lock, gains,
+    s, pose, idle, settings, drawing, vergence, wiring, lane, lock, gains,
     tellReaders: scanning => scanning ? decoders.pushRingEnabled() : decoders.scanEnded(),
     triple: () => triple,
     motion: () => motion,
@@ -264,7 +266,7 @@ async function openVisit(
     warp: side => wiring.pushedH[side],
   });
 
-  const files = createFiles({ s, triple: () => triple, scan, decoders, checkerCollections, context });
+  const files = createFiles({ s, triple: () => triple, scan, idle, decoders, checkerCollections, context });
 
   const connectorCommands = createConnectorCommands({
     config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
@@ -410,18 +412,20 @@ async function openVisit(
       scan.scheduleReplace();
     },
     halted: (on) => {
-      if (on) pose.tracked = false, scan.halted();
+      if (on) pose.tracked = false, idle.left(), scan.halted();
       else scan.showHalt(null);
       vergence.sync();
     },
     showHalt: scan.showHalt,
     shortfall: volts => {
       s.telemetry({ short: pose.shortOf(volts) });
+      idle.changed();
       pushNominalH();
     },
   }, scan, () => {
     motion = null;
     pose.tracked = false;
+    idle.left();
   }, async () => {
     scan.close();
     decoders.psfVisible = false;

@@ -21,6 +21,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
   outlives a visit, as the checker sets do: which amplitudes were set by hand is still known after a failed opening.
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
+- **`idle-record.ts`**: Whether an eye has a still aim, and how far short of it it stands, for recordings.
 - **`files.ts`**: Captures, recordings and frozen decoder frames; closing waits for the capture under way, then the recording.
 - **`frozen-frame.ts`**: A frozen frame is saved as its picture, then what it says of the scan; both are written in full before either appears.
 - **`scan-run.ts`**: A scan starts, changes and ends as one ordered list of lease and camera calls. The hold on
@@ -1082,8 +1083,9 @@ through the shared `@orchestrator/raw-recording` facility (`recorder/mirror-link
 per-frame fovea binding — a scanned frame has no single pose). `busy()` refuses a
 mid-recording drain.
 
-**Named limit: an idle recording made with the pose past the edge states the asked pose in its settings;** the
-[capture](#capture) and the rectification state the flown one.
+**A recording says how far short each idle eye stands** (`idle-record.ts`, `RecordedIdle`): volts per axis, asked
+minus flown, at its start and at each change. Zero is an eye that reaches its aim, `null` one without a still aim: it
+scans, follows a track, or was halted. A refused aim leaves the last one standing.
 
 ## Capture {#capture}
 

@@ -21,6 +21,7 @@ import type { mirrorLink } from "./contract";
 import type { Decoders } from "./decoders";
 import { saveFrozenFrame } from "./frozen-frame";
 import { widePipe } from "./graph";
+import type { IdleRecord } from "./idle-record";
 import type { createRecordContext } from "./record-context";
 import type { ScanRun } from "./scan-run";
 
@@ -30,19 +31,20 @@ export interface FilesDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "telemetry" | "connectors" | "followState">;
   triple(): CalibratedTriple | null;
   scan: Pick<ScanRun, "allowed" | "followInForce">;
+  idle: Pick<IdleRecord, "follow">;
   decoders: Pick<Decoders, "decoderKind" | "inspections" | "inspectionIds">;
   checkerCollections: Pick<ReturnType<typeof createCheckerCollections>, "collect" | "cancelActive">;
   context: ReturnType<typeof createRecordContext>;
 }
 
-export function createFiles({ s, triple, scan, decoders, checkerCollections, context }: FilesDeps) {
+export function createFiles({ s, triple, scan, idle, decoders, checkerCollections, context }: FilesDeps) {
   const { inspections, inspectionIds } = decoders;
   let capture: CaptureHelper | null = null;
 
   const recording = createRawRecording({
     connectors: () => s.connectors,
     settings: (tell) => {
-      const ends = [s.followState(tell), scan.followInForce(tell)];
+      const ends = [s.followState(tell), scan.followInForce(tell), idle.follow(tell)];
       return () => { for (const end of ends) end(); };
     },
     id: "recorder/mirror-link",

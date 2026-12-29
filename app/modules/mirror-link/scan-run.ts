@@ -26,6 +26,7 @@ import { createExposureWatch } from "./exposure-watch";
 import { firstPassNs, fliesOther, flownOf, isRefused, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
 import type { EyeLane } from "./eye-lane";
 import type { Flies, GainRun } from "./gain-run";
+import type { IdleRecord } from "./idle-record";
 import type { Pose } from "./pose";
 import { startRefusal, validateTiming } from "./scan-checks";
 import type { ScanLock } from "./scan-lock";
@@ -57,6 +58,7 @@ const START_LEAD_NS = 30_000_000n;
 export interface ScanRunDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "telemetry" | "stateRevision">;
   pose: Pick<Pose, "eyeCenter" | "aim" | "tracked">;
+  idle: Pick<IdleRecord, "left">;
   settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate" | "takeLimits">;
   drawing: Pick<Drawing, "refusals" | "setRefusal" | "drawSoon" | "drawScanGeometry">;
   vergence: Pick<VergenceRun, "flown" | "stay" | "sync" | "stopAutomatic">;
@@ -257,6 +259,7 @@ export function createScanRun(deps: ScanRunDeps) {
         setRefusal(side, played.refusal);
         if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
         streamed = true;
+        deps.idle.left([side]);
         drawn[side] = { applied: played.applied, center, anchorNs };
       }
       deps.wiring.holdCameras();
