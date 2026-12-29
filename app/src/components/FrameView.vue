@@ -440,14 +440,16 @@ function mouseEdge(point: FramePointer | null) {
     align-items: center;
     white-space: nowrap;
 
+    // Gives way to the status beside it.
     .title-text {
+      flex: 0 1000 auto;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
     .title-slot {
-      flex: 1;
+      flex: 1 1 auto;
       display: flex;
       align-items: center;
       min-width: 0;
