@@ -13,16 +13,15 @@ MEMS mirrors) and **C** center wide. Roles map to serials in the camera
 config; the orchestrator's registry leases them per-serial (Aravis is
 per-process exclusive — `spec/arch/processes.md`).
 
-- **Hardware triggering:** all three cameras are cabled and can be
-  hardware-triggered on the V0.1 controller board. Each session picks which
-  ones it triggers. Trigger-sync in Disparity Scope and Manual Control
+- **Hardware triggering:** L and R can be hardware-triggered. The V0.1
+  controller board reserves a port for C, but nothing is connected to it. Each
+  session picks which of the two it triggers. Trigger-sync in Disparity Scope and Manual Control
   triggers the L/R pair. Multi Tracking triggers the eye or eyes assigned
-  to each visit. C runs freely everywhere and is never
-  hardware-triggered; the Manage Cameras trigger test takes L and R only.
-- **GPIO wiring:** every camera's 6-pin GPIO cable (Hirose HR10) plugs pin
+  to each visit. C runs freely everywhere; the Manage Cameras trigger test takes L and R only.
+- **GPIO wiring:** the 6-pin GPIO cable (Hirose HR10) of L and of R plugs pin
   for pin into a JST PH 6-pin side-entry socket `J_CAMn` on the board's
-  south edge: `J_CAM0` = C, `J_CAM1` = L, `J_CAM2` = R. All four lines are
-  cabled (`pcb/board/specs.md` §4):
+  south edge: `J_CAM1` = L, `J_CAM2` = R. `J_CAM0` is reserved for C and stays
+  empty. All four lines of L and R are cabled (`pcb/board/specs.md` §4):
 
   | `J_CAMn` pin | Camera line | Teensy pin C / L / R | Direction | Use |
   |---|---|---|---|---|
@@ -213,10 +212,9 @@ pulse is the exposure window (`ExposureMode = TriggerWidth`, else Timed).
    the V0.1 PH sockets.
 2. **Drivers:** connect DRV1 to `J_SPI1`, check it powers from +5V, then
    DRV2 to `J_SPI2`, and measure VDD under load.
-3. **Cameras:** connect each GPIO cable to its `J_CAMn` (grounds first;
+3. **Cameras:** connect the GPIO cables of L and R to `J_CAM1` and `J_CAM2` (grounds first;
    observe the Line3/VAUX rule above). In Manage Cameras, assign roles and
-   run the Fovea Pair **Trigger** test. With a Wide Angle camera assigned,
-   it covers C too. Scope the Line2 strobe polarity before the first synced
+   run the Fovea Pair **Trigger** test. Scope the Line2 strobe polarity before the first synced
    capture.
 4. **Rig verification:** hardware verification runs the pre-flight and
    playbook passes, exports profiler snapshots as the baseline, and works

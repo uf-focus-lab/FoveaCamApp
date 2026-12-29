@@ -623,7 +623,7 @@ function cancelEdit(e?: Event) {
           <button
             class="test-btn"
             :disabled="testing || formatBusy || unifyBusy"
-            title="Fires a real software then hardware trigger on both fovea cameras (and the Wide Angle camera, if assigned) and checks a frame arrives. Briefly pauses the previews."
+            title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
             @click="runTriggerTest"
           >
             {{ testing ? 'Testing…' : 'Test triggers' }}
