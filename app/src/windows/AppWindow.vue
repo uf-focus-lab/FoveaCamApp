@@ -312,7 +312,6 @@ onUnmounted(() => {
   cursor: pointer;
   color: inherit;
   border-radius: 4px;
-  transition: all 0.1s;
   outline: 1px solid transparent;
 
   &:enabled:hover {

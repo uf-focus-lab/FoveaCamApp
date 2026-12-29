@@ -84,7 +84,6 @@ const stateAt = (index: number): DisplayedStepState =>
   // Dim resting affordance (prefer dim-resting over invisible)
   // — the escape hatch stays discoverable, intensifying on overlay hover.
   opacity: 0.35;
-  transition: opacity 0.15s;
 
   &:hover {
     background: var(--bg-elevated);
@@ -112,7 +111,6 @@ const stateAt = (index: number): DisplayedStepState =>
   font-size: 1.05em;
   // Progress vocab: pending (dim) → active (bright) → done (ok green).
   color: var(--text-faint);
-  transition: color 0.15s;
 
   &.active {
     color: var(--text-bright);
