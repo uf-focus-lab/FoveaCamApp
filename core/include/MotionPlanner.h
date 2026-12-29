@@ -335,9 +335,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0;
   std::optional<Packet::State> state;
-  HostGate hostProbes{HOST_PROBE_NS, HOST_STALE_NS};
-  // By a halt, a hold, a stale host or a closed link.
-  Halts halts;
+  HostGate hostProbes{Controller::Link::HOST_PROBE_NS, Controller::Link::HOST_STALE_NS};
 
   explicit Planner(Stream &stream)
       : s(stream), headLead(stream.options_.leadUs, MAX_LEAD_US),

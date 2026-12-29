@@ -369,6 +369,11 @@ void Stream::stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program
     }
 }
 
+uint8_t Stream::movable(uint8_t eyes, const ClaimCounts &of) const {
+  std::scoped_lock lk(configMtx_);
+  return stopped_.movable(eyes, of);
+}
+
 ClaimCounts Stream::stop(uint8_t eyes) {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
@@ -403,7 +408,7 @@ void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source
   post(
       [eyes = claim.eyes, of = claim.of, programs](Planner &p) {
         const Program both[2] = {programs[0], programs[1]};
-        if (const uint8_t moving = p.halts.movable(eyes, of))
+        if (const uint8_t moving = p.s.movable(eyes, of))
           p.setPrograms(moving, both);
       },
       source);
@@ -420,8 +425,8 @@ void Stream::cancelExposure(uint64_t requestId) {
 }
 
 void Stream::halt(uint8_t eyes) {
-  post([eyes, of = stop(eyes)](Planner &p) {
-    p.halts.halt(eyes, of);
+  stop(eyes);
+  post([eyes](Planner &p) {
     if (eyes == (LEFT | RIGHT)) {
       p.giveUpWaiting(true);
       p.halt();
@@ -434,10 +439,8 @@ void Stream::halt(uint8_t eyes) {
 
 void Stream::hold(uint8_t eyes) {
   post([eyes, of = stop(eyes)](Planner &p) {
-    if (const uint8_t held = p.halts.movable(eyes, of)) {
-      p.halts.halt(held, of);
+    if (const uint8_t held = p.s.movable(eyes, of))
       p.hold(held);
-    }
   });
 }
 

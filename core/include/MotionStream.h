@@ -583,14 +583,11 @@ public:
   [[nodiscard]] Controller::Listeners<FaultRecord>::Subscription
   onFault(Controller::Listeners<FaultRecord>::Handler handler);
 
-  // Called on the stream thread every HOST_PROBE_NS; it must arrange for
+  // Called on the stream thread every Link::HOST_PROBE_NS; it must arrange for
   // hostAlive(). A host that leaves one unanswered for
-  // HOST_STALE_NS halts the stream, so the lease lapses with it.
+  // Link::HOST_STALE_NS halts the stream, so the lease lapses with it.
   void setHostProbe(std::function<void()> probe);
   void hostAlive();
-  static constexpr int64_t HOST_PROBE_NS = 250'000'000;
-  static constexpr int64_t HOST_STALE_NS =
-      int64_t(Protocol::Limits::LEASE_US) * 1000 / 2;
 
   // Test only: the thread sleeps `ms` between its inputs and its service,
   // `times` times, `everyMs` apart.
@@ -639,11 +636,14 @@ private:
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
   Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
-  // What the eyes stand on now: the follows of `programs`, or nothing. As in
-  // the planner, a request claimed before a stop changes nothing after it.
+  // Those of `eyes` that a request which made the claims `of` may still move:
+  // no stop came since.
+  uint8_t movable(uint8_t eyes, const ClaimCounts &of) const;
+  // What the eyes stand on now: the follows of `programs`, or nothing, of the
+  // eyes still movable.
   void stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program, 2> *programs = nullptr);
   // What a halt, a hold, hostStale and closed do: ends the eyes' setpoint
-  // links and takes back what was asked before. Its claims, for the planner.
+  // links and takes back what was asked before. Its claims.
   ClaimCounts stop(uint8_t eyes);
   // A lane at rest as the calibration and the profile last asked for make it.
   Lane laneNow(int e) const;

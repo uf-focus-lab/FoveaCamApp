@@ -468,7 +468,7 @@ void Stream::Planner::hostGate(int64_t nowNs) {
 void Stream::Planner::stopBoth(const char *kind, const std::string &why) {
   // In this order a request either claimed before the stop or finds it unseen.
   s.stopUnseen_ = true;
-  halts.halt(LEFT | RIGHT, s.stop(LEFT | RIGHT));
+  s.stop(LEFT | RIGHT);
   FaultRecord rec;
   rec.kind = kind;
   rec.detail = why;
