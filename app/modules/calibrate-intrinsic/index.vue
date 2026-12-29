@@ -226,7 +226,7 @@ const pendingWrites = usePendingWrites();
           title="Click to remove"
           @click="session.call('removeRecord', { id: rec.id })"
         >
-          <FrameView :mat="thumbMat(rec)" flush width="100%" />
+          <FrameView :mat="thumbMat(rec)" width="100%" />
         </div>
       </div>
       <div class="buttons">
