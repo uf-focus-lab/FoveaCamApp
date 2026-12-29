@@ -89,7 +89,7 @@ it("flies every scenario of motion-virtual when the motion code changed, and say
   chmodSync(join(repo, "test/build/motion-virtual"), 0o755);
   write("core/src/Camera.cpp", "2");
   expect(native()).toMatchObject({ status: 3, last: expect.stringMatching(/motion-virtual \(no motion change since parent\)/) });
-  for (const path of ["lib/Motion/Lane.cpp", "core/src/MotionPlanner.cpp", "core/include/MotionStream.h"]) {
+  for (const path of ["lib/Motion/Lane.cpp", "core/src/MotionPlanner.cpp", "core/include/MotionStream.h", "lib/Protocol/Packet.h", "firmware/src/main.cpp"]) {
     write(path, "2");
     expect(native()).toMatchObject({ status: 0, last: expect.stringMatching(/^passed\. Run: motion-virtual\./) });
     rmSync(join(repo, path));

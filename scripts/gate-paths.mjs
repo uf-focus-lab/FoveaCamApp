@@ -8,5 +8,5 @@ export const NATIVE = [
 /** Of those, what every scenario of motion-virtual is flown for. */
 export const MOTION = [
   "lib/Motion", "core/src/Motion*", "core/include/Motion*", "core/src/ControllerLink*", "core/include/ControllerLink*",
-  "test/virtual", "test/motion-virtual.cpp",
+  "lib/Protocol", "firmware", "test/virtual", "test/motion-virtual.cpp",
 ];
