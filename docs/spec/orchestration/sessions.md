@@ -51,8 +51,7 @@ switch, the window's close, the kill button, quit, or the process dying. It is n
 peers and the Agent attach and detach in between. A reload is the same window detaching and attaching:
 the cameras and the graph go on, and it leaves the mirrors as they are.
 
-**A failed opening outside the kit is retried by going Home and opening the app again**; a reload does not
-retry it. A [kit app](orchestrator-runtime.md#rig-app) offers Retry.
+**A failed opening offers Retry** ([the kit](orchestrator-runtime.md#rig-app)); a reload does not retry it.
 
 **A visit whose app window has no live page ends**: when that page's process is gone, or its main frame
 did not load, MAIN closes the window (`lost-page.ts`), and Welcome comes back as after any close. A load

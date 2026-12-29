@@ -8,6 +8,7 @@ import { EYES, type Eye } from "@lib/eyes";
 import { errorLine } from "@lib/util/errors";
 import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
 import { report } from "@orchestrator/diagnostics";
+import type { ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
 import type { mirrorLink, ScanMode } from "./contract";
 import { applyGain, intersectRanges, restoreGain, safeGain, snapshotGain, type GainCamera, type GainSnapshot } from "./gain";
@@ -81,6 +82,15 @@ export function createGainRun({ s, settings, cameras, writing, queue }: GainRunD
     allowed = false;
   }
 
+  /** Takes the cameras' gains, to give them back when `scope` ends, however far the opening got. */
+  async function attach(scope: Pick<ResourceScope, "defer">): Promise<void> {
+    scope.defer(() => {
+      close();
+      return queue(restore);
+    });
+    if (open()) await queue(() => apply(null));
+  }
+
   async function applyEye(side: Eye, context: GainContext): Promise<void> {
     const lease = cameras()?.[side];
     const range = s.state.display_synced ? sharedRange : ranges[side];
@@ -150,7 +160,7 @@ export function createGainRun({ s, settings, cameras, writing, queue }: GainRunD
     }
   }
 
-  return { open, close, applyEye, apply, applySoon, restore, gainFor };
+  return { attach, close, applyEye, apply, applySoon, restore, gainFor };
 }
 
 export type GainRun = ReturnType<typeof createGainRun>;

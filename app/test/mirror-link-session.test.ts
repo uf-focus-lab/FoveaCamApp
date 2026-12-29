@@ -1621,7 +1621,8 @@ describe("rectification", () => {
     const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     ctl.ending = () => void expect(ctl.workers).toEqual([]);
     h.session.releaseResources();
-    await settle(30);
+    await h.session.drained();
+    await settle();
     expect(ctl.ended).toEqual(expect.arrayContaining([RECT.L, RECT.R, "camera/SC/undistort", "camera/SL"]));
     expect(graphReport()).toEqual([]);
     expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
@@ -1762,7 +1763,7 @@ describe("gain profiles, persistence and drag release", () => {
     expect(h.session.state.auto_vergence).toBe(false);
     h.session.releaseResources();
     await h.session.drained();
-    expect(await h.call("finishSteer")).toBe(false);
+    await expect(h.call("finishSteer")).rejects.toThrow("mirror-link is not open");
   });
 
 });

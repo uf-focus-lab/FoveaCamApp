@@ -38,15 +38,19 @@ function make({ previewL = 4 as number | null, range = { min: 0, max: 24 } } = {
     writing: side => void calls.push(["writing", side]),
     queue: async op => void queued.push(op),
   });
-  return { state, gains, queued, release: () => { leases = null; } };
+  /** The opening's part, to its end. */
+  const take = async () => {
+    void gains.attach({ defer() {} });
+    await queued.shift()?.();
+  };
+  return { state, gains, queued, take, release: () => { leases = null; } };
 }
 const written = () => calls.filter(([what]) => what === "gain");
 
 describe("the gain run", () => {
   it("writes the preview gain, each pattern's, the preview's again, and gives each camera its own back", async () => {
-    const { gains } = make();
-    expect(gains.open()).toBe(true);
-    await gains.apply(null);
+    const { gains, take } = make();
+    await take();
     await gains.apply({ L: "ellipse", R: "zigzag" });
     await gains.apply(null);
     await gains.restore();
@@ -61,9 +65,8 @@ describe("the gain run", () => {
   });
 
   it("writes nothing twice, nor after it closed", async () => {
-    const { gains } = make();
-    gains.open();
-    await gains.apply(null);
+    const { gains, take } = make();
+    await take();
     await gains.apply(null);
     expect(written()).toEqual([["gain", "L", 4], ["gain", "R", 6]]);
     gains.close();
@@ -72,8 +75,9 @@ describe("the gain run", () => {
   });
 
   it("asked many times before its turn writes once: the newest gain, for what flies by then", async () => {
-    const { state, gains, queued } = make();
-    gains.open();
+    const { state, gains, queued, take } = make();
+    await take();
+    calls.length = 0;
     let flies: Flies = null;
     for (const dB of [7, 8, 9]) {
       state.display_profiles.L.scan_gains.ellipse = dB;
@@ -88,17 +92,33 @@ describe("the gain run", () => {
   });
 
   it("takes a gain never set from the camera, and one past its range to the limit", async () => {
-    const { state, gains } = make({ previewL: null, range: { min: 0, max: 5.5 } });
-    gains.open();
+    const { state, take } = make({ previewL: null, range: { min: 0, max: 5.5 } });
+    await take();
     expect(state.display_profiles.L.preview_gain).toBe(3);
-    await gains.apply(null);
     expect(state.display_profiles.R.preview_gain).toBe(5.5);
     expect(written()).toEqual([["gain", "L", 3], ["gain", "R", 5.5]]);
   });
 
+  it("an opening left during its first gain write gives both cameras their own back", async () => {
+    const { gains, queued } = make();
+    const ends: (() => void | Promise<void>)[] = [];
+    void gains.attach({ defer: end => void ends.push(end) });
+    expect([ends.length, written()]).toEqual([1, []]);
+    await queued.shift()!();
+    expect(written()).toEqual([["gain", "L", 4], ["gain", "R", 6]]);
+    calls.length = 0;
+    void ends[0]!();
+    await queued.shift()!();
+    expect(written()).toEqual([["gain", "L", 3], ["gain", "R", 5]]);
+    calls.length = 0;
+    await gains.apply(null);
+    expect(calls).toEqual([]);
+  });
+
   it("restores nothing on cameras already gone", async () => {
-    const { gains, release } = make();
-    gains.open();
+    const { gains, release, take } = make();
+    await take();
+    calls.length = 0;
     release();
     await gains.restore();
     expect(calls).toEqual([]);

@@ -113,10 +113,13 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken while the app opens too, and the visit's `watch` applies
    them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the app opened holds once it is ready.
+   **An app that loads or derives state while it opens calls `rig.watch` first**: its watchers then take every
+   write at once, so what the opening sets does not undo an edit (MirrorLink).
    A capture keeps raw stacks, or what the `shot` of `rig.files` gives it, such as the mirror poses.
    `rig.files` is for captures of the triple `rig.cameras()` gave. An app that captures other cameras
    serves its own file commands, and these go before the kit's: Extrinsic, whose
-   cameras have no calibration yet, and Intrinsic, which captures the one camera picked.
+   cameras have no calibration yet, and Intrinsic, which captures the one camera picked. So does MirrorLink,
+   whose captures carry more than a `shot`.
 4. All telemetry returns to its default when the visit ends, and before another try.
 5. `ready` means, for every app, that it is open with its cameras. The kit says it once `open` returns, unless
    the visit said it first, as Multi Fovea does when its tracker fails. It never says whether a command
@@ -139,6 +142,7 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `rig` gives | |
 |---|---|
 | `cameras()` | The calibrated triple; null when it is missing, the reason told |
+| `watch(watchers)` | State writes from then on, first those the opening missed; instead of the visit's `watch` |
 | `graph()` | The visit's stream graph |
 | `mirrors(options)` | The motion lease of both mirrors ([motion session](controller.md#motion-session)) |
 | `files(options)` | Lets the capture and recording commands work: the raw stacks' `note`, the `center` picture, the `shot` a capture keeps (raw stacks without it) |
@@ -150,12 +154,10 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `watch` | Applies a state write |
 | `busy` | Why the app must not be drained now |
 
-**An app moves onto the kit only if it needs no new member.** On it: Whole
+**Every app over the cameras is on the kit**: Whole
 Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
-Mirror Dynamics, Single Capture, Manage Cameras, Extrinsic, Intrinsic. These stay on `defineResourceSession` or `defineSession`:
-
-- MirrorLink: its captures carry more than a `shot`.
-- The viewer holds no triple.
+Mirror Dynamics, Single Capture, Manage Cameras, Extrinsic, Intrinsic, MirrorLink. The viewer holds no
+triple and is not.
 
 ## Camera registry {#registry}
 

@@ -254,7 +254,7 @@ watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
 const checkerPsfVisible = computed(() => drawer_height.value > 0 && eyes.some(side => decoderKind(side) === "checker"));
-watch(checkerPsfVisible, visible => {
+watch([checkerPsfVisible, () => telemetry.ready], ([visible]) => {
   void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
 onBeforeUnmount(() => { void session.call("setDecoderPsfVisible", { visible: false }).catch(() => {}); });

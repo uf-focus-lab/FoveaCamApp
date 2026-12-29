@@ -12,7 +12,7 @@ carries tight one-line pointers to these anchors.
 
 ## Parts {#parts}
 
-`session.ts` opens, orders and publishes. It holds the one queue (`queueScanOp`) that scan,
+`session.ts` runs one visit of the app: it makes the parts, opens, orders and publishes. It holds the one queue (`queueScanOp`) that scan,
 gain, rectification and vergence share. What it uses, in `app/modules/mirror-link/`:
 
 - **`scan-checks.ts`**: A scan starts only with every part it needs, and on cameras that can take it.
@@ -42,10 +42,13 @@ Still to do:
   `checkerCollectionSource` moves beside `checker-collections.ts`.
 - The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
   and the order of a swap above both.
-- `scan-run.ts` reaches back into the session, which the move onto the one shape has to settle:
-  - Read only: the lock asks it what flies, `editing` and `settledNs`.
-  - Session variables: `triple()`, `motion()`, `streamFaults()`, `focalPx`.
-  - Shared: `queue`, `pose.tracked` (written), `s.stateRevision`.
+
+`scan-run.ts` still reaches into the session, and stays so:
+
+- The lock asks it what flies, `editing` and `settledNs`.
+- `triple()`, `motion()`, `streamFaults()` and `focalPx` are read through functions: the parts exist before the
+  cameras, so that an edit made while the app opens reaches them.
+- `queue`, `pose.tracked` (written) and `s.stateRevision` are shared.
 
 ## Targeting {#targeting}
 
@@ -1215,16 +1218,28 @@ while its own `capture` call is pending.
 
 ## Teardown ordering {#teardown}
 
-Resource-scope defers run in reverse order of registration. First `scanAllowed` turns
-off and `stopScan` runs: exposures are cancelled, the eyes return to `follow`, the scan
-pipes retire, and each camera's timing is restored before `disableHardwareTrigger`.
-Then the gain is restored, `triple = null` / `ready: false` are published, and the
-recording drain is awaited. After that the vergence loop is disposed if engaged (match
-workers, pid node, wiring, pipe connections, needle and strip producers), followed by
-the ring node and the rectify pipes. The C undistort producer and the serial taps are
-retired next. The motion lease and the camera leases are released LAST. Disengaging
-the loop first writes `verge`/`v_shift` to the state and folds `pan` into the
-target ray, so the held pose is unchanged (§auto-vergence).
+MirrorLink is a visit of [the kit](../orchestration/orchestrator-runtime.md#rig-app): it closes in the reverse of
+its opening, and refuses commands from the first step on.
+
+1. **The scan stops first**, on the session's queue, while the mirrors and cameras are still held: the vergence
+   loop ends, exposures are cancelled, the eyes return to `follow`, the scan pipes retire, each camera's timing
+   is restored, then its gain.
+2. The motion lease goes, then `ready` is false.
+3. The capture under way finishes, then the recording.
+4. The vergence nodes, the decoders, the rectified pipes, and a gain the opening took but no scan stop gave back.
+5. The pending drawing is cancelled, and the graph goes, then the cameras.
+6. Unsaved preferences are written, and all telemetry returns to its default.
+
+**The mirrors go before a recording ends**; Drift, Distortion and Extrinsic do the opposite. Here the scan has to
+stop before anything waits, and after it a recording has no motion left to see: the lease is not held while files finish.
+
+**A failed opening lets go of what it held at once**, and offers Retry. The gains are given back however far it got.
+Ending the loop first writes `verge`/`v_shift` to the state and folds `pan` into the target ray, so the held pose is
+unchanged (§auto-vergence).
+
+**A command sent while the app opens or closes is refused with `not_ready`**, but for the captures' and recordings'
+own answers. An edit made while it opens holds: MirrorLink's watchers take it at once (`rig.watch`), before the
+saved settings, the defaults from the lenses and the cameras' gains are filled in.
 
 ## Rig pass {#rig}
 

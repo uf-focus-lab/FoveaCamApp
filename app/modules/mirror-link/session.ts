@@ -14,16 +14,13 @@ import { samePsfSelection } from "@lib/decoder-psf";
 import { createCheckerCollections } from "./checker-collections";
 import { createDecoders } from "./decoders";
 import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
-import {
-  defineResourceSession,
-  type ResourceScope,
-} from "@orchestrator/resource-session";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
-import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
+import type { OwnedGraph } from "@orchestrator/graph";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { chainOf, MIRROR, mirrorLinkGraph, stripPipe, VERGENCE, widePipe } from "./graph";
 import { modelledVolts } from "@orchestrator/motion-node";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import type { MotionSession } from "@orchestrator/motion-session";
 import { statusOf } from "@lib/motion-status";
 import {
   radians,
@@ -32,7 +29,6 @@ import {
 import { report } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
-import { same } from "@orchestrator/persist-keys";
 import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import { createEyeLane } from "./eye-lane";
@@ -49,7 +45,6 @@ import { createRecordContext } from "./record-context";
 import { createFiles } from "./files";
 import { ConnectorError } from "@lib/connector/types";
 import { createConnectorCommands } from "./connector-commands";
-import { openTriple } from "@orchestrator/triple-app";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 import { TRACK } from "@orchestrator/vergence-tracks";
 import { setMatchScales } from "@orchestrator/match-chain";
@@ -61,571 +56,558 @@ import { EYES, type Eye } from "@lib/eyes";
 import { MAX_CHECKER_SAMPLES, mirrorLink, type EyeDisplayPatch } from "./contract";
 
 export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & { closeCheckerCollections(): Promise<void> } {
-  let closeCheckerCollections!: () => Promise<void>;
-  const session = defineResourceSession("mirror-link", mirrorLink, (s) => {
-    let triple: CalibratedTriple | null = null;
-
-    /** The activation's stream graph (`./graph`) and what runs in it now. */
-    let graph: OwnedGraph | null = null;
-    const declare = () => {
-      if (!graph || !triple) return {};
-      return graph.apply(mirrorLinkGraph(triple, {
-        rectified: wiring.rectified, readers: wiring.readers, scan: wiring.scanPipes, acquiring: wiring.acquiring,
-        vergence: vergence.declared(),
-      }));
-    };
-
-    let motion: MotionSession | null = null;
-    const moved = (): void => scan.moved();
-    const wiring = createWiring({
-      s, declare,
-      standingAngles: () => pose.standingAngles(),
-      inputOf: (id, moved) => graph!.inputsOf(id, () => queueMicrotask(moved))[0]!,
-      linkExposures: (side, pipeId) => motion!.lease.linkExposures(side, pipeId),
-      triple: () => triple,
-      flown: () => scan.run?.eyes ?? null,
-      decoders: () => decoders,
-      lock: { stop: side => lock.stop(side), sync: () => lock.sync() },
-      attaching: () => scan.allowed,
-    });
-    const { scanPipes, openReader, closeReader, syncRectify, pushNominalH } = wiring;
-
-    const pose = createPose({
-      s,
-      triple: () => triple,
-      motion: () => motion,
-      engaged: () => vergence.engaged,
-      looping: () => vergence.looping,
-      scanning: () => scan.active,
-    });
-    const { eyeTrim, voltsFor, centerAngles, projectPx, aim } = pose;
-
-    const vergence = createVergenceRun({
-      s, pose,
-      optics: () => triple,
-      nodes: {
-        declare: () => void declare(),
-        tell: params => graph!.setParams<"vergence">(VERGENCE, params),
-        strip: rect => graph!.setParams<"fovea">(stripPipe(triple!), { rect }),
-        scales: scales => setMatchScales(graph!, chainOf(triple!), triple!, scales),
-        tap: read => graph!.tap<VergenceResult>(VERGENCE, "control", read),
-      },
-      tracks: {
-        link() { if (motion) for (const side of EYES) motion.lease.attachTrackSource(TRACK[side], MIRROR[side]); },
-        drop() { for (const side of EYES) motion?.lease.dropTrack(TRACK[side]); },
-      },
-      // A scan's needle is a ring, not the dot it is matched against.
-      hold: () => scan.active || scan.centring,
-      yields: () => scan.starting,
-      halted: () => !!motion?.halted,
-      queue: op => void queueScanOp(op),
-      moved,
-    });
-
-    const settings = createScanSettings({ s, publishScanGeometry: moved });
-    const { preferences, planFor, saveDisplay } = settings;
-
-    /** Focal length of each fovea at neutral aim, in its frame's pixels. */
-    const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
-
-    const drawing = createDrawing({
-      s, pose, planFor, pushNominalH,
-      triple: () => triple,
-      eyes: () => scan.run?.eyes ?? null,
-    });
-    const { refusals } = drawing;
-
-    function setTargetFromPixel(px: Point2d): void {
-      eyeTrim.L = { x: 0, y: 0 };
-      eyeTrim.R = { x: 0, y: 0 };
-      pose.target = px;
-      pose.targetAngle = triple?.undistort
-        ? triple.undistort.angular([px], false)[0]
-        : { x: 0, y: 0 };
-      vergence.retarget();
-      s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
-      moved();
-    }
-
-    /** Invalidates a queued drag-release engagement when intent changes. */
-    let targetingEpoch = 0;
-
-    /** FIFO over camera timing and the scan: a fast toggle must not
-     *  interleave an apply with an in-flight restore. */
-    const queueScanOp = createTriggerOpChain((e) => {
-      if (statusOf(e).kind !== "cancelled") console.error("[mirror-link] scan op failed:", e);
-    });
-
-    let readStreamFaults = (): StreamFaults => ({});
-
-    const lane = createEyeLane({ motion: () => motion });
-    const lock = createScanLock({
-      s,
-      triple: () => triple,
-      eyes: () => scan.run?.eyes ?? null,
-      settling: () => scan.editing,
-      settledNs: () => scan.settledNs,
-      scanPipe: side => scanPipes[side]?.pipeId,
-      readers: wiring,
-      lane,
-    });
-
-    const gains = createGainRun({
-      s, settings,
-      cameras: () => triple?.leases ?? null,
-      writing: side => lock.edited(side),
-      queue: queueScanOp,
-    });
-
-    const scan = createScanRun({
-      s, pose, settings, drawing, vergence, wiring, lane, lock, gains,
-      tellReaders: scanning => scanning ? decoders.pushRingEnabled() : decoders.scanEnded(),
-      triple: () => triple,
-      motion: () => motion,
-      streamFaults: () => readStreamFaults(),
-      focalPx: side => foveaFocalPx[side],
-      queue: queueScanOp,
-    });
-
-    const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
-
-    function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
-      const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
-      if (rectifyChanged) void queueScanOp(async () => {
-        const failure = syncRectify();
-        if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
-      });
-      if (gainsChanged) gains.applySoon(() => scan.flies);
-    }
-
-    // --- chip decoders (spec §reader) ----------------------------------------
-
-    const checkerCollections = createCheckerCollections(progress =>
-      s.telemetry({ checker_collecting: progress }));
-    closeCheckerCollections = checkerCollections.close;
-    const decoders = createDecoders({
-      s, checkerCollections, openReader, closeReader,
-      triple: () => triple,
-      run: () => scan.run,
-      scanActive: () => scan.active,
-      scanReadout: side => scan.readouts.eyes[side],
-      alternating: side => scanPipes[side]?.node.kind === "alternating",
-      isRectified: side => wiring.rectified.has(side),
-      source: wiring.decoderSource,
-    });
-    const {
-      decoderNodes, psfFocus,
-      decoderEnabled, pushRingEnabled,
-      syncDecoderNode, buildRingNode, disposeRingNode,
-    } = decoders;
-
-    const context = createRecordContext({
-      s, pose, decoders, settings, gainFor: gains.gainFor,
-      vergenceStanding: vergence.standing,
-      triple: () => triple,
-      run: () => scan.run,
-      scanActive: () => scan.active,
-      scanAllowed: () => scan.allowed,
-      readouts: () => scan.readouts,
-      lock: side => ({ offsetNs: lane.offsetNs[side], feedback: lock.feedback[side] }),
-      lastRecord: scan.lastRecord,
-      intrinsic: side => cameraIntrinsics[side],
-      isRectified: side => wiring.rectified.has(side),
-      warp: side => wiring.pushedH[side],
-    });
-
-    const files = createFiles({ s, triple: () => triple, scan, decoders, checkerCollections, context });
-
-    const connectorCommands = createConnectorCommands({
-      config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
-      apply({ linked, L, R }, by) {
-        settings.setScanLinked(linked, "L", by);
-        settings.editScanProfiles({ L, R }, by);
-      },
-      scanning: () => scan.active && !!scan.run,
-      settling: () => scan.settling,
-      refusal: () => EYES.flatMap(side => refusals[side] ? [`${side}: ${refusals[side].detail ?? refusals[side].fault}`] : []).join("; ") || null,
-      revision: () => EYES.map(side => scan.run?.eyes[side].revision).join("/"),
-      exposedAtNs: side => scan.run?.eyes[side].lastOkTriggerNs ?? 0n,
-      timing: () => scan.readouts.eyes,
-      shoot: files.shoot,
-    });
-
-    async function activateSession(scope: ResourceScope): Promise<void> {
-      await settings.load();
-      if (scope.cancelled) return;
-      const monitor = s.progressMonitor([
-        { id: "lease", label: "Leasing cameras" },
-        { id: "pipes", label: "Building undistort pipes" },
-        { id: "recording", label: "Preparing recording" },
-        { id: "controller", label: "Wiring controller" },
-      ]);
-
-      monitor.start("lease");
-      const t = await openTriple(scope, s); // drains LAST
-      if (!t) return; // frozen at "Leasing cameras" (contention/fail)
-      triple = t;
-      graph = ownGraph(scope, "mirror-link");
-      scope.defer(() => {
-        triple = graph = null;
-      });
-      // Active intrinsic records describe their calibrated sensor frame; legacy
-      // records lack ROI origin/binning, so do not mix in current ROI offsets.
-      const intrinsic = await Promise.allSettled(
-        EYES.map((side) => loadIntrinsic(t.leases[side].camera)),
-      );
-      if (scope.cancelled) return;
-      settings.reconcileScanProfiles();
-      const fov = EYES.map((side, i) => {
-        const result = intrinsic[i];
-        const own = result.status === "fulfilled" ? result.value.undistort : null;
-        cameraIntrinsics[side] = own?.calibration ?? null;
-        const { fov, focalPx } = foveaOptics(t, side, own);
-        foveaFocalPx[side] = focalPx;
-        return fov;
-      });
-      settings.takeDefaults(fov);
-      wiring.open();
-      scope.defer(() => {
-        gains.close();
-        wiring.close();
-      });
-      monitor.done("lease");
-
-      scope.defer(() => queueScanOp(gains.restore));
-      if (gains.open()) await queueScanOp(() => gains.apply(null));
-      if (scope.cancelled) return;
-      settings.reconcileScanProfiles();
-      preferences.save();
-
-      monitor.start("pipes");
-      declare();
-      readStreamFaults = watchStreamFaults("mirror-link", t.leases, scope, stream_faults => s.telemetry({ stream_faults }));
-      // The center without lens distortion is the steering surface (spec §views).
-      // The L/R views bind scan ?? rectify ?? raw convert: a frame exposed along a
-      // stretch of the scan path has no single mirror pose, so the rectification
-      // warps with the NOMINAL (scan center) pose.
-      if (t.undistort) {
-        s.setState("undistortPipe", widePipe(t));
-        scope.defer(() => s.setState("undistortPipe", null));
-      }
-      syncRectify();
-      scope.defer(() => wiring.clearRectify());
-      // Ring reader (spec §reader): OPTIONAL, default OFF. Built here only when
-      // an eye's decoder is already on; the `decoder_eyes` watch builds/disposes
-      // it live. ONE defer, in the same drain position: it stops reading +
-      // releases its pipes before the graph and the leases go.
-      scope.defer(() => disposeRingNode());
-      if (decoderEnabled()) buildRingNode();
-
-      // The vergence loop's crop space (spec §targeting): the wide frame it
-      // slices, and the fovea dims the needle scaler's base pairs with a
-      // MEASURED magnification (spec disparity-scope §needle-geometry).
-      vergence.sees({ wide: sizeOf(t.leases.C.camera), fovea: sizeOf(t.leases.L.camera) });
-      // OPTIONAL, default OFF — the same on-demand shape as the ring reader.
-      if (s.state.auto_vergence) vergence.start();
-      scope.defer(() => vergence.stop());
-      monitor.done("pipes");
-
-      monitor.start("recording");
-      files.attach(scope, t);
-      monitor.done("recording");
-
-      monitor.start("controller");
-      scope.defer(() => {
-        s.telemetry({ ready: false });
-      });
-      motion = useMotionLease(scope, {
-        owner: "mirror-link", triple: t,
-        aim: () => {
-          pose.tracked = false;
-          aim();
-          scan.scheduleReplace();
-        },
-        halted: (on) => {
-          if (on) pose.tracked = false, scan.halted();
-          vergence.sync();
-        },
-        outputOff: scan.outputOff,
-        shortfall: volts => {
-          s.telemetry({ short: pose.shortOf(volts) });
-          pushNominalH();
-        },
-      });
-      scope.defer(() => {
-        motion = null;
-        pose.tracked = false;
-      });
-      vergence.linkTracks();
-      scope.defer(motion.lease.onExposure(scan.onExposure));
-      scope.defer(motion.lease.onFault(scan.onFault));
-      // Runs first: the scan stops while the lease and the cameras are live (spec §teardown).
-      scope.defer(async () => {
-        scan.close();
-        decoders.psfVisible = false;
-        psfFocus.L = psfFocus.R = null;
-        files.thaw();
-        vergence.clearDeadline();
-        gains.close();
-        wiring.close();
-        await queueScanOp(async () => {
-          try {
-            vergence.stop();
-          } catch (e) {
-            report("mirror-link", `vergence stop failed on teardown: ${errorLine(e)}`, "warning");
-          }
-          try {
-            await scan.stopNow();
-          } catch (e) {
-            report("mirror-link", `scan stop failed on teardown: ${errorLine(e)}`, "warning");
-          } finally {
-            await gains.restore();
-          }
-        });
-      });
-
-      scan.open();
-      // Telemetry tick: watches for missing exposures.
-      const ticker = setInterval(() => {
-        scan.tick();
-        const A = centerAngles();
-        const V = voltsFor(A);
-        // The scan's centre while it runs, else where the mirrors are.
-        const pose = scan.active ? null : motion?.lease.poseAt(hostNowNs());
-        const volt = { L: modelledVolts(pose, "L") ?? V.l, R: modelledVolts(pose, "R") ?? V.r };
-        s.telemetry({
-          volt,
-          L_PX: projectPx(t.conv.V2A.L(volt.L)),
-          R_PX: projectPx(t.conv.V2A.R(volt.R)),
-          perf: { motion: scan.motionPerf() },
-        });
-      }, VOLT_TELEMETRY_INTERVAL_MS);
-      scope.defer(() => clearInterval(ticker));
-      if (t.undistort) pose.target = t.conv.A2P.C(pose.targetAngle, false);
-      s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
-      moved();
-
-      monitor.done("controller");
-      s.telemetry({ ready: true });
-      monitor.complete();
-    }
-
-    return {
-      activate: (scope) => activateSession(scope),
-      idle() {
-        drawing.cancelDraw();
-        preferences.flush();
-      },
-      watch: {
-        // Everything that moves or reshapes the commanded pattern republishes
-        // the drawn geometry (never per tick — spec §views), which while
-        // scanning also replans the changed eyes (spec §actuation). Verge and Shift
-        // ARE the loop's DOF: while it runs a write moves the loop.
-        verge() {
-          const byHand = vergence.set({ verge: s.state.verge });
-          moved();
-          if (byHand) motion?.steerable();
-        },
-        shift() {
-          const byHand = vergence.set({ v_shift: radians(s.state.shift) });
-          moved();
-          if (byHand) motion?.steerable();
-        },
-        baseline() {
-          vergence.sync();
-          moved();
-        },
-        tuning() {
-          vergence.retune();
-        },
-        auto_vergence(on) {
-          targetingEpoch++;
-          vergence.byHand();
-          void queueScanOp(async () => {
-            if (on) vergence.start();
-            else vergence.stop();
-          });
-        },
-        auto_vergence_timeout_s(value) {
-          const timeout = clampAutoVergenceTimeout(value);
-          if (timeout !== value) s.setState("auto_vergence_timeout_s", timeout);
-          preferences.save("auto_vergence_timeout_s");
-        },
-        ...settings.watch,
-        snake_lock() {
-          void queueScanOp(async () => {
-            for (const side of EYES) if (!s.state.snake_lock[side]) lock.stop(side);
-            lock.sync();
-          });
-        },
-        // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
-        // drag must never interleave with an apply/restore on the same lease.
-        gain(dB, _key, by) {
-          if (!validGain(dB)) return;
-          const mode = scan.flies?.L ?? "preview";
-          patchDisplay("L", mode === "preview"
-            ? { preview_gain: dB }
-            : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
-        },
-        preview_gain(dB, _key, by) { patchDisplay("L", { preview_gain: dB }, by); },
-        scan_gains(gains, _key, by) { patchDisplay("L", { scan_gains: gains }, by); },
-        output_invert(value, _key, by) { patchDisplay("L", { output_invert: value }, by); },
-        // Strips are built only while a histogram stage is on screen.
-        ring_view(view, _key, by) {
-          s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}}, by);
-          pushRingEnabled();
-        },
-        decoder_eyes() {
-          preferences.save("linear_algorithms");
-          syncDecoderNode();
-        },
-        // Rectification (spec §views): on the scan ops' chain, since it moves
-        // the scan pipes. Both directions idempotent, no-ops without a triple
-        // (activation builds it from the state).
-        rectify(value, _key, by) { patchDisplay("L", { rectify: value }, by); },
-      },
-      commands: {
-        async setDecoderPsfVisible({ visible }) {
-          if (typeof visible !== "boolean") return;
-          if (!visible) psfFocus.L = psfFocus.R = null;
-          if (visible === decoders.psfVisible) return;
-          decoders.psfVisible = visible;
-          pushRingEnabled();
-        },
-        async setDecoderPsfFocus({ side, selectedCell, requestId }) {
-          if (!EYES.includes(side)) return;
-          if (selectedCell && (!Number.isInteger(selectedCell.row) || !Number.isInteger(selectedCell.column))) return;
-          if (requestId !== undefined && !Number.isSafeInteger(requestId)) return;
-          const current = psfFocus[side];
-          if (current?.requestId === requestId && samePsfSelection(current?.selectedCell ?? null, selectedCell)) return;
-          psfFocus[side] = selectedCell ? { selectedCell, requestId } : null;
-          const node = decoderNodes[side];
-          if (decoders.psfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
-        },
-        async setCheckerCapture({ side, armed, count }, ctx) {
-          if (!EYES.includes(side)) throw new Error("Unknown checker eye");
-          const current = s.state.checker_capture[side];
-          if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > MAX_CHECKER_SAMPLES))
-            throw new Error(`Checker sample count must be 1–${MAX_CHECKER_SAMPLES}`);
-          if (armed !== undefined && typeof armed !== "boolean") throw new Error("Invalid checker capture setting");
-          s.setState("checker_capture", {
-            ...s.state.checker_capture,
-            [side]: { armed: armed ?? current.armed, count: count ?? current.count },
-          }, callerOf(ctx));
-          preferences.save("checker_capture");
-        },
-        async patchDisplayProfile({ side, patch }, ctx) {
-          if (side !== "L" && side !== "R") throw new Error("Unknown display eye");
-          patchDisplay(side, patch, callerOf(ctx));
-        },
-        async setDisplayLinked({ linked, source }, ctx) {
-          if (source !== "L" && source !== "R") throw new Error("Unknown display eye");
-          if (linked === s.state.display_synced) return;
-          const by = callerOf(ctx);
-          s.setState("display_synced", linked, by);
-          if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
-          saveDisplay();
-          void queueScanOp(() => gains.apply(scan.flies));
-        },
-        async setScanLinked({ linked, source }, ctx) {
-          if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
-          settings.setScanLinked(linked, source, callerOf(ctx));
-        },
-        async resetZigzagAmplitude({ side, axis }, ctx) {
-          if (!EYES.includes(side)) throw new Error("Unknown scan eye");
-          if (axis !== 0 && axis !== 1) throw new Error("Unknown Zigzag axis");
-          settings.resetZigzagAmplitude(side, ZIGZAG_AMPLITUDE_KEYS[axis], callerOf(ctx));
-        },
-        async steerEye({ side, pos }) {
-          if (!triple || (side !== "L" && side !== "R")) return;
-          if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
-          targetingEpoch++;
-          vergence.stop();
-          const current = centerAngles()[side === "L" ? "l" : "r"];
-          const desired = triple.conv.V2A[side](pos);
-          eyeTrim[side] = {
-            x: eyeTrim[side].x + desired.x - current.x,
-            y: eyeTrim[side].y + desired.y - current.y,
-          };
-          moved();
-          motion?.steerable(side);
-        },
-        async steer(px) {
-          targetingEpoch++;
-          setTargetFromPixel(px);
-          motion?.steerable();
-        },
-        async finishSteer() {
-          if (!scan.allowed || scan.active || scan.starting || !triple)
-            return false;
-          const epoch = targetingEpoch;
-          const t = triple;
-          let ok = false;
-          await queueScanOp(async () => {
-            if (
-              epoch !== targetingEpoch ||
-              !scan.allowed ||
-              scan.active ||
-              scan.starting ||
-              triple !== t
-            )
-              return;
-            ok = vergence.startAutomatic(epoch);
-          });
-          return ok;
-        },
-        async startVergence() {
-          targetingEpoch++;
-          vergence.byHand();
-          motion?.steerable();
-          // On the scan ops' FIFO chain: engaging must not interleave with a
-          // start/stop that is re-arming the same leases.
-          let ok = false;
-          await queueScanOp(async () => {
-            ok = vergence.start();
-            if (!ok)
-              report(
-                "mirror-link",
-                `auto vergence refused: ${vergence.blocked?.title ?? "not ready"}`,
-                "warning",
-              );
-          });
-          return ok;
-        },
-        async stopVergence() {
-          targetingEpoch++;
-          vergence.clearDeadline();
-          await queueScanOp(async () => vergence.stop());
-        },
-        async holdDof(held) {
-          vergence.holdDof(held);
-        },
-        async startScan(_arg, ctx) {
-          targetingEpoch++;
-          vergence.clearDeadline();
-          const signal = ctx?.signal, ok = await scan.start(signal);
-          if (!ok && signal) {
-            signal.throwIfAborted();
-            throw new ConnectorError("refused", scan.blocked?.title ?? "The scan did not start.");
-          }
-          return ok;
-        },
-        stopScan: scan.stop,
-        getConfig: connectorCommands.getConfig,
-        setConfig: connectorCommands.setConfig,
-        capture: connectorCommands.capture,
-        ...files.commands,
-      },
-      moves: ["startScan", "setConfig"],
-      expose(_state, telemetry) {
-        return {
-          getConfig: null, setConfig: null, startScan: null, stopScan: null,
-          capture: !telemetry.scan ? "scan stopped" : telemetry.recording_active ? "a recording is running" : null,
-          annotate: telemetry.recording_active ? null : "no recording is running",
-        };
-      },
-      busy: files.busy,
-    };
+  // Its writer outlives a visit: the cameras do not wait for sets still being saved.
+  const checkerCollections = createCheckerCollections(progress => session.telemetry({ checker_collecting: progress }));
+  const session: ServerSession<typeof mirrorLink> = defineRigApp("mirror-link", mirrorLink, {
+    steps: [
+      { id: "pipes", label: "Building undistort pipes" },
+      { id: "recording", label: "Preparing recording" },
+      { id: "controller", label: "Wiring controller" },
+    ],
+    open: (rig, s) => openVisit(rig, s, checkerCollections),
+    moves: ["startScan", "setConfig"],
+    expose(_state, telemetry) {
+      return {
+        getConfig: null, setConfig: null, startScan: null, stopScan: null,
+        capture: !telemetry.scan ? "scan stopped" : telemetry.recording_active ? "a recording is running" : null,
+        annotate: telemetry.recording_active ? null : "no recording is running",
+      };
+    },
   });
-  return Object.assign(session, { closeCheckerCollections });
+  return Object.assign(session, { closeCheckerCollections: checkerCollections.close });
+}
+
+/** One visit of the app. Its parts are made before the cameras are leased, since an edit made
+ *  while it opens must reach them; until then `triple`, `graph` and `motion` are null. */
+async function openVisit(
+  rig: Rig<typeof mirrorLink>, s: ServerSession<typeof mirrorLink>, checkerCollections: ReturnType<typeof createCheckerCollections>,
+): Promise<Visit<typeof mirrorLink> | null> {
+  const { scope } = rig;
+  let triple: CalibratedTriple | null = null;
+
+  /** The visit's stream graph (`./graph`) and what runs in it now. */
+  let graph: OwnedGraph | null = null;
+  const declare = () => {
+    if (!graph || !triple) return {};
+    return graph.apply(mirrorLinkGraph(triple, {
+      rectified: wiring.rectified, readers: wiring.readers, scan: wiring.scanPipes, acquiring: wiring.acquiring,
+      vergence: vergence.declared(),
+    }));
+  };
+
+  let motion: MotionSession | null = null;
+  const moved = (): void => scan.moved();
+  const wiring = createWiring({
+    s, declare,
+    standingAngles: () => pose.standingAngles(),
+    inputOf: (id, moved) => graph!.inputsOf(id, () => queueMicrotask(moved))[0]!,
+    linkExposures: (side, pipeId) => motion!.lease.linkExposures(side, pipeId),
+    triple: () => triple,
+    flown: () => scan.run?.eyes ?? null,
+    decoders: () => decoders,
+    lock: { stop: side => lock.stop(side), sync: () => lock.sync() },
+    attaching: () => scan.allowed,
+  });
+  const { scanPipes, openReader, closeReader, syncRectify, pushNominalH } = wiring;
+
+  const pose = createPose({
+    s,
+    triple: () => triple,
+    motion: () => motion,
+    engaged: () => vergence.engaged,
+    looping: () => vergence.looping,
+    scanning: () => scan.active,
+  });
+  const { eyeTrim, voltsFor, centerAngles, projectPx, aim } = pose;
+
+  const vergence = createVergenceRun({
+    s, pose,
+    optics: () => triple,
+    nodes: {
+      declare: () => void declare(),
+      tell: params => graph!.setParams<"vergence">(VERGENCE, params),
+      strip: rect => graph!.setParams<"fovea">(stripPipe(triple!), { rect }),
+      scales: scales => setMatchScales(graph!, chainOf(triple!), triple!, scales),
+      tap: read => graph!.tap<VergenceResult>(VERGENCE, "control", read),
+    },
+    tracks: {
+      link() { if (motion) for (const side of EYES) motion.lease.attachTrackSource(TRACK[side], MIRROR[side]); },
+      drop() { for (const side of EYES) motion?.lease.dropTrack(TRACK[side]); },
+    },
+    // A scan's needle is a ring, not the dot it is matched against.
+    hold: () => scan.active || scan.centring,
+    yields: () => scan.starting,
+    halted: () => !!motion?.halted,
+    queue: op => void queueScanOp(op),
+    moved,
+  });
+
+  const settings = createScanSettings({ s, publishScanGeometry: moved });
+  const { preferences, planFor, saveDisplay } = settings;
+
+  /** Focal length of each fovea at neutral aim, in its frame's pixels. */
+  const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
+
+  const drawing = createDrawing({
+    s, pose, planFor, pushNominalH,
+    triple: () => triple,
+    eyes: () => scan.run?.eyes ?? null,
+  });
+  const { refusals } = drawing;
+
+  function setTargetFromPixel(px: Point2d): void {
+    eyeTrim.L = { x: 0, y: 0 };
+    eyeTrim.R = { x: 0, y: 0 };
+    pose.target = px;
+    pose.targetAngle = triple?.undistort
+      ? triple.undistort.angular([px], false)[0]
+      : { x: 0, y: 0 };
+    vergence.retarget();
+    s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
+    moved();
+  }
+
+  /** Invalidates a queued drag-release engagement when intent changes. */
+  let targetingEpoch = 0;
+
+  /** FIFO over camera timing and the scan: a fast toggle must not
+   *  interleave an apply with an in-flight restore. */
+  const queueScanOp = createTriggerOpChain((e) => {
+    if (statusOf(e).kind !== "cancelled") console.error("[mirror-link] scan op failed:", e);
+  });
+
+  let readStreamFaults = (): StreamFaults => ({});
+
+  const lane = createEyeLane({ motion: () => motion });
+  const lock = createScanLock({
+    s,
+    triple: () => triple,
+    eyes: () => scan.run?.eyes ?? null,
+    settling: () => scan.editing,
+    settledNs: () => scan.settledNs,
+    scanPipe: side => scanPipes[side]?.pipeId,
+    readers: wiring,
+    lane,
+  });
+
+  const gains = createGainRun({
+    s, settings,
+    cameras: () => triple?.leases ?? null,
+    writing: side => lock.edited(side),
+    queue: queueScanOp,
+  });
+
+  const scan = createScanRun({
+    s, pose, settings, drawing, vergence, wiring, lane, lock, gains,
+    tellReaders: scanning => scanning ? decoders.pushRingEnabled() : decoders.scanEnded(),
+    triple: () => triple,
+    motion: () => motion,
+    streamFaults: () => readStreamFaults(),
+    focalPx: side => foveaFocalPx[side],
+    queue: queueScanOp,
+  });
+
+  const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
+
+  function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
+    const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
+    if (rectifyChanged) void queueScanOp(async () => {
+      const failure = syncRectify();
+      if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
+    });
+    if (gainsChanged) gains.applySoon(() => scan.flies);
+  }
+
+  // --- chip decoders (spec §reader) ----------------------------------------
+
+  const decoders = createDecoders({
+    s, checkerCollections, openReader, closeReader,
+    triple: () => triple,
+    run: () => scan.run,
+    scanActive: () => scan.active,
+    scanReadout: side => scan.readouts.eyes[side],
+    alternating: side => scanPipes[side]?.node.kind === "alternating",
+    isRectified: side => wiring.rectified.has(side),
+    source: wiring.decoderSource,
+  });
+  const {
+    decoderNodes, psfFocus,
+    decoderEnabled, pushRingEnabled,
+    syncDecoderNode, buildRingNode, disposeRingNode,
+  } = decoders;
+
+  const context = createRecordContext({
+    s, pose, decoders, settings, gainFor: gains.gainFor,
+    vergenceStanding: vergence.standing,
+    triple: () => triple,
+    run: () => scan.run,
+    scanActive: () => scan.active,
+    scanAllowed: () => scan.allowed,
+    readouts: () => scan.readouts,
+    lock: side => ({ offsetNs: lane.offsetNs[side], feedback: lock.feedback[side] }),
+    lastRecord: scan.lastRecord,
+    intrinsic: side => cameraIntrinsics[side],
+    isRectified: side => wiring.rectified.has(side),
+    warp: side => wiring.pushedH[side],
+  });
+
+  const files = createFiles({ s, triple: () => triple, scan, decoders, checkerCollections, context });
+
+  const connectorCommands = createConnectorCommands({
+    config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
+    apply({ linked, L, R }, by) {
+      settings.setScanLinked(linked, "L", by);
+      settings.editScanProfiles({ L, R }, by);
+    },
+    scanning: () => scan.active && !!scan.run,
+    settling: () => scan.settling,
+    refusal: () => EYES.flatMap(side => refusals[side] ? [`${side}: ${refusals[side].detail ?? refusals[side].fault}`] : []).join("; ") || null,
+    revision: () => EYES.map(side => scan.run?.eyes[side].revision).join("/"),
+    exposedAtNs: side => scan.run?.eyes[side].lastOkTriggerNs ?? 0n,
+    timing: () => scan.readouts.eyes,
+    shoot: files.shoot,
+  });
+
+  rig.watch({
+    // Everything that moves or reshapes the commanded pattern republishes
+    // the drawn geometry (never per tick — spec §views), which while
+    // scanning also replans the changed eyes (spec §actuation). Verge and Shift
+    // ARE the loop's DOF: while it runs a write moves the loop.
+    verge() {
+      const byHand = vergence.set({ verge: s.state.verge });
+      moved();
+      if (byHand) motion?.steerable();
+    },
+    shift() {
+      const byHand = vergence.set({ v_shift: radians(s.state.shift) });
+      moved();
+      if (byHand) motion?.steerable();
+    },
+    baseline() {
+      vergence.sync();
+      moved();
+    },
+    tuning() {
+      vergence.retune();
+    },
+    auto_vergence(on) {
+      targetingEpoch++;
+      vergence.byHand();
+      void queueScanOp(async () => {
+        if (on) vergence.start();
+        else vergence.stop();
+      });
+    },
+    auto_vergence_timeout_s(value) {
+      const timeout = clampAutoVergenceTimeout(value);
+      if (timeout !== value) s.setState("auto_vergence_timeout_s", timeout);
+      preferences.save("auto_vergence_timeout_s");
+    },
+    ...settings.watch,
+    snake_lock() {
+      void queueScanOp(async () => {
+        for (const side of EYES) if (!s.state.snake_lock[side]) lock.stop(side);
+        lock.sync();
+      });
+    },
+    // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
+    // drag must never interleave with an apply/restore on the same lease.
+    gain(dB, _key, by) {
+      if (!validGain(dB)) return;
+      const mode = scan.flies?.L ?? "preview";
+      patchDisplay("L", mode === "preview"
+        ? { preview_gain: dB }
+        : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
+    },
+    preview_gain(dB, _key, by) { patchDisplay("L", { preview_gain: dB }, by); },
+    scan_gains(gains, _key, by) { patchDisplay("L", { scan_gains: gains }, by); },
+    output_invert(value, _key, by) { patchDisplay("L", { output_invert: value }, by); },
+    // Strips are built only while a histogram stage is on screen.
+    ring_view(view, _key, by) {
+      s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}}, by);
+      pushRingEnabled();
+    },
+    decoder_eyes() {
+      preferences.save("linear_algorithms");
+      syncDecoderNode();
+    },
+    // Rectification (spec §views): on the scan ops' chain, since it moves
+    // the scan pipes. Both directions idempotent, no-ops without a triple
+    // (the opening builds it from the state).
+    rectify(value, _key, by) { patchDisplay("L", { rectify: value }, by); },
+  });
+
+  scope.defer(preferences.flush);
+  await settings.load();
+  if (scope.cancelled) return null;
+  const t = await rig.cameras();
+  if (!t) return null;
+  triple = t;
+  graph = rig.graph();
+  // Nothing is declared or drawn on a graph that is going.
+  scope.defer(() => {
+    drawing.cancelDraw();
+    triple = graph = null;
+  });
+  // Active intrinsic records describe their calibrated sensor frame; legacy
+  // records lack ROI origin/binning, so do not mix in current ROI offsets.
+  const intrinsic = await Promise.allSettled(
+    EYES.map((side) => loadIntrinsic(t.leases[side].camera)),
+  );
+  if (scope.cancelled) return null;
+  settings.reconcileScanProfiles();
+  const fov = EYES.map((side, i) => {
+    const result = intrinsic[i];
+    const own = result.status === "fulfilled" ? result.value.undistort : null;
+    cameraIntrinsics[side] = own?.calibration ?? null;
+    const { fov, focalPx } = foveaOptics(t, side, own);
+    foveaFocalPx[side] = focalPx;
+    return fov;
+  });
+  settings.takeDefaults(fov);
+  wiring.open();
+  scope.defer(wiring.close);
+  await gains.attach(scope);
+  if (scope.cancelled) return null;
+  settings.reconcileScanProfiles();
+  preferences.save();
+
+  rig.step("pipes");
+  declare();
+  readStreamFaults = watchStreamFaults("mirror-link", t.leases, scope, stream_faults => s.telemetry({ stream_faults }));
+  // The center without lens distortion is the steering surface (spec §views).
+  // The L/R views bind scan ?? rectify ?? raw convert: a frame exposed along a
+  // stretch of the scan path has no single mirror pose, so the rectification
+  // warps with the NOMINAL (scan center) pose.
+  if (t.undistort) {
+    s.setState("undistortPipe", widePipe(t));
+    scope.defer(() => s.setState("undistortPipe", null));
+  }
+  syncRectify();
+  scope.defer(() => wiring.clearRectify());
+  // Ring reader (spec §reader): OPTIONAL, default OFF. Built here only when
+  // an eye's decoder is already on; the `decoder_eyes` watch builds/disposes
+  // it live. ONE defer, in the same drain position: it stops reading +
+  // releases its pipes before the graph and the leases go.
+  scope.defer(() => disposeRingNode());
+  if (decoderEnabled()) buildRingNode();
+
+  // The vergence loop's crop space (spec §targeting): the wide frame it
+  // slices, and the fovea dims the needle scaler's base pairs with a
+  // MEASURED magnification (spec disparity-scope §needle-geometry).
+  vergence.sees({ wide: sizeOf(t.leases.C.camera), fovea: sizeOf(t.leases.L.camera) });
+  // OPTIONAL, default OFF — the same on-demand shape as the ring reader.
+  if (s.state.auto_vergence) vergence.start();
+  scope.defer(() => vergence.stop());
+
+  rig.step("recording");
+  files.attach(scope, t);
+
+  rig.step("controller");
+  scope.defer(() => {
+    s.telemetry({ ready: false });
+  });
+  motion = rig.mirrors({
+    aim: () => {
+      pose.tracked = false;
+      aim();
+      scan.scheduleReplace();
+    },
+    halted: (on) => {
+      if (on) pose.tracked = false, scan.halted();
+      vergence.sync();
+    },
+    outputOff: scan.outputOff,
+    shortfall: volts => {
+      s.telemetry({ short: pose.shortOf(volts) });
+      pushNominalH();
+    },
+  });
+  scope.defer(() => {
+    motion = null;
+    pose.tracked = false;
+  });
+  vergence.linkTracks();
+  scope.defer(motion.lease.onExposure(scan.onExposure));
+  scope.defer(motion.lease.onFault(scan.onFault));
+  // Runs first: the scan stops while the lease and the cameras are live (spec §teardown).
+  scope.defer(async () => {
+    scan.close();
+    decoders.psfVisible = false;
+    psfFocus.L = psfFocus.R = null;
+    files.thaw();
+    vergence.clearDeadline();
+    gains.close();
+    wiring.close();
+    await queueScanOp(async () => {
+      try {
+        vergence.stop();
+      } catch (e) {
+        report("mirror-link", `vergence stop failed on teardown: ${errorLine(e)}`, "warning");
+      }
+      try {
+        await scan.stopNow();
+      } catch (e) {
+        report("mirror-link", `scan stop failed on teardown: ${errorLine(e)}`, "warning");
+      } finally {
+        await gains.restore();
+      }
+    });
+  });
+
+  scan.open();
+  // Telemetry tick: watches for missing exposures.
+  rig.every(VOLT_TELEMETRY_INTERVAL_MS, () => {
+    scan.tick();
+    const A = centerAngles();
+    const V = voltsFor(A);
+    // The scan's centre while it runs, else where the mirrors are.
+    const pose = scan.active ? null : motion?.lease.poseAt(hostNowNs());
+    const volt = { L: modelledVolts(pose, "L") ?? V.l, R: modelledVolts(pose, "R") ?? V.r };
+    s.telemetry({
+      volt,
+      L_PX: projectPx(t.conv.V2A.L(volt.L)),
+      R_PX: projectPx(t.conv.V2A.R(volt.R)),
+      perf: { motion: scan.motionPerf() },
+    });
+  });
+  if (t.undistort) pose.target = t.conv.A2P.C(pose.targetAngle, false);
+  s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
+  moved();
+
+  return {
+    commands: {
+      async setDecoderPsfVisible({ visible }) {
+        if (typeof visible !== "boolean") return;
+        if (!visible) psfFocus.L = psfFocus.R = null;
+        if (visible === decoders.psfVisible) return;
+        decoders.psfVisible = visible;
+        pushRingEnabled();
+      },
+      async setDecoderPsfFocus({ side, selectedCell, requestId }) {
+        if (!EYES.includes(side)) return;
+        if (selectedCell && (!Number.isInteger(selectedCell.row) || !Number.isInteger(selectedCell.column))) return;
+        if (requestId !== undefined && !Number.isSafeInteger(requestId)) return;
+        const current = psfFocus[side];
+        if (current?.requestId === requestId && samePsfSelection(current?.selectedCell ?? null, selectedCell)) return;
+        psfFocus[side] = selectedCell ? { selectedCell, requestId } : null;
+        const node = decoderNodes[side];
+        if (decoders.psfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
+      },
+      async setCheckerCapture({ side, armed, count }, ctx) {
+        if (!EYES.includes(side)) throw new Error("Unknown checker eye");
+        const current = s.state.checker_capture[side];
+        if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > MAX_CHECKER_SAMPLES))
+          throw new Error(`Checker sample count must be 1–${MAX_CHECKER_SAMPLES}`);
+        if (armed !== undefined && typeof armed !== "boolean") throw new Error("Invalid checker capture setting");
+        s.setState("checker_capture", {
+          ...s.state.checker_capture,
+          [side]: { armed: armed ?? current.armed, count: count ?? current.count },
+        }, callerOf(ctx));
+        preferences.save("checker_capture");
+      },
+      async patchDisplayProfile({ side, patch }, ctx) {
+        if (side !== "L" && side !== "R") throw new Error("Unknown display eye");
+        patchDisplay(side, patch, callerOf(ctx));
+      },
+      async setDisplayLinked({ linked, source }, ctx) {
+        if (source !== "L" && source !== "R") throw new Error("Unknown display eye");
+        if (linked === s.state.display_synced) return;
+        const by = callerOf(ctx);
+        s.setState("display_synced", linked, by);
+        if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
+        saveDisplay();
+        void queueScanOp(() => gains.apply(scan.flies));
+      },
+      async setScanLinked({ linked, source }, ctx) {
+        if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
+        settings.setScanLinked(linked, source, callerOf(ctx));
+      },
+      async resetZigzagAmplitude({ side, axis }, ctx) {
+        if (!EYES.includes(side)) throw new Error("Unknown scan eye");
+        if (axis !== 0 && axis !== 1) throw new Error("Unknown Zigzag axis");
+        settings.resetZigzagAmplitude(side, ZIGZAG_AMPLITUDE_KEYS[axis], callerOf(ctx));
+      },
+      async steerEye({ side, pos }) {
+        if (!triple || (side !== "L" && side !== "R")) return;
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+        targetingEpoch++;
+        vergence.stop();
+        const current = centerAngles()[side === "L" ? "l" : "r"];
+        const desired = triple.conv.V2A[side](pos);
+        eyeTrim[side] = {
+          x: eyeTrim[side].x + desired.x - current.x,
+          y: eyeTrim[side].y + desired.y - current.y,
+        };
+        moved();
+        motion?.steerable(side);
+      },
+      async steer(px) {
+        targetingEpoch++;
+        setTargetFromPixel(px);
+        motion?.steerable();
+      },
+      async finishSteer() {
+        if (!scan.allowed || scan.active || scan.starting || !triple)
+          return false;
+        const epoch = targetingEpoch;
+        const t = triple;
+        let ok = false;
+        await queueScanOp(async () => {
+          if (
+            epoch !== targetingEpoch ||
+            !scan.allowed ||
+            scan.active ||
+            scan.starting ||
+            triple !== t
+          )
+            return;
+          ok = vergence.startAutomatic(epoch);
+        });
+        return ok;
+      },
+      async startVergence() {
+        targetingEpoch++;
+        vergence.byHand();
+        motion?.steerable();
+        // On the scan ops' FIFO chain: engaging must not interleave with a
+        // start/stop that is re-arming the same leases.
+        let ok = false;
+        await queueScanOp(async () => {
+          ok = vergence.start();
+          if (!ok)
+            report(
+              "mirror-link",
+              `auto vergence refused: ${vergence.blocked?.title ?? "not ready"}`,
+              "warning",
+            );
+        });
+        return ok;
+      },
+      async stopVergence() {
+        targetingEpoch++;
+        vergence.clearDeadline();
+        await queueScanOp(async () => vergence.stop());
+      },
+      async holdDof(held) {
+        vergence.holdDof(held);
+      },
+      async startScan(_arg, ctx) {
+        targetingEpoch++;
+        vergence.clearDeadline();
+        const signal = ctx?.signal, ok = await scan.start(signal);
+        if (!ok && signal) {
+          signal.throwIfAborted();
+          throw new ConnectorError("refused", scan.blocked?.title ?? "The scan did not start.");
+        }
+        return ok;
+      },
+      stopScan: scan.stop,
+      getConfig: connectorCommands.getConfig,
+      setConfig: connectorCommands.setConfig,
+      capture: connectorCommands.capture,
+      ...files.commands,
+    },
+    busy: files.busy,
+  };
 }
