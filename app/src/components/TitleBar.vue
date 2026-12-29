@@ -147,6 +147,7 @@ onUnmounted(() => {
     <UpdateItem v-if="!bare" />
     <ConnectorItem v-if="!hideConnector && !bare" />
     <slot />
+    <template #notice><slot name="notice" /></template>
     <template #overlay>
       <div class="overlay" v-show="overlay?.overlay">
         <component :is="overlay?.overlay" @exit="overlay = null"></component>

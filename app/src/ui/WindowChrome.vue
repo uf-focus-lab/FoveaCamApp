@@ -21,7 +21,7 @@ defineEmits<{ 'back-to-home': [] }>();
       <div class="connector drag-label">-</div>
       <div class="subtitle drag-label">{{ subtitle }}</div>
     </template>
-    <div class="drag-strip fill"></div>
+    <div class="drag-strip fill"><slot name="notice" /></div>
     <div v-if="$slots.default" class="chrome-controls"><slot /></div>
     <div class="drag-strip margin"></div>
     <slot name="overlay" />
@@ -57,7 +57,7 @@ defineEmits<{ 'back-to-home': [] }>();
 .home-button:hover { cursor: pointer; background: var(--border); }
 .home-button:active { outline: 2px solid var(--accent); }
 .drag-strip { height: 100%; flex: none; }
-.fill { flex: 1 0 0; }
+.fill { flex: 1 0 0; position: relative; }
 .margin { width: 1ch; }
 .connector { color: var(--text-faint); }
 .subtitle { color: var(--text-dim); padding: 0 0.5ch; }

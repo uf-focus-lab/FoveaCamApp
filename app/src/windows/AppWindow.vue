@@ -186,7 +186,6 @@ onUnmounted(() => {
       role="status" aria-live="polite" @click="captureNotice = ''">
       {{ captureNotice }}
     </div>
-    <SessionStatus :name="meta?.session" />
     <ErrorBoundary v-if="moduleComponent">
       <suspense>
         <component :is="moduleComponent" />
@@ -212,6 +211,7 @@ onUnmounted(() => {
     @height="(h) => (titleBarHeight = h)"
     @back-to-home="backToHome"
   >
+    <template #notice><SessionStatus :name="meta?.session" :down="sessionDown" /></template>
     <RecordButton v-if="!meta?.offline" />
     <button
       v-if="!meta?.offline"

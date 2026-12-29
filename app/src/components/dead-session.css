@@ -1,4 +1,4 @@
 /* A page whose session died: readable, dimmed, and its controls refuse the pointer.
    The drawer lies over the page, so its content dims and not its background. */
-.dead-session > *:not(.session-error, .drawer), .dead-session .drawer-content { opacity: 0.55; }
+.dead-session > *:not(.drawer), .dead-session .drawer-content { opacity: 0.55; }
 .dead-session :is(button:not(.drawer-button), input, select, textarea, label, a, [role], [tabindex]) { cursor: not-allowed !important; }
