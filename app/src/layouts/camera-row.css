@@ -22,5 +22,7 @@
 }
 .camera-row > .view > .stream {
   width: 100%;
-  height: calc(var(--tile) * .75);
+  /* Not a height from --tile: its em would be the picture's own font. */
+  aspect-ratio: 4 / 3;
+  min-height: 0;
 }
