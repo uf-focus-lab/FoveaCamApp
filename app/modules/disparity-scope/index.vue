@@ -813,6 +813,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 }
 
 .debug {
+  min-inline-size: 0;
   margin-top: 1em;
   border: 1px solid var(--tint-4);
   border-radius: 4px;
