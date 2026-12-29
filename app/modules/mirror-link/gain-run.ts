@@ -17,27 +17,27 @@ import type { ScanSettings } from "./scan-settings";
 
 /** What an eye is doing: idle, or the pattern it flies. */
 export type GainContext = "preview" | ScanMode;
+/** The pattern each eye flies, null while none does. */
+export type Flies = Record<Eye, ScanMode> | null;
 
 export interface GainRunDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "state" | "setState" | "telemetry">;
   settings: Pick<ScanSettings, "tell" | "setDisplayProfiles" | "saveDisplay">;
   cameras(): Record<Eye, { camera: GainCamera & { serial: string }; reconfigure(write: () => void): Promise<unknown> }> | null;
-  /** The pattern each eye flies, null while none does. */
-  flown(): Record<Eye, ScanMode> | null;
   /** Told before and after a write: a picture exposed during it may show either gain. */
   writing(side: Eye): void;
+  /** The session's one queue. */
+  queue(op: () => Promise<void>): Promise<void>;
 }
 
 const NO_RANGE = { min: 0, max: 0 };
 
-export function createGainRun({ s, settings, cameras, flown, writing }: GainRunDeps) {
+export function createGainRun({ s, settings, cameras, writing, queue }: GainRunDeps) {
   let allowed = false;
   const snapshots: Partial<Record<Eye, GainSnapshot>> = {};
   const written: Partial<Record<Eye, number>> = {};
   let sharedRange = NO_RANGE;
   const ranges = { L: NO_RANGE, R: NO_RANGE };
-
-  const context = (): GainContext => flown()?.L ?? "preview";
 
   function gainFor(context: GainContext, side: Eye): number | null {
     const profile = s.state.display_profiles[side];
@@ -105,15 +105,27 @@ export function createGainRun({ s, settings, cameras, flown, writing }: GainRunD
     if (side === "L") settings.tell("gain", want);
   }
 
-  /** Both eyes' gain for what each does now, or for `doing`. */
-  async function apply(doing: GainContext = context()): Promise<void> {
+  /** Both eyes' gain for what each does. */
+  async function apply(flies: Flies): Promise<void> {
     for (const side of EYES) {
       try {
-        await applyEye(side, doing === "preview" ? doing : flown()?.[side] ?? doing);
+        await applyEye(side, flies?.[side] ?? "preview");
       } catch (e) {
         report("mirror-link", `${side} gain override failed: ${errorLine(e)}`, "warning");
       }
     }
+  }
+
+  let asked = false;
+  /** Applies once the queue comes to it, however often it is asked before: the newest
+   *  gain, for what the eyes fly by then. */
+  function applySoon(flies: () => Flies): void {
+    if (asked) return;
+    asked = true;
+    void queue(async () => {
+      asked = false;
+      await apply(flies());
+    });
   }
 
   /** Gives both cameras their pre-session gain back, best-effort (the lease may be
@@ -138,7 +150,7 @@ export function createGainRun({ s, settings, cameras, flown, writing }: GainRunD
     }
   }
 
-  return { open, close, applyEye, apply, restore, context, gainFor };
+  return { open, close, applyEye, apply, applySoon, restore, gainFor };
 }
 
 export type GainRun = ReturnType<typeof createGainRun>;

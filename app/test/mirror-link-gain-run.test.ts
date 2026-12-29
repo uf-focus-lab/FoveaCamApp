@@ -10,8 +10,8 @@ vi.mock("@orchestrator/camera-settings", () => ({
   cameraSettingsRestored: (serial: string) => void calls.push(["restored", serial]),
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async () => ({}), update: async () => {} }));
-import { mirrorLink, type ScanMode } from "@modules/mirror-link/contract";
-import { createGainRun, type GainRunDeps } from "@modules/mirror-link/gain-run";
+import { mirrorLink } from "@modules/mirror-link/contract";
+import { createGainRun, type Flies, type GainRunDeps } from "@modules/mirror-link/gain-run";
 
 /** Cameras L at 3 dB and R at 5 dB, linked displays off, one gain per doing. */
 function make({ previewL = 4 as number | null, range = { min: 0, max: 24 } } = {}) {
@@ -29,27 +29,26 @@ function make({ previewL = 4 as number | null, range = { min: 0, max: 24 } } = {
       reconfigure: async (write: () => void) => write(),
     };
   };
-  let flown: Record<Eye, ScanMode> | null = null, leases: ReturnType<NonNullable<GainRunDeps["cameras"]>> = { L: lease("L", 3), R: lease("R", 5) };
+  let leases: ReturnType<NonNullable<GainRunDeps["cameras"]>> = { L: lease("L", 3), R: lease("R", 5) };
+  const queued: (() => Promise<void>)[] = [];
   const gains = createGainRun({
     s: { state, setState: (key: string, value: unknown) => void (state[key] = value), telemetry() {} } as any,
     settings: { tell: () => {}, setDisplayProfiles: p => void (state.display_profiles = p), saveDisplay() {} },
     cameras: () => leases,
-    flown: () => flown,
     writing: side => void calls.push(["writing", side]),
+    queue: async op => void queued.push(op),
   });
-  return { state, gains, fly: (eyes: typeof flown) => { flown = eyes; }, release: () => { leases = null; } };
+  return { state, gains, queued, release: () => { leases = null; } };
 }
 const written = () => calls.filter(([what]) => what === "gain");
 
 describe("the gain run", () => {
   it("writes the preview gain, each pattern's, the preview's again, and gives each camera its own back", async () => {
-    const { gains, fly } = make();
+    const { gains } = make();
     expect(gains.open()).toBe(true);
-    await gains.apply();
-    fly({ L: "ellipse", R: "zigzag" });
-    await gains.apply();
-    fly(null);
-    await gains.apply("preview");
+    await gains.apply(null);
+    await gains.apply({ L: "ellipse", R: "zigzag" });
+    await gains.apply(null);
     await gains.restore();
     const write = (side: string, dB: number, own: number) =>
       [["writing", side], ["record", side, own], ["gain", side, dB], ["writing", side]];
@@ -62,22 +61,37 @@ describe("the gain run", () => {
   });
 
   it("writes nothing twice, nor after it closed", async () => {
-    const { gains, fly } = make();
+    const { gains } = make();
     gains.open();
-    await gains.apply();
-    await gains.apply();
+    await gains.apply(null);
+    await gains.apply(null);
     expect(written()).toEqual([["gain", "L", 4], ["gain", "R", 6]]);
     gains.close();
-    fly({ L: "ellipse", R: "ellipse" });
-    await gains.apply();
+    await gains.apply({ L: "ellipse", R: "ellipse" });
     expect(written()).toHaveLength(2);
+  });
+
+  it("asked many times before its turn writes once: the newest gain, for what flies by then", async () => {
+    const { state, gains, queued } = make();
+    gains.open();
+    let flies: Flies = null;
+    for (const dB of [7, 8, 9]) {
+      state.display_profiles.L.scan_gains.ellipse = dB;
+      gains.applySoon(() => flies);
+    }
+    expect([queued.length, written()]).toEqual([1, []]);
+    flies = { L: "ellipse", R: "zigzag" };
+    await queued[0]!();
+    expect(written()).toEqual([["gain", "L", 9], ["gain", "R", 12]]);
+    gains.applySoon(() => flies);
+    expect(queued).toHaveLength(2);
   });
 
   it("takes a gain never set from the camera, and one past its range to the limit", async () => {
     const { state, gains } = make({ previewL: null, range: { min: 0, max: 5.5 } });
     gains.open();
     expect(state.display_profiles.L.preview_gain).toBe(3);
-    await gains.apply();
+    await gains.apply(null);
     expect(state.display_profiles.R.preview_gain).toBe(5.5);
     expect(written()).toEqual([["gain", "L", 3], ["gain", "R", 5.5]]);
   });

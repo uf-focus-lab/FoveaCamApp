@@ -25,7 +25,8 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`exposure-watch.ts`**: A run's exposures are counted, and an eye that confirms none is warned of once.
 - **`scan-readouts.ts`**: What an eye flies becomes what the views, captures and accessories read.
 - **`scan-lock.ts`**: The optical lock moves only a Snake's phase anchor, never while an edit waits for its settle.
-- **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
+- **`gain-run.ts`**: Each eye has the gain of what it is told it flies, and gets its own back at the end.
+- **`fovea-optics.ts`**: What each fovea sees at neutral aim, from its own lens calibration or the wide camera's.
 - **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
   On a pattern change only the eye's decoder leaves first: the old pipe goes before the optical lock and
   the views move, which is harmless, since the graph keeps a node that is still held.
@@ -39,8 +40,7 @@ Still to do:
 - The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
   and the order of a swap above both.
 - `scan-run.ts` reaches back into the session, which the move onto the one shape has to settle:
-  - Cycles: `publishScanGeometry` → `scheduleReplace`; `gains()`; `readers.sync`/`readers.reset`; the lock, which
-    needs `playEye`, `exposeEye`, `anchorFor`, `editing` and `settledNs`.
+  - Cycle: the lock, which needs `playEye`, `exposeEye`, `anchorFor`, `editing` and `settledNs`.
   - Session variables: `triple()`, `motion()`, `streamFaults()`, `focalPx`.
   - Shared: `queue`, `pose.tracked` (written), `s.stateRevision`.
 

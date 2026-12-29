@@ -31,7 +31,7 @@ import type { ScanProfile, ScanRefusal, ScanTelemetry, mirrorLink } from "./cont
 import type { Drawing } from "./drawing";
 import { createExposureWatch } from "./exposure-watch";
 import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
-import type { GainRun } from "./gain-run";
+import type { Flies, GainRun } from "./gain-run";
 import type { Pose } from "./pose";
 import { startRefusal, validateTiming } from "./scan-checks";
 import type { ScanLock } from "./scan-lock";
@@ -64,14 +64,14 @@ const START_LEAD_NS = 30_000_000n;
 export interface ScanRunDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "telemetry" | "stateRevision">;
   pose: Pick<Pose, "eyeCenter" | "aim" | "tracked">;
-  settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate">;
+  settings: Pick<ScanSettings, "planFor" | "tell" | "limitRate" | "takeEdits">;
   drawing: Pick<Drawing, "refusals" | "setRefusal" | "drawSoon" | "drawScanGeometry">;
   vergence: Pick<VergenceRun, "flown" | "stay" | "sync" | "stopAutomatic">;
   wiring: Pick<Wiring, "holdCameras" | "releaseCameras" | "syncScanPipes" | "retireScanPipes">;
-  gains(): Pick<GainRun, "apply" | "applyEye">;
+  gains: Pick<GainRun, "apply" | "applyEye">;
   lock: Pick<ScanLock, "offsetNs" | "edited" | "reset">;
-  /** The readers of the pictures follow what flies. */
-  readers: { sync(): void; reset(): void };
+  /** What flies changed, or a running scan ended: for the readers of the pictures. */
+  tellReaders(scanning: boolean): void;
   triple(): CalibratedTriple | null;
   motion(): MotionSession | null;
   streamFaults(): StreamFaults;
@@ -79,12 +79,11 @@ export interface ScanRunDeps {
   focalPx(side: Eye): number | null;
   /** The session's one queue. */
   queue(op: () => Promise<void>): Promise<void>;
-  publishScanGeometry(): void;
 }
 
 export function createScanRun(deps: ScanRunDeps) {
-  const { s, pose, vergence, lock, readers, triple, motion, focalPx, queue, publishScanGeometry } = deps;
-  const { planFor, tell, limitRate } = deps.settings;
+  const { s, pose, vergence, lock, gains, tellReaders, triple, motion, focalPx, queue } = deps;
+  const { planFor, tell, limitRate, takeEdits } = deps.settings;
   const { refusals, setRefusal, drawSoon, drawScanGeometry } = deps.drawing;
   const { syncScanPipes, retireScanPipes } = deps.wiring;
   const { eyeCenter, aim } = pose;
@@ -170,6 +169,8 @@ export function createScanRun(deps: ScanRunDeps) {
   /** Labels each phase anchor's exposures for the scan pipes. */
   let exposurePrograms = 0;
 
+  const flies = (): Flies => scanActive && run ? { L: run.eyes.L.plan.mode, R: run.eyes.R.plan.mode } : null;
+
   function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
     return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lock.offsetNs[side]));
   }
@@ -253,7 +254,7 @@ export function createScanRun(deps: ScanRunDeps) {
       setSettling(true);
       syncScanPipes();
       publishReadouts();
-      publishScanGeometry();
+      moved();
     });
   }
 
@@ -353,13 +354,13 @@ export function createScanRun(deps: ScanRunDeps) {
       pose.tracked = centring = false;
       syncScanPipes();
       for (const side of EYES) {
-        await deps.gains().applyEye(side, plans[side].mode);
+        await gains.applyEye(side, plans[side].mode);
         await leaveIfCancelled();
       }
       publishScanBlocked(null);
       publishReadouts();
-      publishScanGeometry();
-      readers.sync();
+      moved();
+      tellReaders(true);
       publishPerf();
       for (const side of EYES) setInForce(side, stateRevision, run.eyes[side].settledAtNs);
       // An edit made while the start was preparing.
@@ -382,7 +383,7 @@ export function createScanRun(deps: ScanRunDeps) {
         await disarmCameras();
         activeScan = null;
         s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
-        await deps.gains().apply("preview");
+        await gains.apply(null);
         if (!cancelled()) publishScanBlocked(statusOf(e));
       }
       return false;
@@ -472,7 +473,7 @@ export function createScanRun(deps: ScanRunDeps) {
     } catch (e) {
       return abortScanNow(`scan pipe rebuild failed: ${errorLine(e)}`);
     }
-    await deps.gains().apply();
+    await gains.apply(flies());
     publishReadouts();
     drawSoon();
   }
@@ -494,13 +495,12 @@ export function createScanRun(deps: ScanRunDeps) {
       lock.reset();
       splitReadouts = { L: null, R: null };
       s.telemetry({ scan: null, scan_eyes: splitReadouts });
-      for (const [what, fn] of [["ring enable", readers.sync], ["ring readout reset", readers.reset]] as const)
-        try { fn(); } catch (e) { report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning"); }
+      tellReaders(false);
       try {
-        await deps.gains().apply("preview");
+        await gains.apply(null);
       } finally {
         publishPerf();
-        publishScanGeometry();
+        moved();
       }
     }
   }
@@ -528,12 +528,21 @@ export function createScanRun(deps: ScanRunDeps) {
     splitReadouts = both;
     activeScan = scanReadout(both);
     s.telemetry({ scan: activeScan, scan_eyes: splitReadouts });
-    readers.sync();
+    tellReaders(true);
     if (activeScan.mismatch && !warnedMismatch) {
       warnedMismatch = true;
       report("mirror-link", `the cameras cannot take the exposure windows as asked: ${activeScan.mismatch_reason}`, "warning");
     }
     if (!activeScan.mismatch) warnedMismatch = false;
+  }
+
+  /** Something moved or reshaped the pattern: it is drawn, aimed, and flown by a running scan. */
+  function moved(): void {
+    takeEdits();
+    drawSoon();
+    if (!triple()) return;
+    aim();
+    scheduleReplace();
   }
 
   // Coalesce live geometry changes at 30 Hz; latest wins.
@@ -662,6 +671,8 @@ export function createScanRun(deps: ScanRunDeps) {
   return {
     /** What each eye flies, null while none does. */
     get run() { return run; },
+    /** The pattern each eye flies, null while none does. */
+    get flies() { return flies(); },
     get active() { return scanActive; },
     get centring() { return centring; },
     get starting() { return startsPending > 0; },
@@ -674,7 +685,7 @@ export function createScanRun(deps: ScanRunDeps) {
     get settledNs() { return settledNs; },
     /** The published readouts. */
     get readouts() { return { scan: activeScan, eyes: splitReadouts }; },
-    start, stop, stopNow: stopScanNow, abort: abortScanNow, scheduleReplace,
+    start, stop, stopNow: stopScanNow, abort: abortScanNow, moved, scheduleReplace,
     anchorFor, playEye, exposeEye, onExposure, onFault, motionPerf, tick: tickScan,
     lastRecord: watch.lastRecord,
     open() { scanAllowed = true; },

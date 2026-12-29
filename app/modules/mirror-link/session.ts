@@ -39,7 +39,6 @@ import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { same } from "@orchestrator/persist-keys";
 import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
-import { verticalScanFov } from "./amplitude";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import { createScanLock } from "./scan-lock";
 import { createScanRun } from "./scan-run";
@@ -48,6 +47,7 @@ import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
 import { createScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
+import { foveaOptics } from "./fovea-optics";
 import { createWiring } from "./wiring";
 import { createRecordContext } from "./record-context";
 import { createRawRecording } from "@orchestrator/raw-recording";
@@ -62,7 +62,6 @@ import {
 import { captureRecordBusy, captureRecordCommands, openTriple } from "@orchestrator/triple-app";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { createTriggerOpChain } from "@lib/trigger-sync";
-import { deriveFoveaIntrinsics } from "@lib/stereo";
 import { TRACK } from "@orchestrator/vergence-tracks";
 import { setMatchScales } from "@orchestrator/match-chain";
 import type { VergenceResult } from "core/Tracker";
@@ -88,6 +87,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     };
 
     let motion: MotionSession | null = null;
+    const moved = (): void => scan.moved();
     const wiring = createWiring({
       s, declare,
       standingAngles: () => pose.standingAngles(),
@@ -130,10 +130,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       yields: () => scan.starting,
       halted: () => !!motion?.halted,
       queue: op => void queueScanOp(op),
-      moved: publishScanGeometry,
+      moved,
     });
 
-    const settings = createScanSettings({ s, publishScanGeometry });
+    const settings = createScanSettings({ s, publishScanGeometry: moved });
     const { preferences, planFor, saveDisplay } = settings;
 
     /** Focal length of each fovea at neutral aim, in its frame's pixels. */
@@ -144,18 +144,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       triple: () => triple,
       eyes: () => scan.run?.eyes ?? null,
     });
-    const { refusals, drawSoon } = drawing;
-
-    /** Republishes the drawn geometry on every input that moves or reshapes
-     *  the pattern; while scanning, the same inputs schedule the throttled
-     *  replan. */
-    function publishScanGeometry(): void {
-      settings.takeEdits();
-      drawSoon();
-      if (!triple) return;
-      aim();
-      scan.scheduleReplace();
-    }
+    const { refusals } = drawing;
 
     function setTargetFromPixel(px: Point2d): void {
       eyeTrim.L = { x: 0, y: 0 };
@@ -166,7 +155,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         : { x: 0, y: 0 };
       vergence.retarget();
       s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
-      publishScanGeometry();
+      moved();
     }
 
     /** Invalidates a queued drag-release engagement when intent changes. */
@@ -193,26 +182,24 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       exposeEye: (...of) => scan.exposeEye(...of),
     });
 
+    const gains = createGainRun({
+      s, settings,
+      cameras: () => triple?.leases ?? null,
+      writing: side => lock.edited(side),
+      queue: queueScanOp,
+    });
+
     const scan = createScanRun({
-      s, pose, settings, drawing, vergence, wiring, lock,
-      gains: () => gains,
-      readers: { sync: () => pushRingEnabled(), reset: () => resetRingTelemetry() },
+      s, pose, settings, drawing, vergence, wiring, lock, gains,
+      tellReaders: scanning => scanning ? decoders.pushRingEnabled() : decoders.scanEnded(),
       triple: () => triple,
       motion: () => motion,
       streamFaults: () => readStreamFaults(),
       focalPx: side => foveaFocalPx[side],
       queue: queueScanOp,
-      publishScanGeometry,
     });
 
     const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
-
-    const gains = createGainRun({
-      s, settings,
-      cameras: () => triple?.leases ?? null,
-      flown: () => scan.active && scan.run ? { L: scan.run.eyes.L.plan.mode, R: scan.run.eyes.R.plan.mode } : null,
-      writing: side => lock.edited(side),
-    });
 
     function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
       const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
@@ -220,16 +207,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         const failure = syncRectify();
         if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
       });
-      if (!gainsChanged || gainQueued) return;
-      gainQueued = true;
-      void queueScanOp(async () => {
-        gainQueued = false;
-        await gains.apply();
-      });
+      if (gainsChanged) gains.applySoon(() => scan.flies);
     }
-
-    /** A queued gain write takes the newest gain when its turn comes. */
-    let gainQueued = false;
 
     // --- chip decoders (spec §reader) ----------------------------------------
 
@@ -249,7 +228,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const {
       decoderNodes, inspectionIds, inspections, psfFocus,
       decoderKind, decoderEnabled, pushRingEnabled,
-      syncDecoderNode, resetRingTelemetry, buildRingNode, disposeRingNode,
+      syncDecoderNode, buildRingNode, disposeRingNode,
     } = decoders;
 
     let captureHelper: CaptureHelper | null = null;
@@ -336,32 +315,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       settings.reconcileScanProfiles();
       const fov = EYES.map((side, i) => {
         const result = intrinsic[i];
-        cameraIntrinsics[side] = result.status === "fulfilled" ? result.value.undistort?.calibration ?? null : null;
-        const direct = result.status === "fulfilled" ? result.value.undistort?.fov : undefined;
-        // Reuse the calibrated virtual-camera focal at neutral aim where a
-        // fovea has extrinsic geometry and no standalone intrinsic model.
-        const measured = t.magnification[side];
-        const zoom = t.zoomOverride != null && Number.isFinite(t.zoomOverride) && t.zoomOverride > 0
-          ? t.zoomOverride : measured;
-        let fallback = { x: NaN, y: NaN };
-        if (t.undistort && zoom != null && Number.isFinite(zoom) && zoom > 0) {
-          try {
-            const camera = t.leases[side].camera;
-            const size = sizeOf(camera);
-            const model = deriveFoveaIntrinsics(t.undistort, { x: 0, y: 0 }, zoom, size);
-            foveaFocalPx[side] = model.f.x;
-            fallback = {
-              x: verticalScanFov(model.f.x, size.width) ?? NaN,
-              y: verticalScanFov(model.f.y, size.height) ?? NaN,
-            };
-          } catch { /* No virtual fovea intrinsics. */ }
-        }
-        const usable = (v: number | undefined): v is number =>
-          typeof v === "number" && Number.isFinite(v) && v > 0 && v <= Math.PI;
-        return {
-          x: usable(direct?.x) ? direct.x : fallback.x,
-          y: usable(direct?.y) ? direct.y : fallback.y,
-        };
+        const own = result.status === "fulfilled" ? result.value.undistort : null;
+        cameraIntrinsics[side] = own?.calibration ?? null;
+        const { fov, focalPx } = foveaOptics(t, side, own);
+        foveaFocalPx[side] = focalPx;
+        return fov;
       });
       settings.takeDefaults(fov);
       wiring.open();
@@ -372,7 +330,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       monitor.done("lease");
 
       scope.defer(() => queueScanOp(gains.restore));
-      if (gains.open()) await queueScanOp(() => gains.apply("preview"));
+      if (gains.open()) await queueScanOp(() => gains.apply(null));
       if (scope.cancelled) return;
       settings.reconcileScanProfiles();
       preferences.save();
@@ -517,7 +475,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scope.defer(() => clearInterval(ticker));
       if (t.undistort) pose.target = t.conv.A2P.C(pose.targetAngle, false);
       s.telemetry({ target: pose.target, target_angle: pose.targetAngle });
-      publishScanGeometry();
+      moved();
 
       monitor.done("controller");
       s.telemetry({ ready: true });
@@ -537,17 +495,17 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // ARE the loop's DOF: while it runs a write moves the loop.
         verge() {
           const byHand = vergence.set({ verge: s.state.verge });
-          publishScanGeometry();
+          moved();
           if (byHand) motion?.steerable();
         },
         shift() {
           const byHand = vergence.set({ v_shift: radians(s.state.shift) });
-          publishScanGeometry();
+          moved();
           if (byHand) motion?.steerable();
         },
         baseline() {
           vergence.sync();
-          publishScanGeometry();
+          moved();
         },
         tuning() {
           vergence.retune();
@@ -576,7 +534,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // drag must never interleave with an apply/restore on the same lease.
         gain(dB, _key, by) {
           if (!validGain(dB)) return;
-          const mode = gains.context();
+          const mode = scan.flies?.L ?? "preview";
           patchDisplay("L", mode === "preview"
             ? { preview_gain: dB }
             : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
@@ -693,7 +651,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           s.setState("display_synced", linked, by);
           if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
           saveDisplay();
-          void queueScanOp(() => gains.apply());
+          void queueScanOp(() => gains.apply(scan.flies));
         },
         async setScanLinked({ linked, source }, ctx) {
           if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
@@ -715,7 +673,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             x: eyeTrim[side].x + desired.x - current.x,
             y: eyeTrim[side].y + desired.y - current.y,
           };
-          publishScanGeometry();
+          moved();
           motion?.steerable(side);
         },
         async steer(px) {

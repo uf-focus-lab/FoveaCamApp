@@ -265,6 +265,12 @@ export function createDecoders(deps: DecoderDeps) {
     s.telemetry({ ring: { L: null, R: null } });
   }
 
+  /** The scan ended: the decoders stand down, whichever of the two fails. */
+  function scanEnded(): void {
+    for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
+      try { fn(); } catch (e) { report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning"); }
+  }
+
   /** Each enabled eye owns its selected view pipe, worker and profiler row.
    * Consumer disposal always precedes source retirement. */
   function disposeDecoderEye(side:Eye): void {
@@ -349,7 +355,7 @@ export function createDecoders(deps: DecoderDeps) {
     },
     nextInspectionId: (): number => ++nextInspectionId,
     decoderKind, checkerActive, checkerSignature, linearDecoderAxes, decoderEnabled, pushRingEnabled,
-    syncDecoderNode, resetRingTelemetry, disposeDecoderEye, buildRingNode, disposeRingNode,
+    syncDecoderNode, scanEnded, disposeDecoderEye, buildRingNode, disposeRingNode,
   };
 }
 

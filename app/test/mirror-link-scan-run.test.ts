@@ -68,19 +68,19 @@ function make() {
   const run = createScanRun({
     s: { telemetry: (patch: object) => void Object.assign(telemetry, patch), stateRevision: 1 },
     pose: { tracked: false, eyeCenter: () => ({ x: 0, y: 0 }), aim: say("aim") },
-    settings: { planFor: () => eyeScanPlan({ ...DEFAULT_SCAN_PROFILE, scan_mode: is.mode, scan_amp: is.amp, scan_hz: is.hz }), tell() {}, limitRate() {} },
+    settings: { planFor: () => eyeScanPlan({ ...DEFAULT_SCAN_PROFILE, scan_mode: is.mode, scan_amp: is.amp, scan_hz: is.hz }), tell() {}, limitRate() {}, takeEdits() {} },
     drawing: { refusals, setRefusal: (side: Eye, refusal: unknown) => { refusals[side] = refusal; }, drawSoon() {}, drawScanGeometry() {} },
     vergence: { flown: () => ({ verge: 0, shift: 0 }), stay() {}, sync() {}, stopAutomatic() {} },
     wiring: {
       holdCameras: say("hold cameras"), syncScanPipes: say("pipes"), retireScanPipes: say("no pipes"),
       async releaseCameras(restore: () => Promise<void>, leave = () => {}) { leave(); await restore(); calls.push("let cameras go"); },
     },
-    gains: () => ({ applyEye: async (side: Eye) => void calls.push(`gain ${side}`), apply: async (doing?: string) => void calls.push(`gains ${doing ?? "flown"}`) }),
+    gains: { applyEye: async (side: Eye) => void calls.push(`gain ${side}`), apply: async (flies: object | null) => void calls.push(`gains ${flies ? "flown" : "preview"}`) },
     lock: { offsetNs: { L: 0, R: 0 }, edited() {}, reset() {} },
-    readers: { sync() {}, reset() {} },
+    tellReaders() {},
     triple: () => triple,
     motion: () => ({ lease, get halted() { return is.halted; }, calibrated: true, steerable: () => true }),
-    streamFaults: () => ({}), focalPx: () => null, queue, publishScanGeometry() {},
+    streamFaults: () => ({}), focalPx: () => null, queue,
   } as unknown as ScanRunDeps);
   const settle = async () => { await vi.advanceTimersByTimeAsync(SETTLE_MS); await queue(async () => {}); };
   run.open();
@@ -99,9 +99,9 @@ function make() {
     async fly() { await run.start(); await settle(); },
   };
 }
-const START = ["prepare L", "prepare R", "scan L", "scan R", "hold cameras", "arm L", "arm R", "expose L", "expose R", "pipes", "gain L", "gain R"];
+const START = ["prepare L", "prepare R", "scan L", "scan R", "hold cameras", "arm L", "arm R", "expose L", "expose R", "pipes", "gain L", "gain R", "aim"];
 const RELEASE = ["restore cameras", "let cameras go", "gains preview"];
-const STOP = ["cancel 1", "cancel 2", "aim", "no pipes", ...RELEASE];
+const STOP = ["cancel 1", "cancel 2", "aim", "no pipes", ...RELEASE, "aim"];
 const HALT = { source: "actuation", kind: "halted", detail: "output off" };
 
 it("flies both eyes, holds the cameras, then arms and exposes them; a Stop aims before it restores", async () => {
@@ -158,7 +158,7 @@ it("a halt or a Stop during the search or the arming leaves there, and restores 
     "prepare L": ["prepare L", "prepare R", "no pipes", "let cameras go", "gains preview"],
     "arm L": [...START.slice(0, 6), "aim", "no pipes", ...RELEASE],
   };
-  const nothingFlies = ["aim", "no pipes", "let cameras go", "gains preview"];
+  const nothingFlies = ["aim", "no pipes", "let cameras go", "gains preview", "aim"];
   for (const [at, calls] of Object.entries(left)) for (const overtake of ["halt", "stop"]) {
     const { run, fault, took } = make();
     let ended: Promise<void> | undefined;
@@ -175,6 +175,21 @@ it("a halt or a Stop during the search or the arming leaves there, and restores 
   }
 });
 
+it("an edit whose search a halt ends is not flown, though the output is back", async () => {
+  const { run, fly, edit, fault, took } = make();
+  await fly();
+  let ended: Promise<void> | undefined;
+  during["prepare L"] = () => {
+    run.halted();
+    ended = fault(HALT);
+  };
+  expect(await took(async () => {
+    await edit({ amp: 2 });
+    await ended;
+  })).toEqual(["prepare L", "prepare R", ...STOP]);
+  expect(run.active).toBe(false);
+});
+
 it("a halt while it flies makes a Stop's calls, and says so", async () => {
   const { run, telemetry, fly, fault, took } = make();
   await fly();
@@ -186,7 +201,7 @@ it("an edit the planner refuses late: that eye's exposures go back to the scan b
   const { run, refusals, fly, edit, fault, took } = make();
   await fly();
   await edit({ hz: 20 });
-  expect(await took(() => fault({ source: "planner", kind: "plan", lane: "L", detail: "Slew" }))).toEqual(["expose L for 3", "pipes"]);
+  expect(await took(() => fault({ source: "planner", kind: "plan", lane: "L", detail: "Slew" }))).toEqual(["expose L for 3", "pipes", "aim"]);
   const { L, R } = run.run!.eyes;
   expect([L.plan.hz, R.plan.hz, refusals.L.fault, refusals.R]).toEqual([10, 20, "Slew", null]);
   expect(await took(() => edit({ hz: 20 }))).toEqual([]);
