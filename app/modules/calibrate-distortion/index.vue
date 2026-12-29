@@ -24,6 +24,7 @@ import { calibrateDistortion } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/layouts/camera-row.css";
 import "@src/ui/controls.css";
 import { refusalTitle } from "@src/components/controller-status";
 import FollowTag from "@src/components/FollowTag.vue";
@@ -79,7 +80,7 @@ function toMat(H: number[]) {
 </script>
 
 <template>
-  <div class="cameras">
+  <div class="camera-row cameras">
     <div class="view">
       <StreamView
         class="stream"
@@ -183,27 +184,8 @@ function toMat(H: number[]) {
 .marker-field { inline-size: 14ch; }
 .volts { align-self: flex-start; font-variant-numeric: tabular-nums; white-space: pre; }
 .cameras {
-  position: relative;
-  display: flex;
-  justify-content: space-evenly;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  flex-direction: row;
-  width: 100%;
+  --tile-heights: 1.5; // two pictures
+  --column-chrome: 17em;
   padding: 1em 0;
-  margin: 0;
-
-  & > * {
-    width: 30vw;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .stream {
-    width: 30vw;
-    height: 22.5vw;
-  }
 }
 </style>

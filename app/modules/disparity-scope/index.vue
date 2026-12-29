@@ -39,6 +39,7 @@ import { foveaFootprintOnWide } from "@lib/vergence/display-geometry";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/layouts/camera-row.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
@@ -306,7 +307,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
        manual-control) so the fixed-position drawer never obscures the tail of
        the scrollable page. -->
   <div
-    class="cameras"
+    class="camera-row cameras"
     :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
   >
     <div class="view">
@@ -632,28 +633,8 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
 <style scoped lang="scss">
 .cameras {
   --p: 0; // drawer-height bottom reserve (bound inline from drawer_height)
-  position: relative;
-  display: flex;
-  justify-content: space-evenly;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  flex-direction: row;
-  width: 100%;
+  --column-chrome: 7.5em;
   padding: 1em 0 calc(1em + var(--p)) 0;
-  margin: 0;
-
-  & > * {
-    width: 30vw;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .stream {
-    width: 30vw;
-    height: 22.5vw;
-  }
 }
 
 .fault {
@@ -676,7 +657,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
   font-size: clamp(var(--fs-xs), 1vw, 1.4em);
   font-weight: 500;
   box-sizing: border-box;
-  width: 30vw;
+  width: 100%;
   padding: 1em 0;
   display: grid;
   grid-template-columns: auto 6.5ch auto minmax(0, 1fr);

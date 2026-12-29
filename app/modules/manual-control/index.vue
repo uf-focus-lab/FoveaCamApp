@@ -28,6 +28,7 @@ import { manualControl } from "./contract";
 import { sliceRect } from "./slice";
 import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/layouts/camera-row.css";
 import "@src/ui/native-controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
@@ -289,7 +290,7 @@ window.addEventListener("keydown", (e) => {
 
 <template>
   <div
-    class="cameras"
+    class="camera-row cameras"
     :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
   >
     <div class="view">
@@ -572,29 +573,9 @@ window.addEventListener("keydown", (e) => {
 
 <style scoped lang="scss">
 .cameras {
-  position: relative;
-  display: flex;
-  justify-content: space-evenly;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  flex-direction: row;
-  width: 100%;
   --p: 0;
+  --column-chrome: 5em;
   padding: 1em 0 calc(1em + var(--p)) 0;
-  margin: 0;
-
-  & > * {
-    width: 30vw;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .stream {
-    width: 30vw;
-    height: 22.5vw;
-  }
 }
 
 // The longest view name is wider than the column: the row keeps to it.

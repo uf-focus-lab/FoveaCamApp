@@ -203,6 +203,9 @@ in the app shares that green.
 - **`HorizontalDivision`** (`app/src/layouts/`) is the one real layout primitive, a
   draggable splitter, used by `playground` and `manual-control` (and nested). Most modules
   ignore it and use a plain flex `.view`.
+- **`camera-row.css`** (`app/src/layouts/`): three equal, top-aligned columns of a picture over a
+  pad or a second picture, capped so that a column fits the page's height. A page gives only what
+  stands besides them (`--column-chrome`, `--tile-heights`).
 - **Scroll containers:** `overflow-y: scroll` (forces a track even when unneeded) appears in
   records lists (`calibrate-extrinsic:384`) alongside `overflow-y: auto` elsewhere — mixed.
 - **`ConfigEntry`** is the standard row primitive: `label` with

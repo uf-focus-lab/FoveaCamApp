@@ -53,6 +53,7 @@ async function resetSubApp() {
 }
 
 const titleBarHeight = ref(0);
+const pageTop = computed(() => titleBarHeight.value + (crashShown.value ? CRASH_BAR_HEIGHT : 0));
 const page = ref<HTMLElement | null>(null);
 guardDeadSession(page, sessionDown);
 watch(sessionDown, (down) => { if (down) overlay.value = null; });
@@ -180,7 +181,7 @@ onUnmounted(() => {
 
 <template>
   <CrashReport :top="titleBarHeight" />
-  <div ref="page" class="main" :class="{ 'dead-session': sessionDown }" :aria-disabled="sessionDown || undefined" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
+  <div ref="page" class="main" :class="{ 'dead-session': sessionDown }" :aria-disabled="sessionDown || undefined" :style="{ top: pageTop + 'px', '--page-height': `calc(100vh - ${pageTop}px)` }">
     <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
       role="status" aria-live="polite" @click="captureNotice = ''">
       {{ captureNotice }}

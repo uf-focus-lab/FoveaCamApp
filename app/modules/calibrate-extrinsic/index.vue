@@ -30,6 +30,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/layouts/camera-row.css";
 import "@src/ui/native-controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import CalibrationMarks from "@src/components/CalibrationMarks.vue";
@@ -186,7 +187,7 @@ function bbox(points: Point2d[]): string {
     <!-- --p reserves the drawer's height below the content (manual-control
          idiom) so the fixed drawer never obscures the scrollable tail. -->
     <div
-      class="cameras"
+      class="camera-row cameras"
       :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
     >
       <div class="view">
@@ -399,7 +400,7 @@ function bbox(points: Point2d[]): string {
     </NavBack>
   </div>
 
-  <div v-else-if="state.step === 'PRV'" class="cameras preview">
+  <div v-else-if="state.step === 'PRV'" class="camera-row cameras preview">
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
         <template #title><MotionStatusTag :status="statusOver(telemetry.motion_status, 'L')" /></template>
@@ -446,30 +447,14 @@ function bbox(points: Point2d[]): string {
 <style scoped lang="scss">
 .cameras {
   --p: 0; // drawer-height bottom reserve (bound inline from drawer_height)
-  position: relative;
-  display: flex;
-  justify-content: space-evenly;
-  flex-wrap: wrap;
-  flex-direction: row;
-  box-sizing: border-box;
-  width: 100%;
+  --column-chrome: 7em;
+  align-items: stretch;
   min-height: 100%;
   padding: 0.5em 0 calc(30px + var(--p)) 0; // the closed drawer's handle stays clear
-  margin: 0;
 
-  &.preview { padding-top: 3.5em; } // the back bar stands over it
-
-  & > .view {
-    width: 30vw;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .stream {
-    width: 30vw;
-    height: 22.5vw;
+  &.preview {
+    --column-chrome: 8em;
+    padding-top: 3.5em; // the back bar stands over it
   }
 }
 
