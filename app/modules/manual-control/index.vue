@@ -385,11 +385,10 @@ window.addEventListener("keydown", (e) => {
           <span>Zoom</span>
           <input v-model.lazy.number="state.zoom" style="width: 4ch" />
         </label>
-        <span>|</span>
         <label>
           <span>View</span>
-          <select v-model="state.view">
-            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value">
+          <select v-model="state.view" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title">
+            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">
               {{ o.label }}
             </option>
           </select>

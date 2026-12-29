@@ -38,10 +38,10 @@ export function useCenterView(view: () => CenterView, pictures: {
     }
   });
   const options = computed(() => [
-    { value: "sliced", label: "Wide Angle Sliced" },
-    { value: "disparity", label: "Disparity (Left v.s. Right)" },
-    { value: "anaglyph", label: `Anaglyph (${anaglyphEyeLabel(style.value)})` },
-    { value: "sgbm", label: "SGBM Disparity" },
+    { value: "sliced", label: "Sliced", title: "Wide angle, sliced" },
+    { value: "disparity", label: "Disparity", title: "Difference of left and right" },
+    { value: "anaglyph", label: "Anaglyph", title: `Anaglyph (${anaglyphEyeLabel(style.value)})` },
+    { value: "sgbm", label: "SGBM", title: "Disparity by block matching" },
   ] as const);
   return { picture, options };
 }

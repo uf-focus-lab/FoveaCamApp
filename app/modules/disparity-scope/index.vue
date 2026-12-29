@@ -324,7 +324,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       <StreamView class="stream" v-bind="center" :theme="THEME.C">
         <template #title>
           <InlineSelect v-model="state.view">
-            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
           </InlineSelect>
         </template>
       </StreamView>
