@@ -26,6 +26,7 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/layouts/camera-row.css";
 import "@src/ui/controls.css";
+import { statusOver } from "@lib/motion-status";
 import { refusalTitle } from "@src/components/controller-status";
 import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
@@ -90,8 +91,8 @@ function toMat(H: number[]) {
         :theme="THEME.L"
       >
         <template #title>
-          <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.L" state="fault" :title="refusalTitle(telemetry.refused.L)" />
+          <FollowTag :status="statusOver(telemetry.motion_status, 'L')" Lfollow="session.call('follow', undefined)" />
+          <StateGlyph v-if="telemetry.refused.L && !statusOver(telemetry.motion_status, 'L')" state="fault" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.L?.points ?? []"
@@ -146,8 +147,8 @@ function toMat(H: number[]) {
         :theme="THEME.R"
       >
         <template #title>
-          <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.R" state="fault" :title="refusalTitle(telemetry.refused.R)" />
+          <FollowTag :status="statusOver(telemetry.motion_status, 'R')" Rfollow="session.call('follow', undefined)" />
+          <StateGlyph v-if="telemetry.refused.R && !statusOver(telemetry.motion_status, 'R')" state="fault" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.R?.points ?? []"
