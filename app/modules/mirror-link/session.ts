@@ -10,12 +10,7 @@
 // are timed triggers at fixed offsets from the eye's phase anchor. Behavior
 // spec: docs/spec/application/mirror-link.md.
 
-import { postToMain } from "@orchestrator/main-link";
-import { captureJsonReplacer } from "@lib/capture-preview";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, extname, isAbsolute, join } from "node:path";
 import { samePsfSelection } from "@lib/decoder-psf";
-import { writeFramePng } from "@orchestrator/frame-png";
 import { createCheckerCollections } from "./checker-collections";
 import { createDecoders } from "./decoders";
 import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
@@ -51,17 +46,10 @@ import { createGainRun } from "./gain-run";
 import { foveaOptics } from "./fovea-optics";
 import { createWiring } from "./wiring";
 import { createRecordContext } from "./record-context";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import { captureAccessories } from "@orchestrator/accessories";
-import { connectorSaveDirectory } from "@orchestrator/save-directory";
+import { createFiles } from "./files";
 import { ConnectorError } from "@lib/connector/types";
 import { createConnectorCommands } from "./connector-commands";
-import {
-  createCaptureHelper,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { captureRecordBusy, captureRecordCommands, openTriple } from "@orchestrator/triple-app";
-import { nodeId } from "@lib/orchestrator/graph-contract";
+import { openTriple } from "@orchestrator/triple-app";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 import { TRACK } from "@orchestrator/vergence-tracks";
 import { setMatchScales } from "@orchestrator/match-chain";
@@ -226,13 +214,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       source: wiring.decoderSource,
     });
     const {
-      decoderNodes, inspectionIds, inspections, psfFocus,
-      decoderKind, decoderEnabled, pushRingEnabled,
+      decoderNodes, psfFocus,
+      decoderEnabled, pushRingEnabled,
       syncDecoderNode, buildRingNode, disposeRingNode,
     } = decoders;
 
-    let captureHelper: CaptureHelper | null = null;
-    const { checkerCollectionSource, freezeInspection, captureSnapshot } = createRecordContext({
+    const context = createRecordContext({
       s, pose, decoders, settings, gainFor: gains.gainFor,
       vergenceStanding: vergence.standing,
       triple: () => triple,
@@ -247,29 +234,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       warp: side => wiring.pushedH[side],
     });
 
-    // --- recording (spec §recording) ---------------------------------------
+    const files = createFiles({ s, triple: () => triple, scan, decoders, checkerCollections, context });
 
-    const recording = createRawRecording({
-      connectors: () => s.connectors,
-      settings: (tell) => {
-        const ends = [s.followState(tell), scan.followInForce(tell)];
-        return () => { for (const end of ends) end(); };
-      },
-      id: "recorder/mirror-link",
-      streams: () =>
-        triple
-          ? {
-              "left-fovea": triple.leases.L.camera,
-              center: triple.leases.C.camera,
-              "right-fovea": triple.leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
-
-    const nextConnectorCapture = connectorSaveDirectory("mirror-link");
     const connectorCommands = createConnectorCommands({
       config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
       apply({ linked, L, R }, by) {
@@ -282,10 +248,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       revision: () => EYES.map(side => scan.run?.eyes[side].revision).join("/"),
       exposedAtNs: side => scan.run?.eyes[side].lastOkTriggerNs ?? 0n,
       timing: () => scan.readouts.eyes,
-      async shoot(options) {
-        if (!captureHelper) throw new Error("Capture not ready");
-        return captureHelper.saveShot(await nextConnectorCapture(), options);
-      },
+      shoot: files.shoot,
     });
 
     async function activateSession(scope: ResourceScope): Promise<void> {
@@ -364,39 +327,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scope.defer(() => vergence.stop());
       monitor.done("pipes");
 
-      // spec §capture
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("mirror-link", "capture"),
-        graphInputs: { center: widePipe(t) },
-        cameras: () => triple && { left: triple.leases.L.camera, right: triple.leases.R.camera },
-        snapshot: (reset, indexed) => (triple ? captureSnapshot(reset, indexed) : null),
-        recordingActive: () => recording.active,
-        png16: () => EYES.some(side => decoderKind(side) === "checker"),
-        attachments: signal => checkerCollections.collect(EYES.flatMap(side => {
-          const source = checkerCollectionSource(side);
-          return source ? [source] : [];
-        }), signal),
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-
       monitor.start("recording");
-      // Awaited drain: an in-flight recording finalizes before the
-      // graph and the leases go.
-      scope.defer(async () => void (await recording.stop()));
-      // An in-flight capture must finish (its raw pipes release) before the
-      // recording drain and the lease release.
-      scope.defer(async () => {
-        const capture = captureHelper;
-        captureHelper = null;
-        try {
-          await capture?.activeCapture;
-        } finally {
-          try { await capture?.stop(); }
-          finally { await checkerCollections.cancelActive(); }
-        }
-      });
+      files.attach(scope, t);
       monitor.done("recording");
 
       monitor.start("controller");
@@ -431,12 +363,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scope.defer(async () => {
         scan.close();
         decoders.psfVisible = false;
-        for (const side of EYES) {
-          psfFocus[side] = null;
-          delete inspections[side];
-          inspectionIds[side] = null;
-        }
-        s.telemetry({ decoder_inspection: { ...inspectionIds } });
+        psfFocus.L = psfFocus.R = null;
+        files.thaw();
         vergence.clearDeadline();
         gains.close();
         wiring.close();
@@ -557,60 +485,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         rectify(value, _key, by) { patchDisplay("L", { rectify: value }, by); },
       },
       commands: {
-        async inspectDecoder({ requests }) {
-          if (!scan.allowed) return {};
-          const frozen = EYES.flatMap(side => {
-            const request = requests[side];
-            return request ? [[side, freezeInspection(side, request)] as const] : [];
-          });
-          if (!frozen.length) return {};
-          const accessories = captureAccessories(s.connectors, "inspection");
-          const result: Partial<Record<Eye, number>> = {};
-          for (const [side, inspection] of frozen) {
-            inspections[side] = { frame: inspection, accessories };
-            result[side] = inspectionIds[side] = inspection.id;
-          }
-          s.telemetry({ decoder_inspection: { ...inspectionIds } });
-          return result;
-        },
-        async getDecoderInspection({ side, id }) {
-          if (!EYES.includes(side)) return null;
-          const inspection = inspections[side]?.frame;
-          return inspection?.id === id ? inspection : null;
-        },
-        async saveDecoderInspection({ side, id, path, selectedCell }) {
-          const frozen = EYES.includes(side) ? inspections[side] : undefined;
-          const inspection = frozen?.frame;
-          if (inspection?.id !== id) throw new Error("The frozen frame changed while the save dialog was open");
-          if (!isAbsolute(path)) throw new Error("Choose an absolute image path");
-          const output = extname(path).toLowerCase() === ".png" ? path : `${path}.png`;
-          const sidecar = `${output.slice(0, -4)}.json`;
-          const directory = await mkdtemp(join(dirname(output), ".decoder-inspection-"));
-          try {
-            const { pixels, source, channels, ...info } = inspection;
-            const requested = selectedCell === undefined ? inspection.selectedCell : selectedCell;
-            const selection = requested && info.cells.some(cell =>
-              cell.row === requested.row && cell.column === requested.column) ? requested : null;
-            const png = join(directory, "frame.png");
-            const json = join(directory, "frame.json");
-            const encoding = await writeFramePng(png, pixels, source.width, source.height, channels,
-              inspection.kind === "checker" ? 16 : 8);
-            const accessories = await frozen?.accessories;
-            await writeFile(json, JSON.stringify({
-              schema: "foveacam.decoder-inspection.v1",
-              side, source, channels, ...info,
-              selectedCell: selection,
-              ...(inspection.kind === "checker" ? encoding : { png_bit_depth: 8 }),
-              inversion_applied_to_samples: false,
-              ...(accessories ? { accessories: accessories.document } : {}),
-            }, captureJsonReplacer, 2));
-            await rename(png, output);
-            await rename(json, sidecar);
-            return output;
-          } finally {
-            await rm(directory, { recursive: true, force: true });
-          }
-        },
         async setDecoderPsfVisible({ visible }) {
           if (typeof visible !== "boolean") return;
           if (!visible) psfFocus.L = psfFocus.R = null;
@@ -740,15 +614,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         getConfig: connectorCommands.getConfig,
         setConfig: connectorCommands.setConfig,
         capture: connectorCommands.capture,
-        async annotate({ note }) {
-          if (!recording.node) throw new ConnectorError("not_recording", "No recording is running.");
-          recording.node.postAccessories({ kind: "note", note, at: Date.now(), atSteadyNs: hostNowNs().toString() });
-        },
-        ...captureRecordCommands(() => captureHelper, recording),
-        async stagePreviewCapture(snapshot) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.stagePreviewCapture(snapshot);
-        },
+        ...files.commands,
       },
       moves: ["startScan", "setConfig"],
       expose(_state, telemetry) {
@@ -758,10 +624,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           annotate: telemetry.recording_active ? null : "no recording is running",
         };
       },
-      busy() {
-        if (captureHelper?.saving) return "capture in progress";
-        return captureRecordBusy(captureHelper, recording);
-      },
+      busy: files.busy,
     };
   });
   return Object.assign(session, { closeCheckerCollections });
