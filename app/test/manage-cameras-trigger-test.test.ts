@@ -71,8 +71,8 @@ it("says that the preview is frozen when free run does not come back", async () 
 it("says what a failure means, the software path first", () => {
   const ok = { sw: "ok", hw: "ok" } as const, sw = { sw: "fail", hw: "fail" } as const, hw = { sw: "ok", hw: "fail" } as const;
   expect(triggerFailures({ L: ok, R: { sw: "ok", hw: "no-controller" } })).toBeNull();
-  expect(triggerFailures({ L: sw, R: hw, C: hw })).toBe(
-    "Trigger self-test — L: camera/stream path (software trigger produced no frame); R: trigger wiring (software ok, hardware pulse produced no frame); C: trigger wiring (software ok, hardware pulse produced no frame).");
+  expect(triggerFailures({ L: sw, R: hw })).toBe(
+    "Trigger self-test — L: camera/stream path (software trigger produced no frame); R: trigger wiring (software ok, hardware pulse produced no frame).");
 });
 
 it("names the fovea role that two cameras claim, Left first", () => {

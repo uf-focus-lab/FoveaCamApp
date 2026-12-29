@@ -102,7 +102,7 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
 }
 
 /** The failing sides with what each means, or null. */
-export function triggerFailures(r: Pick<TriggerTestResult, "L" | "R" | "C">): string | null {
+export function triggerFailures(r: Pick<TriggerTestResult, "L" | "R">): string | null {
   const interpret = (v: TriggerTestVerdict): string | null =>
     v.sw === "fail"
       ? "camera/stream path (software trigger produced no frame)"
@@ -110,9 +110,8 @@ export function triggerFailures(r: Pick<TriggerTestResult, "L" | "R" | "C">): st
         ? "trigger wiring (software ok, hardware pulse produced no frame)"
         : null;
   const parts: string[] = [];
-  for (const side of ["L", "R", "C"] as const) {
-    const v = r[side];
-    const msg = v ? interpret(v) : null;
+  for (const side of ["L", "R"] as const) {
+    const msg = interpret(r[side]);
     if (msg) parts.push(`${side}: ${msg}`);
   }
   return parts.length ? `Trigger self-test — ${parts.join("; ")}.` : null;

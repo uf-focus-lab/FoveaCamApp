@@ -17,9 +17,8 @@ per-process exclusive — `spec/arch/processes.md`).
   hardware-triggered on the V0.1 controller board. Each session picks which
   ones it triggers. Trigger-sync in Disparity Scope and Manual Control
   triggers the L/R pair. Multi Tracking triggers the eye or eyes assigned
-  to each visit. C runs freely in all three applications. The
-  Manage Cameras trigger test also checks C when a camera holds the Wide
-  Angle role.
+  to each visit. C runs freely everywhere and is never
+  hardware-triggered; the Manage Cameras trigger test takes L and R only.
 - **GPIO wiring:** every camera's 6-pin GPIO cable (Hirose HR10) plugs pin
   for pin into a JST PH 6-pin side-entry socket `J_CAMn` on the board's
   south edge: `J_CAM0` = C, `J_CAM1` = L, `J_CAM2` = R. All four lines are

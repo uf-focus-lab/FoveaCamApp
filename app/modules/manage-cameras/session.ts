@@ -34,6 +34,7 @@ import {
   retryUntil,
   type CameraLease,
 } from "@orchestrator/registry";
+import type { Eye } from "@lib/eyes";
 import { read, update, write } from "@orchestrator/store-hub";
 import { report } from "@orchestrator/diagnostics";
 import {
@@ -123,18 +124,6 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       if (e.role === "L" || e.role === "R") byRole[e.role].push(e);
     if (byRole.L.length !== 1 || byRole.R.length !== 1) return null;
     return { left: byRole.L[0], right: byRole.R[0] };
-  }
-
-  /** The one camera holding the Wide Angle (C) role, or null when none or
-   *  several do — the trigger self-test's optional center leg. */
-  function centerEntry(): Entry | null {
-    let found: Entry | null = null;
-    for (const e of entries.values())
-      if (e.role === "C") {
-        if (found) return null;
-        found = e;
-      }
-    return found;
   }
 
   function pairView(): FoveaPairView | null {
@@ -374,16 +363,15 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
     }
   }
 
-  /** The legs on one camera; the hardware leg only with the mirrors leased and a role on it. */
-  function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
+  /** The legs on one camera; the hardware leg only with the mirrors leased. */
+  function testTriggerCamera(role: Eye, e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
     const { camera } = e.lease;
-    const role = e.role === "C" || e.role === "L" || e.role === "R" ? e.role : null;
     return testTriggerLegs({
       serial: e.serial,
       exposureUs: safe(() => camera.exposure, 0),
       frames: () => producedFrames(e.serial),
       software: { enable: () => armTrigger(e.lease, "Software"), fire: () => camera.softwareTrigger() },
-      hardware: motion && role ? { enable: () => armTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
+      hardware: motion ? { enable: () => armTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
       freeRun: () => disarmTrigger(e.lease),
       report: (text, level) => report("trigger-test", text, level),
     });
@@ -492,18 +480,15 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
           try {
             const pair = pairEntries();
             if (!pair) return;
-            const center = centerEntry();
-            testing = [pair.left, pair.right, ...(center ? [center] : [])];
+            testing = [pair.left, pair.right];
             declare();
             const held = holdMirrors();
             motion = "motion" in held ? held.motion : null;
             // Sequential (never overlap two reconfigure flows / triggers).
-            const L = await testTriggerCamera(pair.left, motion);
-            const R = await testTriggerCamera(pair.right, motion);
-            // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
-            const C = center ? await testTriggerCamera(center, motion) : undefined;
+            const L = await testTriggerCamera("L", pair.left, motion);
+            const R = await testTriggerCamera("R", pair.right, motion);
             const result: TriggerTestResult = {
-              at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
+              at: Date.now(), L, R, ...("skipped" in held && { hwSkipped: held.skipped }),
             };
             s.telemetry({ trigger_test: result });
             const failures = triggerFailures(result);

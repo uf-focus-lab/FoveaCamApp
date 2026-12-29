@@ -347,7 +347,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       text: "testing…",
       tone: "muted",
       title:
-        "Firing a software then hardware trigger on both fovea cameras (and the Wide Angle camera, if assigned).",
+        "Firing a software then hardware trigger on both fovea cameras.",
     };
   const r = triggerTest.value;
   if (!r)
@@ -365,16 +365,10 @@ const triggerReadout = computed<TriggerReadout>(() => {
         : v.hw === "fail"
           ? "wiring"
           : null;
-  // The center camera joins when one holds the Wide Angle role (V0.1 cables it).
-  const tested = (["L", "R", "C"] as const).flatMap((side) => {
-    const v = r[side];
-    return v ? [{ side, v }] : [];
-  });
-  const who = r.C ? "All three cameras" : "Both fovea cameras";
   const issues: string[] = [];
   let anyFail = false;
-  for (const { side, v } of tested) {
-    const t = token(v);
+  for (const side of ["L", "R"] as const) {
+    const t = token(r[side]);
     if (t) issues.push(`${side}: ${t}`);
     if (t === "camera" || t === "wiring") anyFail = true;
   }
@@ -388,21 +382,20 @@ const triggerReadout = computed<TriggerReadout>(() => {
         "no probe = the frame probe is unavailable (camera pipe parked) — not a failure; re-run with the preview open." +
         testedAt(r.at),
     };
-  const allHw = tested.every(({ v }) => v.hw === "ok");
-  return allHw
+  return r.L.hw === "ok" && r.R.hw === "ok"
     ? {
-        text: r.C ? "OK · sw+hw trigger · L R C" : "OK · sw+hw trigger",
+        text: "OK · sw+hw trigger",
         tone: "ok",
         title:
-          `${who} produced a frame from a software AND a hardware trigger — the trigger input chain is healthy. ` +
+          "Both fovea cameras produced a frame from a software AND a hardware trigger — the trigger input chain is healthy. " +
           "The strobe-return line (camera Line2) is only proven by a live trigger-sync engage." +
           testedAt(r.at),
       }
     : {
-        text: r.C ? "OK · sw trigger · L R C" : "OK · sw trigger",
+        text: "OK · sw trigger",
         tone: "warn",
         title:
-          `${who} produced a frame from a software trigger; the hardware leg was skipped (${r.hwSkipped ?? "controller disconnected"}).` +
+          `Both fovea cameras produced a frame from a software trigger; the hardware leg was skipped (${r.hwSkipped ?? "controller disconnected"}).` +
           testedAt(r.at),
       };
 });

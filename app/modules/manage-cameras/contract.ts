@@ -94,15 +94,11 @@ export type TriggerTestVerdict = {
 };
 
 /** Latest fovea-pair trigger self-test result, or null (never run / reset on
- *  idle). `at` = completion epoch ms. `C` is present when exactly one camera
- *  holds the Wide Angle role: the V0.1 board cables the center camera's
- *  trigger too, and an exposure request pulses the named camera's trigger line, so the
- *  same test checks its wiring. */
+ *  idle). `at` = completion epoch ms. The wide camera is never triggered. */
 export type TriggerTestResult = {
   at: number;
   L: TriggerTestVerdict;
   R: TriggerTestVerdict;
-  C?: TriggerTestVerdict;
   /** Why the hardware legs did not run. */
   hwSkipped?: string;
 };
@@ -143,8 +139,7 @@ export const manageCameras = defineContract({
      *  onto the other camera — the explicit divergence resolution. */
     unifyPair: cmd<{ source: string }>(),
     /** Run the fovea-pair trigger self-test (§Trigger test): fires a real
-     *  software then hardware trigger on BOTH fovea cameras (and the center
-     *  camera, when one holds the Wide Angle role), restoring free-run, and
+     *  software then hardware trigger on BOTH fovea cameras, restoring free-run, and
      *  publishes `trigger_test`. No-op unless the pair is linked. */
     testTrigger: cmd(),
     /** Reset a camera to auto defaults and clear its stored config. */
