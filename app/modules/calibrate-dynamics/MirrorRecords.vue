@@ -287,7 +287,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
       <span class="provisional-mark" :class="{ hidden: slot === 'save' || !saved?.provisional }" :title="savedTitle">provisional</span>
       </span>
       <UiPopover v-model:open="provisionalOpen" :anchor="provisionalTrigger" :label="PROVISIONAL_ACTION">
-        <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirmProvisional">{{ PROVISIONAL_ACTION }}</button>
+        <UiButton variant="primary" autofocus @click="confirmProvisional">{{ PROVISIONAL_ACTION }}</UiButton>
       </UiPopover>
       <StateGlyph :class="{ hidden: !error }" state="fault" :title="error || undefined" />
       <PendingWrites :count="pending" />

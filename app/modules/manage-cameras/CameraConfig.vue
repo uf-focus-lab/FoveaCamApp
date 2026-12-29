@@ -594,14 +594,8 @@ function cancelEdit(e?: Event) {
         </div>
       </template>
       </div>
-      <button
-        v-if="variant === 'single'"
-        class="reset-config"
-        title="Reset this camera to auto (run once), clear its role, and erase its saved configuration"
-        @click="reset"
-      >
-        Reset Config
-      </button>
+      <UiButton v-if="variant === 'single'" class="reset-config" variant="danger"
+        title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @click="reset">Reset Config</UiButton>
       </template>
     </div>
   </section>
@@ -658,28 +652,7 @@ input.value {
   padding: 0 0.4ch;
 }
 
-.reset-config {
-  display: block;
-  margin: 1.25em 0 0 auto;
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.8em;
-  padding: 0.2em 1ch;
-  border-radius: 4px;
-  color: var(--danger-text);
-  border: 1px solid var(--danger-strong);
-  background: none;
-  opacity: 0.8;
-
-  &:hover {
-    opacity: 1;
-    background: var(--danger-bg);
-  }
-  &:active {
-    background: var(--danger-bg);
-    filter: brightness(1.4);
-  }
-}
+.reset-config { display: flex; margin: 1.25em 0 0 auto; }
 
 .hint {
   margin: 0.5em 0 0;

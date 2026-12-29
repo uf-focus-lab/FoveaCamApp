@@ -1,6 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { ref, useTemplateRef } from "vue";
+import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
 import type { AxisChoice } from "./records";
 
@@ -27,7 +28,7 @@ function confirm() {
       :aria-checked="props.choice === 'replace'" :disabled="disabled" :title="action">{{ props.choice === 'replace' ? '→ Replace' : 'Replace' }}</button>
   </div>
   <UiPopover v-model:open="open" :anchor="replace" :label="action">
-    <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirm">{{ action }}</button>
+    <UiButton variant="primary" autofocus @click="confirm">{{ action }}</UiButton>
   </UiPopover>
   </span>
 </template>

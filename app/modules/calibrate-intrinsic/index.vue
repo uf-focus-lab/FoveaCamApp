@@ -131,18 +131,8 @@ const pendingWrites = usePendingWrites();
           <StateGlyph v-else state="idle" title="Not calibrated" />
         </div>
         <div class="actions">
-          <button
-            style="--theme: #06a"
-            @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))"
-          >
-            Calibrate (Checker)
-          </button>
-          <button
-            style="--theme: #084"
-            @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))"
-          >
-            Calibrate (Marker)
-          </button>
+          <UiButton @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Checker)</UiButton>
+          <UiButton @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Marker)</UiButton>
           <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
           <ConfirmPopover icon="reset" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
             title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
@@ -248,7 +238,6 @@ const pendingWrites = usePendingWrites();
 </template>
 
 <style scoped lang="scss">
-button { font: inherit; }
 .none { margin: 20px; }
 .hidden { visibility: hidden; }
 
@@ -299,27 +288,6 @@ button { font: inherit; }
   align-items: stretch;
   gap: 0.5em;
   :deep(.confirm-trigger) { align-self: center; }
-  & > button:not(.ui-control) {
-    --theme: var(--accent);
-    display: block;
-    padding: 0.5em 1em;
-    border-radius: 0.5em;
-    &:not(:disabled) {
-      cursor: pointer;
-      background-color: var(--theme);
-      color: var(--text);
-      border: 1px solid transparent;
-      &:hover {
-        filter: brightness(1.2);
-      }
-    }
-    &:disabled {
-      background-color: transparent;
-      color: var(--text-disabled);
-      border: 1px solid var(--border-muted);
-      cursor: not-allowed;
-    }
-  }
 }
 
 .view {
