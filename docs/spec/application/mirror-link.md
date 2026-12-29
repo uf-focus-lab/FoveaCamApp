@@ -35,6 +35,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
   On a pattern change only the eye's decoder leaves first: the old pipe goes before the optical lock and
   the views move, which is harmless, since the graph keeps a node that is still held.
 - **`vergence-run.ts`**: One owner, by hand or automatic, runs the loop until it stops or its deadline passes.
+- **`drag-release.ts`**: The end of a target drag engages the loop, unless something else was asked for before its turn.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
 
 Still to do:

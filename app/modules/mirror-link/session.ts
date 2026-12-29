@@ -37,6 +37,7 @@ import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
+import { createDragRelease } from "./drag-release";
 import { createScanSettings, type ScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
 import { foveaOptics } from "./fovea-optics";
@@ -169,9 +170,6 @@ async function openVisit(
     moved();
   }
 
-  /** Invalidates a queued drag-release engagement when intent changes. */
-  let targetingEpoch = 0;
-
   /** FIFO over camera timing and the scan: a fast toggle must not
    *  interleave an apply with an in-flight restore. */
   const queueScanOp = createTriggerOpChain((e) => {
@@ -206,6 +204,12 @@ async function openVisit(
     motion: () => motion,
     streamFaults: () => readStreamFaults(),
     focalPx: side => foveaFocalPx[side],
+    queue: queueScanOp,
+  });
+
+  const drag = createDragRelease({
+    idle: () => scan.allowed && !scan.active && !scan.starting && !!triple,
+    engage: vergence.startAutomatic,
     queue: queueScanOp,
   });
 
@@ -293,7 +297,7 @@ async function openVisit(
       vergence.retune();
     },
     auto_vergence(on) {
-      targetingEpoch++;
+      drag.supersede();
       vergence.byHand();
       void queueScanOp(async () => {
         if (on) vergence.start();
@@ -533,7 +537,7 @@ async function openVisit(
       async steerEye({ side, pos }) {
         if (!triple || (side !== "L" && side !== "R")) return;
         if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
-        targetingEpoch++;
+        drag.supersede();
         vergence.stop();
         const current = centerAngles()[side === "L" ? "l" : "r"];
         const desired = triple.conv.V2A[side](pos);
@@ -545,31 +549,13 @@ async function openVisit(
         motion?.steerable(side);
       },
       async steer(px) {
-        targetingEpoch++;
+        drag.supersede();
         setTargetFromPixel(px);
         motion?.steerable();
       },
-      async finishSteer() {
-        if (!scan.allowed || scan.active || scan.starting || !triple)
-          return false;
-        const epoch = targetingEpoch;
-        const t = triple;
-        let ok = false;
-        await queueScanOp(async () => {
-          if (
-            epoch !== targetingEpoch ||
-            !scan.allowed ||
-            scan.active ||
-            scan.starting ||
-            triple !== t
-          )
-            return;
-          ok = vergence.startAutomatic(epoch);
-        });
-        return ok;
-      },
+      finishSteer: drag.release,
       async startVergence() {
-        targetingEpoch++;
+        drag.supersede();
         vergence.byHand();
         motion?.steerable();
         // On the scan ops' FIFO chain: engaging must not interleave with a
@@ -587,7 +573,7 @@ async function openVisit(
         return ok;
       },
       async stopVergence() {
-        targetingEpoch++;
+        drag.supersede();
         vergence.clearDeadline();
         await queueScanOp(async () => vergence.stop());
       },
@@ -595,7 +581,7 @@ async function openVisit(
         vergence.holdDof(held);
       },
       async startScan(_arg, ctx) {
-        targetingEpoch++;
+        drag.supersede();
         vergence.clearDeadline();
         const signal = ctx?.signal, ok = await scan.start(signal);
         if (!ok && signal) {
