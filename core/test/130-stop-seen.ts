@@ -46,9 +46,12 @@ try {
     });
     throw new Error("a handler that fails has still seen the stop");
   }));
-  setTimeout(() => follow("timer", 20), 1);
-  for (const end = performance.now() + HUNG_MS; performance.now() < end; );
-  await withTimeout(after, 2000, "the hostStale fault");
+  // From a setImmediate the loop runs its timers next, and only then what the stream told.
+  setImmediate(() => {
+    setTimeout(() => follow("timer", 20), 1);
+    for (const end = performance.now() + HUNG_MS; performance.now() < end; );
+  });
+  await withTimeout(after, HUNG_MS + 2000, "the hostStale fault");
   assert.deepEqual(told, ["before: taken", "timer: Superseded", "handler: Superseded", "after: taken"]);
   await waitUntil(reached(10), 2000, "the command after the stop");
   await sleep(100);
