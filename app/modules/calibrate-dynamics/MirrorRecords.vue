@@ -336,6 +336,11 @@ td.fate > * + * { margin-left: 4px; }
 .provisional:not(:disabled) { color: var(--warn); }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
+/* Below the width that holds one line, the save row has its own. */
+@media (max-width: 1099px) {
+  section.records { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 6px 12px; }
+  .save-row { grid-column: 1 / -1; }
+}
 /* Room for Keep | Replace on every row, filled on a conflict only. */
 .choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(25ch + 28px); }
 .loose { color: var(--warn); font-variant-numeric: tabular-nums; }

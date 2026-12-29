@@ -17,7 +17,7 @@ function px(file: string, selector: string, property: string) {
 }
 
 describe("Mirror Dynamics records footer", () => {
-  it("fits the 1100 px window with three open conflicts and Keep | Replace on both eyes", () => {
+  it("fits the 1100 px window with three open conflicts and Keep | Replace on both eyes, and 800 px with the save row below", () => {
     const window = 1100, livePadding = 2 * 14, control = 28;
     const gap = px("MirrorRecords.vue", ".axis-pair", "gap");
     // An axis: X, stored f₀, mark, saved f₀, then the fate glyph and the choice slot Keep | Replace fills.
@@ -29,6 +29,7 @@ describe("Mirror Dynamics records footer", () => {
     const section = control + table + row + 2 * px("MirrorRecords.vue", ".records", "gap");
     const footer = section + px("index.vue", ".records", "gap") + control;
     expect(footer).toBeLessThanOrEqual(window - livePadding);
+    expect(footer - row - px("MirrorRecords.vue", ".records", "gap")).toBeLessThanOrEqual(800 - livePadding);
   });
 });
 
