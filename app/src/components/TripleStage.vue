@@ -132,7 +132,7 @@ function key(e: KeyboardEvent) {
   position: relative;
   display: grid;
   place-items: start center;
-  align-self: stretch;
+  place-self: stretch;
   aspect-ratio: 4 / 3;
   min-block-size: 0;
   min-inline-size: 0;
