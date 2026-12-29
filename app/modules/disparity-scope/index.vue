@@ -813,6 +813,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 }
 
 .debug {
+  container-type: inline-size;
   min-inline-size: 0;
   margin-top: 1em;
   border: 1px solid var(--tint-4);
@@ -836,6 +837,12 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 
     & > span:first-child {
       opacity: 0.7;
+    }
+    // A narrow column holds a name above its value.
+    @container (max-width: 34ch) {
+      flex-direction: column;
+      gap: 0;
+      & > span:last-child { text-align: right; }
     }
     & > .loop-status {
       min-width: 0;
