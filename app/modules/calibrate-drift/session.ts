@@ -101,9 +101,6 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       { id: "trackers", label: "Starting trackers" },
       { id: "servo", label: "Starting servo" },
     ],
-    settings: {
-      setTargetId: ({ role, id }, { targetId }) => ({ targetId: { ...targetId, [role]: id } }),
-    },
     async open(rig, s) {
       const triple = await rig.cameras();
       return triple && openVisit(rig, triple, s);
@@ -122,7 +119,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof calibrateDrift>): Visit<typeof calibrateDrift, "setTargetId"> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof calibrateDrift>): Visit<typeof calibrateDrift> {
   const { scope, step, every } = rig;
   // The fovea homographies at a raw own angle; no stored drift.
   const raw = useCoordinateConversions({ ...triple.inputs, config: {} });

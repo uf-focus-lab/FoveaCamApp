@@ -152,7 +152,7 @@ beside its own:
    caller's own other claim included, holds one of them. The operator cannot claim.
 2. The first `progress` is `{ rev, set }`: the paths are held, and these values are in force.
 3. Whoever else would change a claimed path is `refused`, "gains.kp is controlled by strip-1": the
-   operator, other peers, the Agent, a reset such as `resetTuning`. The check comes after `normalise`,
+   operator, other peers, the Agent. The check comes after `normalise`,
    so it also covers a value that changes with the one asked for. Nothing of the patch stays.
 4. A window's whole-field write that changes a claimed path is reported, and the window is sent
    the value in force.

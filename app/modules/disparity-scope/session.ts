@@ -25,7 +25,6 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { applyPidOverride, createOverrideSlot } from "@orchestrator/pid-override";
 import {
   disparity,
-  DEFAULT_TUNING,
   VERGE_MIN_DISTANCE_MM,
   SHIFT_LIMIT_DEG,
   VSHIFT_LIMIT_DEG,
@@ -52,10 +51,6 @@ const now = () => performance.now();
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 
-function cloneTuning(t: Tuning): Tuning {
-  return { ...t };
-}
-
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
   return defineRigApp("disparity-scope", disparity, {
     steps: [
@@ -63,7 +58,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       { id: "tracker", label: "Starting tracker" },
       { id: "controller", label: "Wiring controllers" },
     ],
-    settings: { resetTuning: () => ({ tuning: cloneTuning(DEFAULT_TUNING) }) },
     async open(rig, s) {
       const triple = await rig.cameras();
       return triple && openVisit(rig, triple, s);
@@ -72,7 +66,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof disparity>): Visit<typeof disparity, "resetTuning"> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof disparity>): Visit<typeof disparity> {
   const { scope, step, every } = rig;
   const graph = rig.graph();
   let motion: MotionSession | null = null;

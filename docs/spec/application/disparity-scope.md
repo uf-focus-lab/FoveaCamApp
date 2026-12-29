@@ -95,7 +95,7 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
 
 ## Tuning {#tuning}
 
-A control, a reset button and `resetTuning` send [patches](../orchestration/orchestrator-protocol.md#patch)
+A control and a reset button send [patches](../orchestration/orchestrator-protocol.md#patch)
 of the values they change, so two windows or an Agent can tune at once. The answer holds what is in
 force (`normalise`): shares within their sliders' range, `scale` in [0, 1], `min_score` in [-1, 1],
 `expand_x` and `expand_y` at least 1, and any negative `timeout` as -1.

@@ -175,8 +175,6 @@ export const disparity = defineContract({
     /** Pointer interaction on the wide view, in wide-frame pixels. */
     pointer:
       cmd<{ p: Point2d; buttons: number; phase: "down" | "move" | "up" }>(),
-    /** Restore all tuning params to {@link DEFAULT_TUNING}. */
-    resetTuning: cmd(),
     /** Clear the PID integrators so the foveas re-converge fresh. */
     reset_vergence: cmd(),
     /** Manually nudge one PID's integrator (debug slider). */

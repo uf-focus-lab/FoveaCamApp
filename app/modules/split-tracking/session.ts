@@ -48,9 +48,6 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       { id: "trackers", label: "Starting trackers" },
       { id: "controller", label: "Wiring controller" },
     ],
-    settings: {
-      setTrackerType: ({ type }) => ({ tracker_type: type }),
-    },
     async open(rig, s) {
       const triple = await rig.cameras();
       return triple && openVisit(rig, triple, s);

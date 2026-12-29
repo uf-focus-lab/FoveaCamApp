@@ -81,9 +81,6 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       { id: "actuation", label: "Leasing mirrors" },
       { id: "trackers", label: "Starting trackers" },
     ],
-    settings: {
-      setTargetId: ({ role, id }, { targetId }) => ({ targetId: { ...targetId, [role]: id } }),
-    },
     open: (rig, s) => openVisit(rig, s),
     moves: ["follow", "findLimits", "runZigzag"],
     expose(state, telemetry) {
@@ -100,7 +97,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 }
 
 /** One visit of the app; null: it did not open. */
-async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>): Promise<Visit<typeof calibrateExtrinsic, "setTargetId"> | null> {
+async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>): Promise<Visit<typeof calibrateExtrinsic> | null> {
   const { scope } = rig;
   let leases: Record<Role, CameraLease> | null = null;
   let undistort: Undistort | null = null;

@@ -20,7 +20,7 @@ export default async function ({ row, profile }) {
   row("Follow is refused then", await app.command("follow").then(() => false, () => true));
   await app.output(true);
   row("waits once it is on again", (await kind("waiting")) !== null);
-  await app.command("setTargetId", { role: "L", id: state.targetId.L });
+  await app.patch({ "targetId.L": state.targetId.L });
   await app.command("pidOverrideR", { release: true });
   await sleep(500);
   row("a marker or a released pin does not start it", (await app.telemetry()).motion_status?.kind === "waiting");

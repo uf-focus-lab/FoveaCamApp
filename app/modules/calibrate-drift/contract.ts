@@ -141,7 +141,6 @@ export const calibrateDrift = defineContract({
   commands: {
     /** Follow the markers again after the mirror output went off. Opening the app starts it. */
     follow: cmd(),
-    setTargetId: cmd<{ role: "L" | "C" | "R"; id: number }>(),
     /** Per-eye override slot drivers (reusable `pidOverride` fragment): `{ value }`
      *  pins that eye's output (engage/update), `{ release: true }` resumes control
      *  (the servo node's `seed` keeps it continuous). Driven by `usePidOverride`. */

@@ -11,18 +11,16 @@
 import { ConnectorError, type Caller } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
 import type { ProgressMonitor } from "@lib/orchestrator/progress";
-import { pathsOf } from "@lib/orchestrator/state-patch";
 import type { CalibratedTriple } from "./calibration.js";
 import { report } from "./diagnostics.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
 import { useMotionLease, type MotionSession, type MotionSessionOptions } from "./motion-session.js";
 import { defineResourceSession, type ResourceScope } from "./resource-session.js";
-import { callerOf, type CommandContext, type ServerSession, type SessionDefinition } from "./runtime.js";
+import type { ServerSession, SessionDefinition } from "./runtime.js";
 import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot } from "./triple-app.js";
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
 type Watch<C extends Contract> = NonNullable<SessionDefinition<C>["watch"]>;
-type StatePatch<C extends Contract> = Partial<ServerSession<C>["state"]>;
 export type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
 type KitFiles<C extends Contract> = "captureShot" extends keyof Commands<C> ? FileCommand & keyof Commands<C> : never;
 
@@ -57,28 +55,21 @@ export interface Rig<C extends Contract = any> {
   every(ms: number, fn: () => void): void;
 }
 
-export interface Visit<C extends Contract, Elsewhere extends PropertyKey = never> {
-  /** All but the settings and, of an app with captures, the file commands: the kit serves those the visit does not. */
-  commands: Omit<Commands<C>, Elsewhere | KitFiles<C>> & Partial<Pick<Commands<C>, KitFiles<C>>>;
+export interface Visit<C extends Contract> {
+  /** All but, of an app with captures, the file commands: the kit serves those the visit does not. */
+  commands: Omit<Commands<C>, KitFiles<C>> & Partial<Pick<Commands<C>, KitFiles<C>>>;
   /** Unless `rig.watch` took them. */
   watch?: Watch<C>;
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
 }
-/** An app without `settings` infers `S` as all of `Settings<C>`: it serves every command. */
-type VisitOf<C extends Contract, S> = Visit<C, NoInfer<Settings<C> extends S ? never : keyof S>>;
 
-/** Commands that only write contract state. They work while the app opens too; the visit's
- *  `watch` applies what they wrote. */
-type Settings<C extends Contract> = { [K in keyof Commands<C>]?: (arg: Parameters<Commands<C>[K]>[0], state: ServerSession<C>["state"]) => StatePatch<C> };
-
-export interface RigApp<C extends Contract, S extends Settings<C>> {
+export interface RigApp<C extends Contract> {
   /** The app's own opening steps, after the cameras' and before `ready`. */
   steps?: readonly { id: string; label: string }[];
-  settings?: S;
   /** Null: it did not open. After every await, look at `rig.scope.cancelled`: the cameras are let go
    *  while it still runs. */
-  open(rig: Rig<C>, s: ServerSession<C>): VisitOf<C, S> | null | Promise<VisitOf<C, S> | null>;
+  open(rig: Rig<C>, s: ServerSession<C>): Visit<C> | null | Promise<Visit<C> | null>;
   expose?: SessionDefinition<C>["expose"];
   moves?: SessionDefinition<C>["moves"];
 }
@@ -105,10 +96,10 @@ function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => bool
   });
 }
 
-export function defineRigApp<C extends Contract, const S extends Settings<C>>(
+export function defineRigApp<C extends Contract>(
   name: string,
   contract: C,
-  app: RigApp<C, S>,
+  app: RigApp<C>,
 ): ServerSession<C> {
   type Handler = (arg: unknown, ctx?: unknown) => unknown;
   type Watchers = Record<string, ((value: unknown, key: string, by: Caller) => void) | undefined>;
@@ -124,7 +115,6 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
     let watching: Watchers | null = null;
     const files = "captureShot" in contract.commands ? captureAndRecord(name, s) : null;
     const closed = `${name} is not open`;
-    const settings = app.settings as Record<string, (arg: unknown, state: unknown) => StatePatch<C>> | undefined;
     const fileCommands = files?.commands as Record<string, Handler> | undefined;
 
     const written = (value: unknown, key: string, by: Caller): void => {
@@ -136,16 +126,10 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       for (const [key, by] of missed) written((s.state as Record<string, unknown>)[key], key, by);
       early.clear();
     };
-    const handler = (command: string): Handler => {
-      const setting = settings?.[command];
-      if (setting) return async (arg, ctx) => {
-        s.write(callerOf(ctx as CommandContext | undefined), Object.fromEntries(pathsOf(contract.state, setting(arg, s.state))));
-      };
-      return async (arg, ctx) => {
-        const run = visit?.commands[command] ?? fileCommands?.[command];
-        if (!run) throw new ConnectorError("not_ready", closed);
-        return run(arg, ctx);
-      };
+    const handler = (command: string): Handler => async (arg, ctx) => {
+      const run = visit?.commands[command] ?? fileCommands?.[command];
+      if (!run) throw new ConnectorError("not_ready", closed);
+      return run(arg, ctx);
     };
 
     /** The visit's calls on the rig; `leased` once they asked for cameras. `before`: written while no visit was open. */
@@ -234,7 +218,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
         const list = app.expose!(state, telemetry);
         if (visit) return list;
         return Object.fromEntries(Object.entries(list).map(([command, unavailable]) =>
-          [command, settings?.[command] || fileCommands?.[command] ? unavailable : unavailable === null ? `${closed}.` : unavailable])) as typeof list;
+          [command, fileCommands?.[command] ? unavailable : unavailable === null ? `${closed}.` : unavailable])) as typeof list;
       }),
       moves: app.moves,
     };

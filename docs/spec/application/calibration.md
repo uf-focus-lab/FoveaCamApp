@@ -105,7 +105,7 @@ Source: `app/orchestrator/marker-calibration.ts`
 Small, Vue-free primitives shared by the marker-calibration sessions (calibrate-extrinsic,
 calibrate-drift, calibrate-distortion): the L/C/R `MarkerTracker` triple, the
 `target ? { points } : null` detection overlay, per-tracker `onDetection` wiring, teardown,
-`setTargetId` retarget, and one dictionary/`internal` constant set (drift drops subpixel
+retargeting, and one dictionary/`internal` constant set (drift drops subpixel
 refinement). It is a toolkit, not a session framework: each session owns its
 intrinsic/extrinsic data, motion mode, view taps and extra telemetry.
 

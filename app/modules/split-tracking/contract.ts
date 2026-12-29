@@ -116,8 +116,6 @@ export const splitTracking = defineContract({
     /** Drag END: reset the servo + arm the tracker on the FIXED center tile +
      *  engage the servo. The seed center is always the frame center. */
     armCenter: cmd<{ eye: Eye }, void>(),
-    /** Hot-swap BOTH eyes' tracker engine (disparity-scope idiom). */
-    setTrackerType: cmd<{ type: "hybrid" | "kcf" }, void>(),
     ...captureCommands(),
     ...recordingCommands(),
   },

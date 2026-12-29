@@ -14,7 +14,7 @@ type Role = "L" | "C" | "R";
 const props = defineProps<{ session: Session<any>; role: Role; detected?: boolean }>();
 
 function setTargetId(id: number): void {
-  void props.session.call("setTargetId", { role: props.role, id });
+  void props.session.patch({ [`targetId.${props.role}`]: id });
 }
 </script>
 

@@ -291,11 +291,11 @@ it("releases the mirrors on idle", async () => {
 });
 
 it("tracks each fovea's warped picture, and swaps both engines at once", async () => {
-  const { call } = await setup();
+  const { call, patch } = await setup();
   const trackers = () => graphReport().filter(({ id }) => id.endsWith("/kcf")).map(({ kind, inputs }) => [kind, inputs[0]!.from]);
   expect(trackers()).toEqual([["hybrid", nodeId.undistort("L")], ["hybrid", nodeId.undistort("R")]]);
   await call("armCenter", { eye: "L" });
-  await call("setTrackerType", { type: "kcf" });
+  await patch({ tracker_type: "kcf" });
   expect(trackers()).toEqual([["kcf", nodeId.undistort("L")], ["kcf", nodeId.undistort("R")]]);
   await close!();
   close = null;
@@ -304,24 +304,24 @@ it("tracks each fovea's warped picture, and swaps both engines at once", async (
 
 it("opens without a tracker that does not start, says so, and takes the next one", async () => {
   refused.add("hybrid");
-  const { call, telemetry } = await setup();
+  const { call, telemetry, patch } = await setup();
   expect(telemetry).toMatchObject({ ready: true, tracker_fault: "no such tracker" });
   await call("steerEye", { eye: "L", volt: { x: 20, y: -10 } });
   expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 20, y: -10 } });
-  await call("setTrackerType", { type: "kcf" });
+  await patch({ tracker_type: "kcf" });
   await vi.waitFor(() => expect(telemetry.tracker_fault).toBeNull());
   expect(graphReport().filter(({ kind }) => kind === "kcf")).toHaveLength(2);
 });
 
 it("goes back to the running tracker when the other does not start, and to none when neither does", async () => {
-  const { call, telemetry } = await setup();
+  const { call, telemetry, patch } = await setup();
   refused.add("kcf");
   await call("armCenter", { eye: "L" });
-  await call("setTrackerType", { type: "kcf" });
+  await patch({ tracker_type: "kcf" });
   expect(graphReport().filter(({ kind }) => kind === "hybrid")).toHaveLength(2);
   expect(telemetry).toMatchObject({ tracker_fault: null, tracking: { L: true, R: false } });
   refused.add("hybrid");
-  await call("setTrackerType", { type: "kcf" });
+  await patch({ tracker_type: "kcf" });
   await vi.waitFor(() => expect(telemetry.tracker_fault).toBe("no such tracker"));
   expect(telemetry).toMatchObject({ tracking: { L: false, R: false } });
 });
@@ -398,10 +398,10 @@ it("answers a patch with the value in force: no negative gain, no tile under 16 
 
 it("takes a patch of the gains without a tracker, and starts the next one with it", async () => {
   refused.add("hybrid").add("kcf");
-  const { patch, call, params } = await setup();
+  const { patch, params } = await setup();
   await patch({ "gains.kp": 0.3 });
   refused.clear();
-  await call("setTrackerType", { type: "kcf" });
+  await patch({ tracker_type: "kcf" });
   expect(params("L").gains.kp).toBe(0.3);
 });
 

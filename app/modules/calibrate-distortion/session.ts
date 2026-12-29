@@ -43,9 +43,6 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
       { id: "trackers", label: "Starting trackers" },
       { id: "controller", label: "Wiring controller" },
     ],
-    settings: {
-      setTargetId: ({ role, id }, { targetId }) => ({ targetId: { ...targetId, [role]: id } }),
-    },
     async open(rig, s) {
       const triple = await rig.cameras();
       return triple && openVisit(rig, triple, s);
@@ -56,7 +53,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof calibrateDistortion>): Visit<typeof calibrateDistortion, "setTargetId"> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof calibrateDistortion>): Visit<typeof calibrateDistortion> {
   const { scope, step } = rig;
   let trackers: Record<Role, MarkerTracker> | null = null;
   let motion: MotionSession | null = null;

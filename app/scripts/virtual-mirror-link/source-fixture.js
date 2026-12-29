@@ -407,7 +407,6 @@ function connectOrchestrator() {
         telemetry.trigger_test = { at: Date.now(), L: verdict, C: verdict, R: verdict };
         updateTelemetry();
       },
-      setTrackerType: ({ type }) => setState('tracker_type', type),
       steerEye: ({ eye, volt }) => { telemetry.volt[eye] = volt; updateTelemetry(); },
       splitEye: ({ side, volt }) => { telemetry.volt[side.toUpperCase()] = volt; updateTelemetry(); },
       steer: ({ mode, value }) => { telemetry[mode === 'pixel' ? 'target' : 'target_angle'] = value; updateTelemetry(); },

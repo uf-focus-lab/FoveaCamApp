@@ -49,7 +49,6 @@ export const calibrateDistortion = defineContract({
   commands: {
     /** Follow the markers again after the mirror output went off. Opening the app starts it. */
     follow: cmd(),
-    setTargetId: cmd<{ role: "L" | "C" | "R"; id: number }>(),
     ...captureCommands(),
     ...recordingCommands(),
   },

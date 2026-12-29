@@ -39,7 +39,7 @@ const contract = defineContract({
   state: { serials: {} as Partial<Record<"L" | "C" | "R", string>>, size: 1 },
   telemetry: { ready: false as boolean, count: 0, shown: 0, last: 0 },
   frames: [] as const,
-  commands: { count: cmd<void, number>(), setSize: cmd<number>() },
+  commands: { count: cmd<void, number>() },
 });
 
 let fail = false;
@@ -74,7 +74,7 @@ const open = vi.fn(async ({ cameras, scope }: Rig, s: typeof handle) => {
 
 function start(as: typeof contract = contract) {
   const session = defineRigApp("kit", as, {
-    settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
+    expose: () => ({ count: null }), open: open as never,
   });
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
@@ -86,6 +86,7 @@ function start(as: typeof contract = contract) {
     session, telemetry, status,
     watchStatus: (seen: (next: { progress?: unknown }) => void) => client.on(topic.status("kit"), seen),
     call: (name: string, arg?: unknown) => client.request(topic.command("kit", name), arg),
+    resize: (size: number) => client.request(topic.patch("kit"), { set: { size } }),
     async visit() {
       session.subscribe(server);
       session.open();
@@ -197,13 +198,13 @@ it("lets everything go when open returns nothing, and offers another try", async
   await expect(app.call("count")).rejects.toThrow("kit is not open");
 });
 
-it("refuses a call before the app opens, but takes a setting", async () => {
+it("refuses a call before the app opens, but takes a state write", async () => {
   const app = start();
   await expect(app.call("count")).rejects.toMatchObject({ code: "not_ready", message: "kit is not open" });
-  await app.call("setSize", 3);
+  await app.resize(3);
   expect(app.session.state.size).toBe(3);
   await app.visit();
-  await app.call("setSize", 4);
+  await app.resize(4);
   await flush();
   expect(app.telemetry.shown).toBe(4);
 });
@@ -236,7 +237,7 @@ it("applies at its start what was written while it opened", async () => {
   slow = new Promise((resolve) => (done = resolve));
   const app = start();
   await app.visit();
-  await app.call("setSize", 5);
+  await app.resize(5);
   expect(app.telemetry.shown).toBe(0);
   done();
   await flush();
@@ -255,16 +256,16 @@ it("hands writes over from `rig.watch` on, first those made before it, each once
   let done = () => {};
   slow = new Promise((resolve) => (done = resolve));
   const app = start();
-  await app.call("setSize", 4);
+  await app.resize(4);
   await app.visit();
   expect(seen).toEqual([4]);
-  await app.call("setSize", 5);
+  await app.resize(5);
   done();
   await app.settled();
   expect(seen).toEqual([4, 5]);
-  await app.call("setSize", 6);
+  await app.resize(6);
   await app.leave();
-  await app.call("setSize", 7);
+  await app.resize(7);
   expect(seen).toEqual([4, 5, 6]);
 });
 
@@ -349,12 +350,12 @@ it.each([
   await app.leave();
 });
 
-it("takes a setting of a visit that opens at its start", async () => {
+it("takes a state write of a visit that opens at its start", async () => {
   let done = () => {};
   slow = new Promise((resolve) => (done = resolve));
   const app = start();
   await app.visit();
-  await app.call("setSize", 5);
+  await app.resize(5);
   expect(app.telemetry.shown).toBe(0);
   done();
   await app.settled();

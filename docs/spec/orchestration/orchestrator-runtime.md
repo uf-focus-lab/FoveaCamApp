@@ -111,9 +111,8 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
    What a visit says after that, `telemetry`, `setState` or `fail`, is dropped; the reason of a
    `fail` still goes to the log and the error tray.
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
-   listed so. Capture and recording keep their own refusals. `settings` are the commands that only
-   write contract state: they are taken while the app opens too, and the visit's `watch` applies
-   them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the app opened holds once it is ready.
+   listed so. Capture and recording keep their own refusals. A
+   [patch](orchestrator-protocol.md#patch) is taken while the app opens too, and the visit's `watch` applies it; what was written while the app opened holds once it is ready.
    **An app that loads or derives state while it opens calls `rig.watch` first**: its watchers then take every
    write at once, so what the opening sets does not undo an edit (MirrorLink).
    A capture keeps raw stacks, or what the `shot` of `rig.files` gives it, such as the mirror poses.
@@ -136,7 +135,6 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | The app gives | |
 |---|---|
 | `open` | Runs the visit: takes `rig`, returns the visit below, or null |
-| `settings` | The commands that only write contract state |
 | `steps` | Its own opening steps, after the cameras'; an app that opens at once shows none |
 | `expose`, `moves` | What it offers peers, and which of that moves the mirrors |
 

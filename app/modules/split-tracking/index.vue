@@ -146,10 +146,7 @@ const TRACKER_OPTIONS: readonly SingleSelectOption<"hybrid" | "kcf">[] = [
   { value: "hybrid", label: "Hybrid", hint: "KCF fast path + template re-lock" },
   { value: "kcf", label: "KCF", hint: "single correlation-filter tracker" },
 ];
-const trackerType = computed<"hybrid" | "kcf">({
-  get: () => state.tracker_type,
-  set: (v) => void session.call("setTrackerType", { type: v }),
-});
+const trackerType = usePatched(() => state.tracker_type, (v) => session.patch({ tracker_type: v }));
 
 // Square tile: one field driving both w and h, clamped to the tracker limits.
 const tileSize = usePatched(() => state.tile.w, (v) => {

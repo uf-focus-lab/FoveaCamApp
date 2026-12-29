@@ -6,7 +6,7 @@
 //
 // Small, Vue-free primitives shared by the marker-calibration sessions (calibrate-
 // extrinsic, -drift, -distortion): the L/C/R MarkerTracker triple, the detection overlay,
-// onDetection wiring, teardown, and setTargetId retarget. A toolkit, not a session
+// onDetection wiring, teardown, and retargeting. A toolkit, not a session
 // framework (fovea-pipeline.ts discipline) — each session still owns its own data /
 // actuation / taps; these helpers only remove the boilerplate that could drift on marker
 // id, detector dictionary, or fovea scale.
@@ -92,8 +92,7 @@ export function stopTriple(trackers: Roles<Tracker> | null): null {
   return null;
 }
 
-/** Retarget one live tracker to a new marker id (the tracker-side half of a
- *  `setTargetId` command; the session still owns its typed `targetId` state). */
+/** Retarget one live tracker to a new marker id ; the session owns its `targetId` state. */
 export function retarget(trackers: Roles<Tracker> | null, role: Role, id: number): void {
   if (trackers) trackers[role].targetId = id;
 }
