@@ -418,8 +418,60 @@ void servoAfterStop(Rig &rig, Report &report, bool stale) {
     rig.world.link().hostAlive();
   }
   report.expect(!moves("host back", 500 * MS), "it moves without a command");
+  if (stale)
+    s.stopSeen();
   s.linkSetpoint(BOTH, servo.port);
   report.expect(moves("linked anew", 300 * MS), "a new link moves nothing");
+}
+
+// The host is back, and its overdue timers send before it handles the fault:
+// nothing moves, then or once it has. The next command does.
+void sendsBeforeTheStopIsSeen(Rig &rig, Report &report) {
+  constexpr uint8_t BOTH = LEFT | RIGHT;
+  Motion::Stream &s = rig.stream();
+  rig.responsive = false;
+  rig.world.runUntil([&] { return !rig.faults.empty(); }, 3 * SEC);
+  report.expect(!rig.faults.empty() && rig.faults[0].kind == "hostStale" && rig.faults[0].stop, "no hostStale fault");
+  rig.world.run(200 * MS);
+  uint32_t sent = 0;
+  rig.world.relay = [&](const Frame &f) {
+    sent += f.toController && f.segments;
+    return Fate::Pass;
+  };
+  rig.responsive = true;
+  s.hostAlive();
+  rig.world.link().hostAlive();
+
+  Aim aims[2];
+  aims[0].target = aims[1].target = Target::volts({20, 0});
+  Program scans[2];
+  for (Program &p : scans) {
+    p.kind = Program::Kind::Scan;
+    p.aim = aims[0];
+    p.shape = ring(20'000, 0.1 * DEG);
+  }
+  VisitRequest visit;
+  visit.eyes = BOTH;
+  visit.aim = aims[0];
+  visit.dwellUs = 2000;
+  Servo servo;
+  s.linkSetpoint(BOTH, servo.port);
+  for (int i = 0; i < 10; i++) {
+    report.expect(s.follow(BOTH, aims).superseded, "a follow is taken");
+    report.expect(s.scan(BOTH, scans).superseded, "a scan is taken");
+    report.expect(s.visits({visit}, true).superseded, "a tour is taken");
+    servo.send({20, 0}, rig.now());
+    rig.world.run(33 * MS);
+  }
+  const uint32_t before = sent;
+  s.stopSeen();
+  servo.send({20, 0}, rig.now());
+  rig.world.run(300 * MS);
+  report.say("%u segment packets before the stop is seen, %u after", before, sent - before);
+  report.expect(!sent, "it moves without a command");
+  report.expect(!s.follow(BOTH, aims).superseded, "a command is refused");
+  rig.world.run(300 * MS);
+  report.expect(sent, "a command moves nothing");
 }
 
 // A servo and a link for each eye, as the apps have them: halting one eye ends
@@ -457,6 +509,7 @@ void addLateSetpoints(std::vector<Scenario> &out) {
     out.push_back({std::string("servo/halt-") + (eye == LEFT ? "L" : "R"), {}, [eye](Rig &rig, Report &report) { oneServoHalted(rig, report, eye); }});
   for (const bool stale : {false, true})
     out.push_back({std::string("servo/") + (stale ? "host-stale" : "halt"), {}, [stale](Rig &rig, Report &report) { servoAfterStop(rig, report, stale); }});
+  out.push_back({"servo/host-stale-unseen", {}, sendsBeforeTheStopIsSeen});
   for (const bool hold : {false, true})
     for (const auto &[name, eyes] : {std::pair("both", uint8_t(LEFT | RIGHT)), std::pair("left", LEFT)})
       for (const int step : {0, 1, 2})

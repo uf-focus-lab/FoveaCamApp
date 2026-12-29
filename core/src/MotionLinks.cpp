@@ -87,6 +87,8 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
                              [eyes, last, granted](Stream &s, const Setpoint::Ptr &p) {
                                // Claimed first: a halt in between supersedes it.
                                const Claim claim = s.joining(eyes);
+                               if (s.stopUnseen_)
+                                 return;
                                for (int e = 0; e < 2; e++)
                                  if (eyes & (1 << e) && s.revoked_[e] != granted[e])
                                    return;

@@ -292,7 +292,7 @@ std::optional<Refusal> Stream::request(const Claim &claim, uint8_t together, con
                                        const std::function<void(uint8_t)> &accept) {
   constexpr Refusal superseded{Fault::None, -1, -1, true};
   const auto eyesLeft = [&]() -> uint8_t {
-    const uint8_t eyes = current(claim);
+    const uint8_t eyes = stopUnseen_ ? 0 : current(claim);
     return (eyes & together) == together ? eyes : 0;
   };
   for (;;) {

@@ -466,14 +466,14 @@ void Stream::Planner::hostGate(int64_t nowNs) {
 }
 
 void Stream::Planner::stopBoth(const char *kind, const std::string &why) {
-  const auto stop = [&] {
-    halts.halt(LEFT | RIGHT, s.stop(LEFT | RIGHT));
-  };
-  // Before the fault, for whoever hears it asks for the shortfall; after it,
-  // for what was asked by one who had not heard.
-  stop();
-  fault(kind, -1, why);
-  stop();
+  // In this order a request either claimed before the stop or finds it unseen.
+  s.stopUnseen_ = true;
+  halts.halt(LEFT | RIGHT, s.stop(LEFT | RIGHT));
+  FaultRecord rec;
+  rec.kind = kind;
+  rec.detail = why;
+  rec.stop = true;
+  report(std::move(rec));
 }
 
 void Stream::Planner::timeDue() {
