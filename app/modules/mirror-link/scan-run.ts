@@ -10,7 +10,7 @@ import type { Point2d } from "core/Geometry";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { TriggeredTiming } from "@lib/camera-timing";
 import { EYES, type Eye } from "@lib/eyes";
-import { isHalt, MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { isHalt, LINK_LOST, MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { errorLine } from "@lib/util/errors";
 import type { CalibratedTriple } from "@orchestrator/calibration";
@@ -186,7 +186,7 @@ export function createScanRun(deps: ScanRunDeps) {
       stopWaiting?.();
       const stop = plannerStop(fault);
       const status: MotionStatus = stop ? { kind: "waiting", fault: stop }
-        : { kind: fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped", detail: fault.detail };
+        : { kind: "halted", detail: fault.kind === "closed" ? LINK_LOST : fault.detail };
       void queue(() => abortScanNow(fault.detail, status, () => !!motion()?.halted));
       return;
     }

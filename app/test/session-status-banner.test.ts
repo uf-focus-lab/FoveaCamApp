@@ -16,9 +16,9 @@ it("offers a retry beside the reason of a failed opening alone", async () => {
   expect(await render()).not.toContain("button");
   Object.assign(status, { error: "no lens", reopen: false });
   expect(await render()).toContain("no lens");
-  expect(await render()).not.toContain("button");
+  expect(await render()).not.toContain('title="Retry"');
   Object.assign(status, { reopen: true });
   const html = await render();
   expect(html).toContain('title="Retry"');
-  expect(html.match(/<button/g)).toHaveLength(1);
+  expect(html.match(/<button/g)).toHaveLength(2);
 });

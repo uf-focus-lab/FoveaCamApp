@@ -4,7 +4,7 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
-import { computed, effectScope, shallowRef, watch } from "vue";
+import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import { reopenSession, useSessionStatus } from "@lib/orchestrator/client";
 import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
@@ -12,6 +12,8 @@ import UiButton from "@src/ui/UiButton.vue";
 const props = defineProps<{ name: string | null | undefined }>();
 const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
 const error = computed(() => status.value?.error ?? null);
+const closed = ref(false);
+watch(error, () => { closed.value = false; });
 
 watch(
   () => props.name,
@@ -25,9 +27,12 @@ watch(
 </script>
 
 <template>
-  <div v-if="error" class="session-error ui-controls">
+  <div v-if="error && !closed" class="session-error ui-controls native-controls">
     <span role="alert">{{ error }}</span>
-    <UiButton v-if="name && status?.reopen" class="retry" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" @click="reopenSession(name)" />
+    <div class="actions">
+      <UiButton v-if="name && status?.reopen" icon="refresh" variant="quiet" title="Retry" aria-label="Retry" @click="reopenSession(name)" />
+      <UiButton icon="close" variant="quiet" title="Close" aria-label="Close" @click="closed = true" />
+    </div>
   </div>
 </template>
 
@@ -38,13 +43,12 @@ watch(
   /* Above the spin-up progress overlay (z-index 20) so a failed spin-up's reason stays legible. */
   position: absolute;
   z-index: 21;
-  /* Over the page, which stays where it is and takes every press but Retry's. */
+  /* Over the page, which stays where it is. */
   inset: 0.5em 0 auto;
   margin-inline: auto;
   inline-size: fit-content;
-  pointer-events: none;
-  max-width: calc(60ch + 48px);
-  padding: 0.5em calc(24px + 1ch);
+  max-width: calc(60ch + 96px);
+  padding: 0.5em calc(48px + 1ch);
   border-radius: 0.5em;
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);
@@ -53,12 +57,12 @@ watch(
   font-size: 0.9em;
 }
 
-/* Out of the flow: the reason stays where it is, with the button or without. */
-.session-error .retry {
+/* Out of the flow: the reason stays where it is, with Retry or without. */
+.actions {
   position: absolute;
   inset-block: 0;
   inset-inline-end: 0.5ch;
-  margin-block: auto;
-  pointer-events: auto;
+  display: flex;
+  align-items: center;
 }
 </style>

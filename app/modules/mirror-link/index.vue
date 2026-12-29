@@ -523,7 +523,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
 const wideStalled = useStalled(() => telemetry.ready, () => surface.framesOf(frameC.value));
 const scanStatus = computed(() => {
   const summary = scanSummary.value;
-  if (wideStalled.value && !telemetry.stream_faults.C)
+  if (wideStalled.value && !telemetry.stream_faults.C && summary.tone !== "fault")
     return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames\n${summary.title}` };
   return summary;
 });

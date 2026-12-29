@@ -367,7 +367,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
         <span class="value depth">{{ depthText }} m</span>
         <div class="state">
           <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
-          <span class="status" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
+          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
                the propagated flag, NOT the programmatic-only PID slot. -->

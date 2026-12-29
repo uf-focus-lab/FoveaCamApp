@@ -422,6 +422,7 @@ async function openVisit(
     },
     halted: (on) => {
       if (on) pose.tracked = false, scan.halted();
+      else scan.showHalt(null);
       vergence.sync();
     },
     showHalt: scan.showHalt,

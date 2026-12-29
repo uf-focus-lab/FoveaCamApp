@@ -14,7 +14,7 @@ import { createTriggerSync } from "@orchestrator/trigger-sync";
 const lease = { camera: { exposure: 1000, frame_rate_range: { max: 100 }, getFeature: () => "" } };
 
 it.each([
-  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled."],
+  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled"],
   [{ source: "actuation", kind: "halted", detail: "off" }, "controller or camera pair detached"],
 ])("a fault that ends the programs (%o) disengages at once, and a woken eye engages anew", async (fault, reason) => {
   const listeners = new Set<(fault: LeaseFault) => void>(), stopped = vi.fn(), published: Record<string, unknown> = {};

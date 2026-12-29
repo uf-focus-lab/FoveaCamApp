@@ -32,7 +32,7 @@ export const WAITING_LINK = "Waiting since the controller disconnected";
 
 /** The planner stopped the mirrors by itself with `fault`, and no command came yet. */
 export const stoppedTitle = (fault: string) =>
-  `Stopped: ${fault === "hostStale" ? "the app stalled" : STREAM_FAULT[fault]?.text ?? fault}.`;
+  `Stopped: ${fault === "hostStale" ? "the app stalled" : STREAM_FAULT[fault]?.text ?? fault}`;
 
 export type StatusView = {
   /** `decide`: it waits for the operator, and nothing failed. */
