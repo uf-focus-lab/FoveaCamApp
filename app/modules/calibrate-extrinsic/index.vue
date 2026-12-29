@@ -386,7 +386,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
         </div>
       </div>
     </template>
-    <NavBack class="ui-controls native-controls" title="Back to Calibration" @back="session.call('setStep', { step: 'CAL' })">
+    <NavBack title="Back to Calibration" @back="session.call('setStep', { step: 'CAL' })">
       <div style="flex-grow: 1"></div>
       <UiButton :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">Preview Results</UiButton>
       <!-- Never saveable without a successful fit over captured
@@ -431,7 +431,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
         <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" aria-label="Right mirror position" />
       </MirrorPad>
     </div>
-    <NavBack class="ui-controls native-controls" title="Back to Summarize" @back="session.call('setStep', { step: 'FIN' })">
+    <NavBack title="Back to Summarize" @back="session.call('setStep', { step: 'FIN' })">
       <div style="flex-grow: 1"></div>
       <UiButton variant="primary" :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</UiButton>
       <PendingWrites :count="pendingWrites" />

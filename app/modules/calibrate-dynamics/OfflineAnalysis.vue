@@ -224,7 +224,7 @@ function download(data: unknown, name: string) {
       <UiSegmented :model-value="eye" :options="eyes" label="Fovea" @update:model-value="switchEye"
         :title="counterpart < 0 ? 'One eye recorded this exposure. Select another from the list.' : 'Same exposure on the other eye'" />
       <div class="row visits">
-        <UiButton icon="chevron-right" class="prev" title="Previous exposure" aria-label="Previous exposure" :disabled="ordinal === 0"
+        <UiButton icon="chevron-left" title="Previous exposure" aria-label="Previous exposure" :disabled="ordinal === 0"
           @click="index = frames[ordinal - 1]" />
         <select v-model="index" aria-label="Recorded exposure">
           <option v-for="(f, i) in source.frames" :key="i" :value="i">
@@ -277,7 +277,7 @@ function download(data: unknown, name: string) {
         </div>
         <div class="row readout">
           <template v-if="selected">
-            <UiButton icon="chevron-right" class="prev" title="Previous spot" aria-label="Previous spot" :disabled="!probe" @click="probe--" />
+            <UiButton icon="chevron-left" title="Previous spot" aria-label="Previous spot" :disabled="!probe" @click="probe--" />
             <input type="range" aria-label="Spot" v-model.number="probe" min="0" :max="samples.length - 1" step="1" />
             <UiButton icon="chevron-right" title="Next spot" aria-label="Next spot" :disabled="probe >= samples.length - 1" @click="probe++" />
             <output>{{ probe + 1 }} / {{ samples.length }}</output>
@@ -359,7 +359,6 @@ function download(data: unknown, name: string) {
 .visits { gap: 4px; }
 select { background: var(--bg-elevated); color: inherit; border: 1px solid var(--ui-border); border-radius: 4px;
   height: 24px; padding: 0 6px; font: inherit; max-width: 230px; }
-.prev :deep(svg) { transform: rotate(180deg); }
 .workspace { display: grid; grid-template-columns: minmax(440px, 1.15fr) minmax(370px, 1fr); gap: 18px; }
 .capture { display: flex; flex-direction: column; min-width: 0; }
 .caption { height: 26px; }

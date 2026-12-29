@@ -177,7 +177,7 @@ in the app shares that green.
   1. **FontAwesome** (`@fortawesome/vue-fontawesome`): `faCircle`, `faXmark`, `faSave`,
      `faTrash`, `faExpand`, `faCamera`, `faTelevision`, `faChartLine` — the "real" icon set,
      used in title bars, record/save controls, stream expand.
-  2. **Hand-rolled inline SVG**: `NavBack.vue` arrow, `ErrorBoundary.vue` warning circle,
+  2. **Hand-rolled inline SVG**: `ErrorBoundary.vue` warning circle,
      `Loading.vue` 7-dot spinner.
   3. **HTML entities / glyphs**: ProgressMonitor `&#10003;` (✓ done), `&#9203;` (⏳ pending),
      `&times;` dismiss (`ProgressMonitor.vue:26,33,34`); TitleBar connector `-`.
@@ -230,7 +230,7 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 | `RangeSelect` / `RangeSlider` | Numeric range input | See [shared UI](./shared-ui.md) for the slider contract | `color` | `components/RangeSelect` and shared `app/src/ui/RangeSlider.vue` |
 | `Matrix` | numeric matrix table | `mat, round` | `#ccc`/`#eee` borders (hardcoded) | monospace right-aligned cells |
 | `PosPad` | 2D XY pad (voltage/angle), drag | `pos, color, unit, lim, digits, step` | `color` | `UiPosView` of the library |
-| `NavBack` | back arrow bar | slot; `back` event | `#fff3` hover | hand-rolled button + SVG |
+| `NavBack` | back arrow bar | slot; `back` event | `UiButton`, quiet | |
 | `TitleBar` | window chrome + actions slot + overlay host | `title, subtitle, homeButton` | `#111`/`#333`/`#08c` | fullscreen-aware; drag regions |
 | `ProgressMonitor` | spin-up step overlay | `items`; `close` event | dimmed/bright/`#4caf50` | **the standing progress vocabulary lives here only** |
 | `RecordButton` + `RecordControls` | record toggle + destination popup | via `current_recording` | `#080`/`#a00` action buttons | `button.action` CSS **duplicated verbatim** with `SaveControls` |
@@ -343,7 +343,7 @@ recognizable "error" identity.
    ≥5 peers) — no shared `SplitView`.
 7. Title-bar icon-button CSS re-implemented in `AppWindow.vue:155` with a comment admitting
    it mirrors `Overlay.vue`'s `.overlay-toggle`.
-8. ≥8 independent `<button>` styles: ConfigEntry deep-button, NavBack, RecordControls/
+8. ≥8 independent `<button>` styles: ConfigEntry deep-button, RecordControls/
    SaveControls `.action`, ProgressMonitor `.dismiss`, ErrorBoundary `.primary`,
    RecordButton `.record-toggle`, FrameView `.fullscreen`, TitleBar `.home-button`,
    calibrate-intrinsic/extrinsic module buttons. **No `<Button>` component exists.**

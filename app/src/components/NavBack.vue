@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import ElementSize from "@lib/element-size";
 import { useTemplateRef } from "vue";
+import UiButton from "@src/ui/UiButton.vue";
+import "@src/ui/native-controls.css";
 
 withDefaults(defineProps<{ title?: string }>(), { title: "Back" });
 const emit = defineEmits<{
@@ -11,20 +13,8 @@ const size = new ElementSize(bar);
 </script>
 
 <template>
-    <div class="nav-back" ref="nav-back">
-        <button type="button" class="nav-back-button" :title="title" :aria-label="title" @click="emit('back')">
-            <svg
-                viewBox="0 0 32 32"
-                style="width: 1em; height: 1em"
-                aria-hidden="true"
-            >
-                <path
-                    d="M4 16h24M16 4l-12 12 12 12"
-                    stroke="currentColor"
-                    stroke-width="4"
-                />
-            </svg>
-        </button>
+    <div class="nav-back ui-controls native-controls" ref="nav-back">
+        <UiButton class="nav-back-button" icon="chevron-left" variant="quiet" :title="title" :aria-label="title" @click="emit('back')" />
         <slot></slot>
     </div>
 </template>
@@ -46,20 +36,10 @@ const size = new ElementSize(bar);
     & > :deep(*) {
         margin: 0.5em 1em;
     }
-    .nav-back-button {
-        background: none;
-        border: none;
-        color: inherit;
-        cursor: pointer;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        font-size: inherit;
-        padding: 1em;
+    & > .nav-back-button {
+        height: 100%;
+        inline-size: 3em;
         margin: 0;
-        &:hover {
-            background-color: var(--tint-3);
-        }
     }
 }
 </style>
