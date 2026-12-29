@@ -125,7 +125,9 @@ function key(e: KeyboardEvent) {
 }
 .streams {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  /* The pictures keep their size, or what the controls leave them; both stand at the top. */
+  grid-template-rows: minmax(0, auto) auto;
+  align-content: start;
   grid-auto-flow: column;
   gap: 8px 16px;
   min-block-size: 0;
@@ -135,7 +137,9 @@ function key(e: KeyboardEvent) {
 .cell {
   position: relative;
   display: grid;
-  place-items: center;
+  place-items: start center;
+  align-self: stretch;
+  aspect-ratio: 4 / 3;
   min-block-size: 0;
   min-inline-size: 0;
   margin-block-start: max(28px, 1.8em);
