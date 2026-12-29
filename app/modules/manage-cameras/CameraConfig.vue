@@ -784,6 +784,7 @@ input.value {
   .ui-button { flex: 1; }
 }
 
+.options .ui-button { font-size: 0.8em; }
 .label { display: inline-flex; align-items: center; gap: 0.6ch; }
 .hidden { visibility: hidden; }
 

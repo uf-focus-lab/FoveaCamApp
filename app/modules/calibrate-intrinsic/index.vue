@@ -265,7 +265,7 @@ button { font: inherit; }
   gap: 1em;
   padding: 2em;
 }
-.refresh { align-self: flex-end; flex: none; }
+.refresh { align-self: flex-end; flex: none; font-size: 0.8em; }
 .pattern {
   display: flex;
   align-items: center;
