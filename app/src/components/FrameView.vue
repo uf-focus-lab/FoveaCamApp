@@ -242,7 +242,7 @@ const overlayEntries = computed(() => {
 
 const style = computed<StyleValue>(() => {
   const ret: StyleValue = {
-    marginTop: props.flush ? 0 : "1.6em",
+    marginTop: props.flush ? 0 : "max(24px, 1.6em)",
     fontSize: `min(1.2em, ${size.width / 20}px)`,
     "--theme": props.theme,
   };
@@ -427,12 +427,12 @@ function mouseEdge(point: FramePointer | null) {
 
   .title {
     position: absolute;
-    left: 0;
-    right: 0;
+    // As wide as the column of a picture narrower than it.
+    inset-inline: calc(var(--title-outset, 0px) * -1);
     bottom: 100%;
     height: 2em;
     line-height: 2em;
-    font-size: 0.8em;
+    font-size: max(12px, 0.8em);
     text-align: left;
     color: gray;
     user-select: none;

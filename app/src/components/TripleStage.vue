@@ -34,10 +34,11 @@ function observe(el: unknown) {
 }
 function fit(role: Role) {
   const cell = cells[role];
-  if (!cell) return { width: "0px", height: "0px" };
+  if (!cell) return { flush: true, width: "0px", height: "0px" };
   const [h, w] = props.streams[role]?.shape ?? [3, 4];
   const scale = Math.min(cell.width / w, cell.height / h);
-  return { width: `${Math.floor(w * scale)}px`, height: `${Math.floor(h * scale)}px` };
+  const width = Math.floor(w * scale);
+  return { flush: true, width: `${width}px`, height: `${Math.floor(h * scale)}px`, style: { "--title-outset": `${(cell.width - width) / 2}px` } };
 }
 
 const MIN = 64, STEP = 16;
@@ -137,7 +138,7 @@ function key(e: KeyboardEvent) {
   place-items: center;
   min-block-size: 0;
   min-inline-size: 0;
-  margin-block-start: 1.8em;
+  margin-block-start: max(28px, 1.8em);
 }
 .under {
   align-self: start;
