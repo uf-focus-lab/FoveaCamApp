@@ -252,8 +252,7 @@ const captureMode = computed<"freerun" | "trigger">({
   set: (v) => (state.trigger_sync = v === "trigger"),
 });
 // Intent ≠ effect while waiting: the ACTIVE option tints warn; the status line
-// stays compact — the blocked DETAIL goes to the title-bar tray as a warning
-// (published by the session on each reason transition).
+// stays compact — the blocked DETAIL is its title.
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
@@ -479,9 +478,8 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
         <!-- Intent selector — ALWAYS enabled (the session gates engagement) —
              the Tracker Type segmented idiom. While intent is on but not
              engaged the ACTIVE option tints warn (intent ≠ effect cue) and
-             the blocked DETAIL rides the title-bar tray as a warning; the
-             always-rendered Status row stays compact (text swaps only,
-             layout-stable). -->
+             the always-rendered Status row stays compact (text swaps only,
+             layout-stable), the blocked DETAIL its title. -->
         <SingleSelect
           v-model="captureMode"
           :options="CAPTURE_OPTIONS"
@@ -805,7 +803,7 @@ const statusText = computed(() => telemetry.fault ? isHalt(telemetry.fault) ? te
     margin: 0.35em 0;
 
     // Intent on, not engaged — the selected option itself shows intent ≠
-    // effect (warn outline; the blocked detail rides the title-bar tray).
+    // effect (warn outline; the blocked detail is the status title).
     &.pending :deep(.option.active) {
       border-color: var(--warn);
       background: color-mix(in srgb, var(--warn) 14%, transparent);

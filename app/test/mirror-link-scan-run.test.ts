@@ -332,6 +332,7 @@ it.each([
   expect(run.settling).toBe(true);
   await fault(ends);
   expect([run.active, run.settling, telemetry.scan_blocked.title]).toEqual([false, false, title]);
+  expect(reports).toEqual([]);
 });
 
 it("a command while the cameras are restored after a halt leaves no reason on screen", async () => {
@@ -340,6 +341,7 @@ it("a command while the cameras are restored after a halt leaves no reason on sc
   during["restore cameras"] = () => { is.halted = false; };
   await fault(HALT);
   expect([run.active, telemetry.scan_blocked]).toEqual([false, null]);
+  expect(reports).toEqual([HALT.detail]);
 });
 
 // What a recording is told: the revision of the settings each eye flies, null while an edit is under way.

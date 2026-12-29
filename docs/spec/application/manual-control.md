@@ -94,8 +94,8 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
   repeating exposure went with them. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
   the achieved Hz on ≥1 s maturity windows.
 - **Telemetry** (`telemetry.trigger`, non-null exactly while engaged) publishes on the pose tick.
-  `trigger_blocked` is published on TRANSITIONS only + duplicated to the title-bar tray as a
-  warning (`report("trigger-sync", …, "warning")`).
+  `trigger_blocked` is published on TRANSITIONS only, as the title of the capture status; only an engage that
+  fails also goes to the title-bar tray, as a warning.
 - **Retry & teardown**: while intent is on but not engaged, the pose tick retries engagement
   (preconditions are lazy). On idle / `trigger_sync` flip-off, the session stops the exposures,
   then reverts the hardware trigger while the camera leases are live.

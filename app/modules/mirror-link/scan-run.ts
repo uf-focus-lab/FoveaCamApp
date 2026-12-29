@@ -442,7 +442,7 @@ export function createScanRun(deps: ScanRunDeps) {
     if (!scanActive) return;
     await stopScanNow();
     if (holds()) publishScanBlocked(status);
-    report("mirror-link", reason, "warning");
+    else report("mirror-link", reason, "warning");
   }
 
   /** Watch for missing exposures. */

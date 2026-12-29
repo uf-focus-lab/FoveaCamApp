@@ -59,7 +59,7 @@ Per eye the way to the mirror is native: tracker → `servo` → `mirror-out` �
 The session arms the servo (`run`), lets its `mirror-out` aim the eye (`MotionSession.drive`)
 and shows what a tap of the servo reports; it never sends a servo's aim itself. Aims wait for
 the calibration, and the last one is sent again after a reconnect. No controller / no calibration →
-`state.blocked` (tray-style reason). `telemetry.volt` is the modelled mirror
+`telemetry.blocked`. `telemetry.volt` is the modelled mirror
 pose, published every telemetry tick.
 
 ### Visual servo {#visual-servo}

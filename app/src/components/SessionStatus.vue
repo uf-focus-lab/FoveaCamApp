@@ -60,9 +60,8 @@ watch(
   font-size: 0.9em;
 }
 
-/* Its glyph alone, which opens it again. */
+/* Its glyph alone, where the bar was, which opens it again. */
 .closed {
-  margin-inline: auto 0.5em;
   padding: 0;
 }
 

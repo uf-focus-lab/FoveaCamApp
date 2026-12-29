@@ -121,11 +121,10 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   const reported = new Set<string>();
   const queue = createTriggerOpChain(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
 
-  function publishBlocked(reason: string | null, warn = true): void {
+  function publishBlocked(reason: string | null): void {
     if (reason === blocked) return;
     blocked = reason;
     opts.publish({ trigger_blocked: reason });
-    if (reason && warn) report("trigger-sync", reason, "warning");
   }
 
   function publishTelemetry(): void {
@@ -141,7 +140,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     });
   }
 
-  function stop(reason: string | null = null, warn = true): Promise<void> {
+  function stop(reason: string | null = null): Promise<void> {
     generation++;
     // Stop exposures before reconfiguring the cameras. The operation queue
     // holds the original leases until their free-run mode is restored.
@@ -155,7 +154,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         await timeSpan("trigger-sync.disengage", () => restore(old.triple), { reason });
         opts.publish({ trigger: null });
       }
-      publishBlocked(opts.intent() ? reason : null, warn);
+      publishBlocked(opts.intent() ? reason : null);
     });
   }
 
@@ -183,7 +182,9 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       }, meta);
     } catch (error) {
       await restore(triple);
-      publishBlocked(engageFailureReason(error));
+      const reason = engageFailureReason(error);
+      if (reason !== blocked) report("trigger-sync", reason, "warning");
+      publishBlocked(reason);
       return;
     }
     if (attempt !== generation || !active || !opts.intent() ||
@@ -210,7 +211,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       if (!tripped) return;
       faulted = true;
       report("trigger-sync", triggerFaultMessage(tripped), "error");
-      void stop(triggerFaultBlocked(tripped), false);
+      void stop(triggerFaultBlocked(tripped));
     };
     const onExposure = motion.onExposure(record => {
       if (!live || !record.cameras.some(camera => camera === "L" || camera === "R")) return;
@@ -228,12 +229,12 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       } else failed(record.status === "Timeout" ? "timeout" : "reject", `Exposure ${record.status}`);
     });
     const onFault = motion.onFault(f => {
-      if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
+      if (endsPrograms(f)) {
+        // The repeating exposure went with the programs.
+        const cause = plannerStop(f);
+        if (!faulted) void stop(cause ? stoppedTitle(cause) : DETACHED);
+      } else if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
         failed("reject", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
-      if (!endsPrograms(f) || faulted) return;
-      // The repeating exposure went with the programs.
-      const cause = plannerStop(f);
-      void stop(cause ? stoppedTitle(cause) : DETACHED, !cause);
     });
     const request = () => frameRequestFromBudget(live?.budget ?? budget, triple.settleTimeUs);
     const refresh = () => {

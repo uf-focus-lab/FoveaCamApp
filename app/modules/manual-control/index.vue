@@ -178,7 +178,7 @@ const captureMode = computed<"freerun" | "trigger">({
   set: (v) => (state.trigger_sync = v === "trigger"),
 });
 // Intent ≠ effect while waiting: the ACTIVE option tints warn; the status line
-// stays compact — the blocked DETAIL rides the title-bar tray as a warning.
+// stays compact — the blocked DETAIL is its title.
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
@@ -499,8 +499,8 @@ window.addEventListener("keydown", (e) => {
           <!-- Capture Mode (spec §trigger-sync): intent selector — ALWAYS
                enabled (the session gates engagement). While intent is on but not
                engaged the ACTIVE option tints warn (intent ≠ effect cue) and the
-               blocked DETAIL rides the title-bar tray as a warning; the
-               always-rendered Status row stays compact (text swaps only). -->
+               always-rendered Status row stays compact (text swaps only), the
+               blocked DETAIL its title. -->
           <div class="capture-mode">
             <span class="label">Capture Mode</span>
             <SingleSelect
@@ -663,7 +663,7 @@ window.addEventListener("keydown", (e) => {
 
   .capture-select {
     // Intent on, not engaged — the selected option shows intent ≠ effect
-    // (warn outline; the blocked detail rides the title-bar tray).
+    // (warn outline; the blocked detail is the status title).
     &.pending :deep(.option.active) {
       border-color: var(--warn);
       background: color-mix(in srgb, var(--warn) 14%, transparent);

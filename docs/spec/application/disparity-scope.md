@@ -384,11 +384,10 @@ non-null exactly while engaged; `trigger_blocked` is null when engaged or when i
 is off.
 
 `trigger_blocked` publishes on TRANSITIONS only (the retry tick re-evaluates every
-interval; the UI needs edges, not spam), and each new non-null reason is ALSO reported
-to the title-bar error tray at the "warning" level (`report("trigger-sync", reason,
-"warning")` — the diagnostics `ReportLevel` added for this): the drawer keeps only the
-warn-tinted mode selector + a compact "free-run — waiting" status, the tray carries the
-detail. Tray warnings coalesce BY SCOPE (one "trigger-sync" row tracking the latest
+interval; the UI needs edges, not spam): the drawer shows the warn-tinted mode selector
+and a compact "free-run — waiting" status with the reason as its title. Only an engage
+that fails, and a refused or missed exposure, also go to the title-bar error tray, as
+warnings (`report("trigger-sync", reason, "warning")`). Tray warnings coalesce BY SCOPE (one "trigger-sync" row tracking the latest
 reason) — a flapping precondition or a varying engage-failure message must never flood
 the 50-row ring, which is exactly the failing-rig case the tray exists for; errors keep
 exact-match event coalescing and sort above warnings. The transition latch resets when

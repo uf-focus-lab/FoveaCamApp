@@ -83,10 +83,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
   const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
 
-  const motionStatus = createLeaseStatus("split-tracking", blocked => {
-    s.telemetry({ blocked });
-    if (blocked) report("split-tracking", blocked.title, "warning");
-  });
+  const motionStatus = createLeaseStatus("split-tracking", blocked => s.telemetry({ blocked }));
   const publishBlocked = motionStatus.set;
   /** A lost target or a missing calibration clears once this eye servos again. */
   function clearEyeBlock(eye: Eye): void {

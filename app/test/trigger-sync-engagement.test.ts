@@ -8,7 +8,8 @@ vi.mock("@orchestrator/camera-trigger", () => ({
 }));
 vi.mock("@orchestrator/camera", () => ({ cameraConfigPath: () => ["cameras"] }));
 vi.mock("@orchestrator/store-hub", () => ({ subscribe: () => () => {} }));
-vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report: () => {} }));
+const report = vi.hoisted(() => vi.fn());
+vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report }));
 import { createTriggerSync } from "@orchestrator/trigger-sync";
 
 const lease = { camera: { exposure: 1000, frame_rate_range: { max: 100 }, getFeature: () => "" } };
@@ -32,6 +33,7 @@ it.each([
   expect(stopped).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(sync.engaged).toBe(false));
   expect(published).toMatchObject({ trigger: null, trigger_blocked: reason });
+  expect(report).not.toHaveBeenCalled();
   sync.tick();
   await vi.waitFor(() => expect(expose).toHaveBeenCalledTimes(2));
 });
