@@ -8,6 +8,8 @@ defineProps<{
   icon: string;
   /** The action, as the trigger tooltip and the confirm button label. */
   action: string;
+  /** The trigger tooltip, where the action alone says too little. */
+  title?: string;
   danger?: boolean;
   disabled?: boolean;
   /** The trigger tooltip while disabled. */
@@ -25,7 +27,7 @@ function confirm() {
 
 <template>
   <button ref="trigger" type="button" class="ui-control ui-button ui-button--quiet confirm-trigger"
-    :class="{ 'is-danger': danger }" :title="disabled && disabledReason ? disabledReason : action" :aria-label="action"
+    :class="{ 'is-danger': danger }" :title="disabled && disabledReason ? disabledReason : title ?? action" :aria-label="action"
     :disabled="disabled">
     <UiIcon :name="icon" />
   </button>

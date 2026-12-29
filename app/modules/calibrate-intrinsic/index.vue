@@ -24,15 +24,18 @@ import NoCameras from "@src/components/NoCameras.vue";
 import Badge from "@src/components/Badge.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import { makeMat } from "@lib/mat";
 import { DictionaryTypeSelector } from "./dictionary-selector";
 import type { PreDefinedDictionary } from "core/Vision";
 
 const session = useSession(calibrateIntrinsic, "calibrate-intrinsic");
-// Serial whose Reset is awaiting the two-step confirm (null = none).
-const confirmingReset = ref<string | null>(null);
 const { state, telemetry } = session;
 // Recording context: the title-bar RecordButton + Cmd/Ctrl-R record the
 // selected camera's raw sensor stream.
@@ -93,22 +96,17 @@ const pattern_h = computed<number>({
   get: () => state.pattern_size.height,
   set: (v) => (state.pattern_size = { ...state.pattern_size, height: v }),
 });
+/** Fewer views solve to plausible garbage. */
+const enough = computed(() => telemetry.sampleCount >= MIN_SOLVE_SAMPLES);
+const shortfall = computed(() => `Need ${MIN_SOLVE_SAMPLES} samples (${telemetry.sampleCount} captured)`);
 const pendingWrites = usePendingWrites();
 </script>
 
 <template>
   <NoCameras v-if="!state.activeSerial && !views.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
-  <div v-else-if="!state.activeSerial" class="items">
-    <div class="picker-head">
-      <h1 style="margin: 0; padding: 0">Select a camera to calibrate</h1>
-      <!-- Re-enumerate on demand so a camera plugged in after mount appears
-           (the list is otherwise populated once on mount). -->
-      <button class="refresh" title="Re-scan connected cameras" @click="session.call('refresh', undefined)">
-        Refresh
-      </button>
-    </div>
+  <div v-else-if="!state.activeSerial" class="items ui-controls native-controls">
+    <UiButton class="refresh" icon="refresh" title="Look for cameras again" @click="session.call('refresh', undefined)">Refresh</UiButton>
     <template v-for="v in views" :key="v.info.serial">
-      <div class="divider"></div>
       <div class="list-item">
         <div class="info">
           <h3 style="margin: 0; padding: 0">
@@ -130,9 +128,7 @@ const pendingWrites = usePendingWrites();
               RMS: {{ v.rms.toFixed(3) }} px
             </ConfigEntry>
           </template>
-          <template v-else>
-            <ConfigEntry style="color: var(--text-faint)">Camera not calibrated.</ConfigEntry>
-          </template>
+          <StateGlyph v-else state="idle" title="Not calibrated" />
         </div>
         <div class="actions">
           <button
@@ -147,44 +143,16 @@ const pendingWrites = usePendingWrites();
           >
             Calibrate (Marker)
           </button>
-          <!-- Two-step confirm: reset drops this camera's association and
-               HARD-DELETES an orphaned record — more destructive than the
-               Settings Discard (which trashes), so it must not fire on one
-               click, and the copy must say "permanently". -->
-          <!-- Enabled whenever ANY stored calibration exists — including a
-               CORRUPT record (calibrated_at set, fov null because the Undistort
-               rebuild failed), which is exactly the record one most needs to
-               reset. -->
-          <button
-            v-if="confirmingReset !== v.info.serial"
-            :disabled="!v.fov && !v.calibrated_at"
-            style="--theme: var(--danger)"
-            @click="confirmingReset = v.info.serial"
-          >
-            Reset
-          </button>
-          <template v-else>
-            <span class="reset-warn">
-              Permanently deletes this camera's calibration (cannot be undone;
-              records shared with other cameras keep their other bindings).
-            </span>
-            <button
-              style="--theme: var(--danger)"
-              @click="
-                ((confirmingReset = null),
-                session.call('resetCalibration', { serial: v.info.serial }))
-              "
-            >
-              Delete
-            </button>
-            <button @click="confirmingReset = null">Cancel</button>
-          </template>
+          <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
+          <ConfirmPopover icon="reset" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
+            title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
+            @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
         </div>
       </div>
     </template>
   </div>
 
-  <div v-else class="view">
+  <div v-else class="view ui-controls native-controls">
     <div class="left" style="flex-grow: 1; padding-top: 3em">
       <NavBack @back="session.call('deselect', undefined)">
         <span>{{ activeView?.info.vendor }} {{ activeView?.info.model }}</span>
@@ -211,13 +179,13 @@ const pendingWrites = usePendingWrites();
         />
       </StreamView>
       <template v-if="state.method === 'CHECKER'">
-        <ConfigEntry>
-          Pattern Size: W
-          <input v-model.lazy.number="pattern_w" style="width: 2ch" />
-          &times; H
-          <input v-model.lazy.number="pattern_h" style="width: 2ch" />
-          -&gt; {{ telemetry.detection?.points.length ?? 0 }} corners
-        </ConfigEntry>
+        <div class="pattern">
+          <span>Pattern Size: W</span>
+          <UiNumberField v-model="pattern_w" label="Pattern width, corners" :min="2" :max="99" :step="1" :digits="0" />
+          <span>&times; H</span>
+          <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="99" :step="1" :digits="0" />
+          <span class="corners">-&gt; {{ telemetry.detection?.points.length ?? 0 }} corners</span>
+        </div>
         <RangeSlider v-model.number="pattern_size_mm" :min="1" :max="50" :step="1" style="max-width: 40ch">
           <span>Pattern Size (mm)</span>
           <span>{{ pattern_size_mm.toFixed(2) }} mm</span>
@@ -238,14 +206,14 @@ const pendingWrites = usePendingWrites();
           <span>1 / {{ state.scale }}</span>
         </RangeSlider>
       </template>
-      <ConfigEntry v-if="activeView?.calibrated_at">
-        Calibrated At&nbsp;<span>{{ new Date(activeView.calibrated_at).toLocaleString() }}</span>
+      <ConfigEntry>
+        Calibrated At&nbsp;<span>{{ activeView?.calibrated_at ? new Date(activeView.calibrated_at).toLocaleString() : "—" }}</span>
       </ConfigEntry>
-      <ConfigEntry v-if="activeView?.fov">
-        FOV: X {{ degrees(activeView.fov.x) }}&deg;, Y {{ degrees(activeView.fov.y) }}&deg;
+      <ConfigEntry>
+        FOV&nbsp;<span>{{ activeView?.fov ? `X ${degrees(activeView.fov.x)}°, Y ${degrees(activeView.fov.y)}°` : "—" }}</span>
       </ConfigEntry>
-      <ConfigEntry v-if="telemetry.lastRms != null">
-        Last Solve RMS&nbsp;<span>{{ telemetry.lastRms.toFixed(3) }} px</span>
+      <ConfigEntry>
+        Last Solve RMS&nbsp;<span>{{ telemetry.lastRms != null ? `${telemetry.lastRms.toFixed(3)} px` : "—" }}</span>
       </ConfigEntry>
     </div>
     <div class="right">
@@ -262,26 +230,11 @@ const pendingWrites = usePendingWrites();
         </div>
       </div>
       <div class="buttons">
-        <button @click="session.call('capture', undefined)" :disabled="!telemetry.detection">Capture</button>
-        <!-- Gated on the shared minimum-sample floor: a 1–2 view solve persists
-             plausible garbage. The tooltip names the shortfall. -->
-        <button
-          @click="session.call('calibrateNow', undefined)"
-          :disabled="telemetry.sampleCount < MIN_SOLVE_SAMPLES || telemetry.busy"
-          :title="
-            telemetry.sampleCount < MIN_SOLVE_SAMPLES
-              ? `Need ${MIN_SOLVE_SAMPLES} samples (${telemetry.sampleCount} captured)`
-              : 'Solve and persist the intrinsic calibration'
-          "
-        >
-          {{
-            telemetry.busy
-              ? "Calibrating…"
-              : telemetry.sampleCount < MIN_SOLVE_SAMPLES
-                ? `Calibrate (${telemetry.sampleCount}/${MIN_SOLVE_SAMPLES})`
-                : "Calibrate"
-          }}
-        </button>
+        <span class="needed" :class="{ hidden: enough }" :title="shortfall">{{ telemetry.sampleCount }} / {{ MIN_SOLVE_SAMPLES }}</span>
+        <UiButton :disabled="!telemetry.detection" @click="session.call('capture', undefined)">Capture</UiButton>
+        <UiButton variant="primary" :disabled="!enough" :pending="telemetry.busy"
+          :title="enough ? 'Solve and persist the intrinsic calibration' : shortfall"
+          @click="session.call('calibrateNow', undefined)">Calibrate</UiButton>
         <PendingWrites class="pending" :count="pendingWrites" />
       </div>
     </div>
@@ -297,57 +250,33 @@ const pendingWrites = usePendingWrites();
 <style scoped lang="scss">
 button { font: inherit; }
 .none { margin: 20px; }
-.picker-head {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2ch;
-
-  .refresh {
-    padding: 0.4em 1em;
-    border-radius: 0.5em;
-    background: transparent;
-    color: var(--text-dim);
-    border: 1px solid var(--border-muted);
-    cursor: pointer;
-    &:hover {
-      color: var(--text);
-      border-color: var(--accent);
-      background: var(--tint-1);
-    }
-  }
-}
-
-.reset-warn {
-  color: var(--danger-text);
-  font-size: var(--fs-sm);
-  max-width: 22em;
-}
+.hidden { visibility: hidden; }
 
 .items {
   position: absolute;
-  top: 0;
-  left: 50%;
+  inset-block-start: 0;
+  inset-inline: 0;
+  margin-inline: auto;
+  max-inline-size: 80ch;
   max-height: 100%;
-  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  justify-content: flex-start;
-  align-content: flex-start;
-  align-items: stretch;
-  flex-wrap: nowrap;
-  overflow-y: scroll;
+  overflow-y: auto;
   gap: 1em;
   padding: 2em;
 }
-.divider {
-  height: 1px;
-  background-color: var(--border);
-  margin: 1em 0;
+.refresh { align-self: flex-end; flex: none; }
+.pattern {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  margin: 0.4em 0;
+  white-space: nowrap;
+  .number { inline-size: 6ch; }
+  .corners { min-inline-size: 13ch; font-variant-numeric: tabular-nums; }
 }
 .list-item {
-  height: 100%;
+  flex: none;
   display: flex;
   flex-direction: row;
   align-items: stretch;
@@ -369,7 +298,8 @@ button { font: inherit; }
   justify-content: center;
   align-items: stretch;
   gap: 0.5em;
-  button {
+  :deep(.confirm-trigger) { align-self: center; }
+  & > button:not(.ui-control) {
     --theme: var(--accent);
     display: block;
     padding: 0.5em 1em;
@@ -403,7 +333,7 @@ button { font: inherit; }
     flex-direction: column;
   }
   .left {
-    justify-content: center;
+    overflow: hidden auto;
     align-items: center;
     background-color: var(--bg-chrome);
   }
@@ -436,25 +366,13 @@ button { font: inherit; }
       }
     }
     .buttons {
-      display: flex;
-      flex-direction: row;
-      gap: 1rem;
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      align-items: center;
+      gap: 0.4rem 0.75rem;
       margin-top: 1rem;
-      & > * {
-        display: block;
-        width: 0;
-        min-width: max-content;
-        flex-grow: 1;
-        height: 2rem;
-        white-space: nowrap;
-      }
-      & > .pending {
-        display: inline-flex;
-        width: auto;
-        flex-grow: 0;
-        height: auto;
-        align-self: center;
-      }
+      .needed { grid-area: 1 / 2; text-align: center; font-size: 0.8em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+      .ui-button, .pending { grid-row: 2; }
     }
   }
 }
