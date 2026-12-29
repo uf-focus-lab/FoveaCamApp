@@ -8,15 +8,19 @@ You may find the full license in project root directory.
   orchestrator opens it and streams frames here. No core/hardware in the renderer.
 -->
 <script setup lang="ts">
-import { watch } from "vue";
+import { computed, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { liveview } from "./contract";
 import NoCameras from "@src/components/NoCameras.vue";
 import FrameView from "@src/components/FrameView.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
+import "@src/ui/native-controls.css";
 
 const session = useSession(liveview, "liveview");
 const { state, telemetry } = session;
+const cameras = computed(() => [{ value: "", label: "Select a Camera" },
+  ...telemetry.cameras.map((c) => ({ value: c.serial, label: `${c.vendor} ${c.model} (${c.serial})` }))]);
 // Live view off the selected camera's native pipe.
 const frame = usePipeView(() => (state.serial ? nodeId.convert(state.serial) : null));
 
@@ -27,15 +31,10 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
   <NoCameras v-if="!telemetry.cameras.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else class="content">
     <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" />
-    <div class="controls">
+    <div class="controls ui-controls native-controls">
       <label>
         Camera
-        <select v-model="state.serial">
-          <option value="">Select a Camera</option>
-          <option v-for="c in telemetry.cameras" :key="c.serial" :value="c.serial">
-            {{ c.vendor }} {{ c.model }} ({{ c.serial }})
-          </option>
-        </select>
+        <UiSelect v-model="state.serial" label="Camera" :options="cameras" />
       </label>
     </div>
   </div>
@@ -63,7 +62,6 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
   justify-content: center;
   align-items: center;
   gap: 1em;
-
-  select { font: inherit; }
+  label { display: flex; align-items: center; gap: 1ch; }
 }
 </style>

@@ -32,6 +32,7 @@ import StreamView from "@src/components/StreamView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
 import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
@@ -259,6 +260,12 @@ const editControls = computed<Control[]>(() =>
 );
 
 const role = field("role");
+const ROLE_OPTIONS = [
+  { value: undefined, label: "[ NONE ]" },
+  { value: "L", label: "Fovea Left" },
+  { value: "C", label: "Wide Angle" },
+  { value: "R", label: "Fovea Right" },
+] as const;
 
 /** Why two claimed fovea roles do not make a pair, on the cameras that claim one. */
 const pairBlocked = computed(() => view.value?.role === "L" || view.value?.role === "R" ? session.telemetry.pair_blocked : null);
@@ -466,17 +473,8 @@ function cancelEdit(e?: Event) {
     <div v-if="variant === 'linked' && view" class="options">
       <h4>
         <span class="label">Role <StateGlyph state="idle" icon="link" title="Controlled by Fovea Pair" /></span>
-        <select
-          v-model="role"
-          :aria-label="`Role for camera ${serial}`"
-          class="inline"
-          title="Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair"
-        >
-          <option :value="undefined">[ NONE ]</option>
-          <option value="L">Fovea Left</option>
-          <option value="C">Wide Angle</option>
-          <option value="R">Fovea Right</option>
-        </select>
+        <UiSelect v-model="role" class="inline" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
+          title="Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair" />
       </h4>
       <dl class="readouts" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
         <template v-if="view.pixel_format">
@@ -495,17 +493,8 @@ function cancelEdit(e?: Event) {
     <div v-else-if="view" class="options">
       <h4 v-if="variant !== 'pair'">
         <span class="label">Role <StateGlyph :class="{ hidden: !pairBlocked }" state="warning" :title="pairBlocked ?? undefined" /></span>
-        <select
-          v-model="role"
-          :aria-label="`Role for camera ${serial}`"
-          class="inline"
-          title="Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel."
-        >
-          <option :value="undefined">[ NONE ]</option>
-          <option value="L">Fovea Left</option>
-          <option value="C">Wide Angle</option>
-          <option value="R">Fovea Right</option>
-        </select>
+        <UiSelect v-model="role" class="inline" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
+          title="Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel." />
       </h4>
       <!-- Divergent pair: explicit unify choice before any linked edit. -->
       <template v-if="variant === 'pair' && divergent.length">
@@ -521,24 +510,10 @@ function cancelEdit(e?: Event) {
       <template v-if="view.pixel_format_options?.length">
         <h4>
           <span class="label">Pixel Format <StateGlyph :class="{ hidden: !formatBusy }" state="pending" title="Changing the pixel format; the preview resumes shortly" /></span>
-          <select
-            class="inline"
-            :value="view.pixel_format"
-            aria-label="Pixel format"
-            :disabled="formatBusy"
+          <UiSelect class="inline" :model-value="view.pixel_format" label="Pixel format" :disabled="formatBusy"
+            :options="view.pixel_format_options.map((value) => ({ value, label: value }))"
             title="Sensor readout format; changing it briefly pauses the preview. 12-bit packed (e.g. BayerRG12p) reads full sensor depth to cut debayer quantization noise."
-            @change="
-              changePixelFormat(($event.target as HTMLSelectElement).value)
-            "
-          >
-            <option
-              v-for="fmt in view.pixel_format_options"
-              :key="fmt"
-              :value="fmt"
-            >
-              {{ fmt }}
-            </option>
-          </select>
+            @update:model-value="changePixelFormat($event!)" />
         </h4>
       </template>
       <div class="image-controls">
@@ -546,20 +521,7 @@ function cancelEdit(e?: Event) {
         <div v-if="c.available()" class="control">
           <h4>
             <span>{{ c.label }}</span>
-            <select
-              v-model="c.mode.model.value"
-              class="inline"
-              :title="c.mode.title"
-              :aria-label="`${c.label} mode`"
-            >
-              <option
-                v-for="o in c.mode.options"
-                :key="String(o.value)"
-                :value="o.value"
-              >
-                {{ o.label }}
-              </option>
-            </select>
+            <UiSelect v-model="c.mode.model.value" class="inline" :label="`${c.label} mode`" :options="c.mode.options" :title="c.mode.title" />
           </h4>
           <div class="control-value-row">
           <RangeSlider
@@ -671,28 +633,7 @@ function cancelEdit(e?: Event) {
     }
   }
 
-  select.inline {
-    font: inherit;
-    text-transform: none;
-    letter-spacing: 0;
-    color: inherit;
-    background: var(--tint-1);
-    border: 1px solid var(--tint-4);
-    border-radius: 4px;
-    padding: 0.1em 0.6em;
-    cursor: pointer;
-
-    &:hover {
-      background: var(--tint-3);
-    }
-    &:focus {
-      outline: 1px solid var(--accent);
-    }
-    &:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-  }
+  .inline { text-transform: none; letter-spacing: 0; }
 }
 
 // Readout / inline editor share one right-aligned box inside the slider slot
@@ -835,7 +776,7 @@ input.value {
 .pair-panel .image-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .pair-panel .diagnostics { border-left: 1px solid var(--tint-3); padding-left: 22px; }
 .options h4 { gap: 10px; line-height: 1.5; font-size: .8em; text-transform: none; }
-.options select.inline { padding: 5px 8px; max-width: 65%; min-width: 0; }
+.options .inline { max-width: 65%; }
 .control { min-width: 0; }
 .control-value-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 10px 0 18px; }
 .control-value-row :deep(.range-slider-control) { margin: 0; }

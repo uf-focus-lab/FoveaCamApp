@@ -38,6 +38,7 @@ import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
@@ -174,6 +175,11 @@ const CAPTURE_OPTIONS: readonly { value: "freerun" | "trigger"; label: string; t
       "shorten the pair's exposure to raise it.",
   },
 ];
+const REMOTE_OPTIONS = [
+  { value: "NONE", label: "No Content" },
+  { value: "L+R", label: "L + R" },
+  { value: "checker", label: "Checker" },
+] as const;
 const captureMode = computed<"freerun" | "trigger">({
   get: () => (state.trigger_sync ? "trigger" : "freerun"),
   set: (v) => (state.trigger_sync = v === "trigger"),
@@ -378,18 +384,14 @@ window.addEventListener("keydown", (e) => {
           :color="THEME.C"
         />
       </StreamView>
-      <ConfigEntry class="view-row">
+      <ConfigEntry class="view-row ui-controls native-controls">
         <label>
           <span>Zoom</span>
           <input v-model.lazy.number="state.zoom" style="width: 4ch" />
         </label>
         <label>
           <span>View</span>
-          <select v-model="state.view" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title">
-            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">
-              {{ o.label }}
-            </option>
-          </select>
+          <UiSelect v-model="state.view" label="View" :options="VIEW_OPTIONS" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title" />
         </label>
       </ConfigEntry>
     </div>
@@ -520,14 +522,10 @@ window.addEventListener("keydown", (e) => {
               >{{ captureStatus.text }}</span>
             </div>
           </div>
-          <ConfigEntry>
+          <ConfigEntry class="ui-controls native-controls">
             <label>
               <span>Remote Display</span>
-              <select v-model="state.remote_content">
-                <option value="NONE">No Content</option>
-                <option value="L+R">L + R</option>
-                <option value="checker">Checker</option>
-              </select>
+              <UiSelect v-model="state.remote_content" label="Remote display" :options="REMOTE_OPTIONS" />
             </label>
           </ConfigEntry>
           <template v-if="state.remote_content === 'checker'">
@@ -580,15 +578,13 @@ window.addEventListener("keydown", (e) => {
   padding: 1em 0 calc(1em + var(--p)) 0;
 }
 
-// The longest view name is wider than the column: the row keeps to it.
 .view-row {
   width: 100%;
   box-sizing: border-box;
   & > label:last-child,
-  & > label:last-child > select {
+  & > label:last-child > :deep(.ui-select) {
     flex: 1;
     min-width: 0;
-    text-overflow: ellipsis;
   }
 }
 

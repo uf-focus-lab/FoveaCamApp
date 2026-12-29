@@ -5,6 +5,7 @@ import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { detectSpots, dominantAxis, exposureKnots, measure, voltage, type Measurement } from "./analysis";
 import { demoDelay, demoSettings, demoSource } from "./demo";
@@ -26,6 +27,8 @@ const counterpart = computed(() => source.value.frames.findIndex(f =>
   f.eye !== eye.value && f.exposureId === frame.value.exposureId));
 const eyes = computed(() => (["L", "R"] as const).map(value =>
   ({ value, label: value, disabled: value !== eye.value && counterpart.value < 0 })));
+const exposures = computed(() => source.value.frames.map((f, value) =>
+  ({ value, label: `${f.eye} · Exposure ${f.exposureId} · ${f.targetId} · #${f.frameSeq}` })));
 const axes = [{ label: "X", value: "x" }, { label: "Y", value: "y" }] as const;
 const raster = shallowRef<DynamicsRaster>();
 const opening = ref(false);
@@ -226,11 +229,7 @@ function download(data: unknown, name: string) {
       <div class="row visits">
         <UiButton icon="chevron-left" title="Previous exposure" aria-label="Previous exposure" :disabled="ordinal === 0"
           @click="index = frames[ordinal - 1]" />
-        <select v-model="index" aria-label="Recorded exposure">
-          <option v-for="(f, i) in source.frames" :key="i" :value="i">
-            {{ f.eye }} · Exposure {{ f.exposureId }} · {{ f.targetId }} · #{{ f.frameSeq }}
-          </option>
-        </select>
+        <UiSelect v-model="index" class="exposure" label="Recorded exposure" :options="exposures" />
         <UiButton icon="chevron-right" title="Next exposure" aria-label="Next exposure" :disabled="ordinal === frames.length - 1"
           @click="index = frames[ordinal + 1]" />
       </div>
@@ -357,8 +356,7 @@ function download(data: unknown, name: string) {
 .source { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 90px; }
 .synthetic { color: var(--warn); }
 .visits { gap: 4px; }
-select { background: var(--bg-elevated); color: inherit; border: 1px solid var(--ui-border); border-radius: 4px;
-  height: 24px; padding: 0 6px; font: inherit; max-width: 230px; }
+.exposure { max-width: 230px; }
 .workspace { display: grid; grid-template-columns: minmax(440px, 1.15fr) minmax(370px, 1fr); gap: 18px; }
 .capture { display: flex; flex-direction: column; min-width: 0; }
 .caption { height: 26px; }
