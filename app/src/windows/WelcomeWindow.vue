@@ -27,7 +27,6 @@ import {
   faWaveSquare,
   faCircleHalfStroke,
   faCompass,
-  faCrosshairs,
   faCubes,
   faFlagCheckered,
   faGears,
@@ -75,7 +74,6 @@ const utilities = launchableApps.filter((a) => a.group === "utility");
 const iconOf: Record<string, object> = {
   "disparity-scope": faCircleHalfStroke,
   "multi-fovea": faObjectGroup,
-  "split-tracking": faCrosshairs,
   "manual-control": faCompass,
   "mirror-link": faSatelliteDish,
   "single-capture": faCameraAlt,

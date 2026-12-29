@@ -151,8 +151,7 @@ runs on its OWN native thread, reading the C undistort node in process
   re-armed if the old one was armed.
 - **No tracker**: a tracker that does not start is reported, and the session goes on with
   the one that ran before; when that one does not start either, or on opening, without any:
-  `tracker_fault` names why, and the target follows the pointer only. Split Tracking does
-  the same, and its mirrors then take the pads only.
+  `tracker_fault` names why, and the target follows the pointer only.
 - **Deferred swap during drag**: a `tracker_type` change requested WHILE a drag is in
   flight is DEFERRED to drag end (safe: never re-plumb the tracker mid-gesture;
   pointer-up applies the pending swap and re-arms at the settled pose).

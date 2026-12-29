@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { close, exitOf, gone, open, page, recording, ROOT, sleep } from "../lib.mjs";
 
-const RETRY = ["multi-fovea", "calibrate-drift", "calibrate-distortion", "calibrate-rig", "disparity-scope", "split-tracking", "manual-control"];
+const RETRY = ["multi-fovea", "calibrate-drift", "calibrate-distortion", "calibrate-rig", "disparity-scope", "manual-control"];
 const target = (id, x, y) => ({ id, label: id, enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x, y } }, program: { kind: "object", exposureUs: 2000 } });
 const SETTINGS = { study: "quick", source: "rig", autoAlign: true, eye: "both", hz: 1000, dutyPct: 1, thresholdPct: 3, amplitudeV: 0.5, gainDb: 14, autoGain: true, aimLimitV: 20 };
 

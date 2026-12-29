@@ -11,7 +11,6 @@ import manualControlSession from "@modules/manual-control/session";
 import mirrorLinkSession from "@modules/mirror-link/session";
 import multiFoveaSession from "@modules/multi-fovea/session";
 import disparityScopeSession from "@modules/disparity-scope/session";
-import splitTrackingSession from "@modules/split-tracking/session";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 import calibrateDriftSession from "@modules/calibrate-drift/session";
@@ -40,7 +39,6 @@ const BUILD: Record<WithSession, () => AppSession> = {
     session: multiFoveaSession((path) => postToMain({ type: "recording:finished", path })),
   }),
   "disparity-scope": () => ({ session: disparityScopeSession() }),
-  "split-tracking": () => ({ session: splitTrackingSession() }),
   "calibrate-intrinsic": () => ({ session: calibrateIntrinsicSession() }),
   "calibrate-dynamics": () => ({ session: calibrateDynamicsSession() }),
   "calibrate-drift": () => ({ session: calibrateDriftSession() }),

@@ -9,7 +9,7 @@ import type { Eye } from "./eyes.js";
 
 export type MotionStatusKind =
   | "noCameras" | "noController" | "uncalibrated" | "cameraRate" | "readout" | "exposure"
-  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "halted" | "waiting" | "stream" | "stopped" | "failed";
+  | "noFrame" | "cancelled" | "refused" | "output" | "halted" | "waiting" | "stream" | "stopped" | "failed";
 
 /** `fault` is the planner's fault name of a refusal or the kind of a stream
  *  fault, or of the planner's own stop that `waiting` follows; `detail` is the producer's own message, shown in the tooltip. */
@@ -112,7 +112,6 @@ const TEXT: Record<MotionStatusKind, string> = {
   exposure: "exposure",
   noFrame: "no frame",
   cancelled: "cancelled",
-  lost: "lost",
   refused: "refused",
   output: "output refused",
   halted: "halted",
@@ -131,7 +130,6 @@ const TITLE: Record<MotionStatusKind, string> = {
   exposure: "Camera exposure refused",
   noFrame: "No frame yet",
   cancelled: "Cancelled",
-  lost: "Target lost",
   refused: "Refused",
   output: "Mirror output refused",
   halted: "Mirror output is off",

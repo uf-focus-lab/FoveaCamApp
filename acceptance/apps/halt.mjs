@@ -7,7 +7,6 @@ const L = [0, 1], R = [2, 3], of = (volts, eye) => eye.map((i) => volts[i]);
 const shown = (volts) => volts.map((v) => +v.toFixed(2)).join(", ");
 const APPS = {
   "manual-control": [(app) => app.command("steer", { mode: "pixel", value: STRIP }), (app, eye, volt) => app.command("splitEye", { side: eye.toLowerCase(), volt })],
-  "split-tracking": [(app) => Promise.all(["L", "R"].map((eye) => app.command("steerEye", { eye, volt: { x: 20, y: 12 } }))), (app, eye, volt) => app.command("steerEye", { eye, volt })],
   "mirror-link": [(app) => app.command("steer", STRIP), (app, side, pos) => app.command("steerEye", { side, pos })],
 };
 

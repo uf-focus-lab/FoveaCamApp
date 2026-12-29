@@ -37,7 +37,6 @@ Click any button to open that app in its own window. The Welcome window reappear
 | [Manual Control](../workflows/manual-control.md) | Applications | Hand-drive the MEMS mirrors and foveate the scene manually. |
 | [Tracking - Multi](../workflows/multi-fovea.md) | Applications | Multi-fovea tracking — follow several targets at once. |
 | [MirrorLink](../workflows/mirror-link.md) | Applications | Scan and read a light source with the foveal mirrors. |
-| [Split Tracking](../workflows/split-tracking.md) | Applications | Steer and track each eye independently. |
 | [Disparity Scope](../workflows/disparity-scope.md) | Applications | Stereo disparity / depth inspection. |
 | [Intrinsic](../workflows/calibrate-intrinsic.md) | Calibration | Per-camera intrinsic (lens) calibration. |
 | [Extrinsic](../workflows/calibrate-extrinsic.md) | Calibration | Mirror/stereo geometry calibration — fits the voltage↔angle model for each eye. |

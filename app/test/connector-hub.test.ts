@@ -8,11 +8,11 @@ import { ConnectorEndpoint, type InvokeHandler } from "../lib/connector/endpoint
 import { type CommandList, type ConnectorCommand, type ConnectorMessage } from "../lib/connector/types";
 import { Channel, type Contract } from "../lib/orchestrator/protocol";
 import { manualControl } from "../modules/manual-control/contract";
-import { splitTracking } from "../modules/split-tracking/contract";
 import { attachConnector } from "../orchestrator/connector-link";
 import { AgentRuntime } from "../orchestrator/agent-runtime";
 import { Hub, ServerSession } from "../orchestrator/runtime";
 import { createEndpointPair } from "./fake-endpoint";
+import { SampleSession } from "./helpers/sample-session";
 
 beforeAll(() => { agentContracts(); });
 const servers: UtilityHttpServer[] = [];
@@ -208,16 +208,15 @@ describe("acknowledgement and completion", () => {
 
 describe("claims", () => {
   const holders = (session: ServerSession<any>) => (session.agentSnapshot() as { status: { claims?: Record<string, string> } }).status.claims;
-  const splitApp = (hub: ConnectorHub) => app(hub, new ServerSession("split-tracking", splitTracking));
 
   it("over HTTP lasts as long as its request, and one caller holds eight at most", async () => {
     const { hub, port } = await launch();
-    const { session, open } = splitApp(hub);
+    const { session, open } = app(hub, new SampleSession());
     open();
     await accessory(port, "arm", [{ name: "hold", unavailable: null, open: true }], (_message, { signal }) => onceAborted(signal));
-    await listed(hub, "split-tracking", 2);
+    await listed(hub, "sample", 2);
     await listed(hub, "arm");
-    const claim = (query: string, signal?: AbortSignal) => fetch(`http://127.0.0.1:${port}/agent/v1/commands/split-tracking.claim${query}`,
+    const claim = (query: string, signal?: AbortSignal) => fetch(`http://127.0.0.1:${port}/agent/v1/commands/sample.claim${query}`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ argument: { paths: ["gains.kp"] } }), signal });
     const refused = await claim("?wait=ack");
     expect([refused.status, await refused.json()]).toMatchObject([400, { error: { code: "invalid_wait" } }]);
@@ -230,11 +229,11 @@ describe("claims", () => {
     const strip = await accessory(port, "strip");
     const holds = Array.from({ length: 8 }, () => strip.request("arm.hold"));
     await Promise.all(holds.map(({ acked }) => acked));
-    await expect(strip.invoke("split-tracking.claim", { paths: ["gains.kp"] })).rejects.toMatchObject({ code: "busy" });
+    await expect(strip.invoke("sample.claim", { paths: ["gains.kp"] })).rejects.toMatchObject({ code: "busy" });
     holds[0]!.cancel();
     await expect(holds[0]!.done).rejects.toMatchObject({ code: "cancelled" });
     await vi.waitFor(async () => {
-      const mine = strip.request("split-tracking.claim", { paths: ["gains.kp"] });
+      const mine = strip.request("sample.claim", { paths: ["gains.kp"] });
       mine.done.catch(() => {});
       await mine.acked;
     });

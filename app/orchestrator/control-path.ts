@@ -53,7 +53,6 @@ export const JS_READERS: Record<string, Partial<Record<JsReader, readonly Reader
   "modules/multi-fovea/session.ts": { iterate: ["control"] },
   "modules/multi-fovea/stereo-adjust.ts": { worker: ["control"], observe: ["control", "control", "control"] },
   "modules/multi-fovea/target-frames.ts": { observe: ["control"] },
-  "modules/split-tracking/session.ts": { tap: ["display"] },
   "orchestrator/capture-node.ts": { worker: ["file"] },
   "orchestrator/marker-servo.ts": { tap: ["telemetry"] },
   "orchestrator/pixel-pump.ts": { worker: ["display"] },

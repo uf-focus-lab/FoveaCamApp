@@ -2,7 +2,7 @@
 // Every app opens on the rig, says no error, shows a picture of each camera it uses, and closes.
 import { close, open, sleep } from "../lib.mjs";
 
-const THREE = ["manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking", "calibrate-extrinsic", "calibrate-distortion", "calibrate-drift", "calibrate-rig"];
+const THREE = ["manual-control", "mirror-link", "multi-fovea", "disparity-scope", "calibrate-extrinsic", "calibrate-distortion", "calibrate-drift", "calibrate-rig"];
 /** Those that wait for a choice: what makes it, and how many cameras then run. */
 const CHOICE = {
   "manage-cameras": [(app) => app.command("refresh"), 3],

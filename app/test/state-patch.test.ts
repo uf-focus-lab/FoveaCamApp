@@ -7,31 +7,31 @@ import { effectScope, nextTick, shallowRef } from "vue";
 import { Channel, defineContract, topic, type Contract } from "@lib/orchestrator/protocol";
 import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch";
 import { mirrorLink } from "@modules/mirror-link/contract";
-import { splitTracking } from "@modules/split-tracking/contract";
 import type { Caller } from "../lib/connector/types";
 import { callerOf, Hub, OPERATOR, ServerSession } from "@orchestrator/runtime";
 import { AgentRuntime } from "@orchestrator/agent-runtime";
 import { newestInTurn, usePatched } from "@src/composables/liveInput";
 import { createEndpointPair, flush } from "./fake-endpoint";
+import { SampleSession } from "./helpers/sample-session";
 
-let session: ServerSession<typeof splitTracking>;
+let session: SampleSession;
 let agent: AgentRuntime;
 let window: Channel;
 const seen: { key: string; value: unknown }[] = [];
-const patch = (set: object, base?: number) => window.request(topic.patch("split-tracking"), { set, base });
+const patch = (set: object, base?: number) => window.request(topic.patch("sample"), { set, base });
 const now = () => (session.agentSnapshot() as { revision: number }).revision;
 const agentPatch = (set: Record<string, unknown>, revision = now()) =>
-  agent.request({ kind: "patch-state", session: "split-tracking", patch: set, revision }) as Promise<any>;
+  agent.request({ kind: "patch-state", session: "sample", patch: set, revision }) as Promise<any>;
 
 beforeEach(() => {
   seen.length = 0;
   const hub = new Hub();
-  session = hub.add(new ServerSession("split-tracking", splitTracking));
+  session = hub.add(new SampleSession());
   agent = new AgentRuntime(hub);
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   window = new Channel(b);
-  window.on(topic.state("split-tracking"), (value) => seen.push(value));
+  window.on(topic.state("sample"), (value) => seen.push(value));
   session.attach(server);
   session.subscribe(server, 1);
 });
@@ -68,7 +68,7 @@ describe("a patch", () => {
 
   it("is stale after a command set its value, by the command's caller, but not after what the session set later", async () => {
     let late = () => {};
-    session.command("armCenter", async (_eye, ctx) => {
+    session.command("arm", async (_eye, ctx) => {
       session.setState("gains", { ...session.state.gains, kp: 0.9 }, callerOf(ctx));
       await new Promise<void>((resolve) => (late = resolve));
       session.setState("tracker_type", "kcf");
@@ -76,7 +76,7 @@ describe("a patch", () => {
     const [a, b] = createEndpointPair(), server = new Channel(a), client = new Channel(b);
     session.attach(server);
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
-    const done = client.request(topic.command("split-tracking", "armCenter"), { eye: "L" });
+    const done = client.request(topic.command("sample", "arm"), { eye: "L" });
     await flush();
     await expect(agentPatch({ "gains.kp": 0.2 }, revision)).rejects.toMatchObject({ code: "stale", message: expect.stringContaining("the operator") });
     late();
@@ -103,7 +103,7 @@ describe("a patch", () => {
 
   it.each([undefined, null, "0", "abc", NaN, -1, 0.5, Infinity])("of a peer or the Agent needs a revision, not %s", async (base) => {
     const refusal = { code: "invalid", message: expect.stringContaining("needs the revision") };
-    await expect(agent.request({ kind: "patch-state", session: "split-tracking", patch: { "gains.ki": 1 }, revision: base as number })).rejects.toMatchObject(refusal);
+    await expect(agent.request({ kind: "patch-state", session: "sample", patch: { "gains.ki": 1 }, revision: base as number })).rejects.toMatchObject(refusal);
     await expect((async () => session.invokeCommand("patch", { set: { "gains.ki": 1 }, base }, { by: peer("strip") }))()).rejects.toMatchObject(refusal);
     expect(session.state.gains.ki).toBe(0);
   });
@@ -181,8 +181,8 @@ it("a command's caller is the window that called, or whom its context names; wit
   expect(callerOf({ by: peer("strip") })).toEqual(peer("strip"));
   expect(() => callerOf({})).toThrow("needs to know its caller");
   const called = vi.fn();
-  session.command("armCenter", async (_eye, ctx) => called(callerOf(ctx)));
-  await agent.request({ kind: "command", session: "split-tracking", command: "armCenter", argument: { eye: "L" } });
+  session.command("arm", async (_eye, ctx) => called(callerOf(ctx)));
+  await agent.request({ kind: "command", session: "sample", command: "arm", argument: { eye: "L" } });
   expect(called).toHaveBeenCalledWith({ kind: "agent", name: "Agent" });
 });
 
@@ -249,12 +249,12 @@ describe("a claim", () => {
   it("loses what the operator takes over, and ends when nothing is left", async () => {
     const strip = claim(peer("strip"), ["gains.kp", "gains.ki", "tile.w"]);
     await flush();
-    await window.request(topic.takeOver("split-tracking"), { paths: ["gains.kp", "gains.kd"] });
+    await window.request(topic.takeOver("sample"), { paths: ["gains.kp", "gains.kd"] });
     expect(strip.progress).toHaveBeenLastCalledWith({ lost: ["gains.kp"], by: "operator" });
     expect(holders()).toEqual({ "gains.ki": "strip", "tile.w": "strip" });
     await patch({ "gains.kp": 1 });
     const before = now();
-    await window.request(topic.takeOver("split-tracking"), { paths: ["gains.ki", "tile.w"] });
+    await window.request(topic.takeOver("sample"), { paths: ["gains.ki", "tile.w"] });
     expect(() => peerPatch("strip", { "gains.ki": 1 }, before)).toThrow("gains.ki was set by the operator");
     await expect(strip.done).resolves.toEqual({ reason: "taken over" });
     expect(holders()).toEqual({});

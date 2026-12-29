@@ -7,7 +7,6 @@
 | Assign cameras and tune the feeds | [Manage Cameras](../getting-started/manage-cameras.md), [Single Capture](./single-capture.md) |
 | Steer the mirrors by hand | [Manual Control](./manual-control.md) |
 | Track several targets | [Tracking - Multi](./multi-fovea.md) |
-| Steer and track each eye independently | [Split Tracking](./split-tracking.md) |
 | Inspect stereo disparity and tune vergence | [Disparity Scope](./disparity-scope.md) |
 | Scan an optical signal with the mirrors | [MirrorLink](./mirror-link.md) |
 | Record a session or save a still | [Recording and Capture](./recording-and-capture.md) |

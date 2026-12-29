@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// A patch names single values of contract state by path, `gains.kp`. The contract's
+// A patch names single values of contract state by path, `tuning.pan`. The contract's
 // defaults say where a path ends: at anything but an object with fields.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#patch
 

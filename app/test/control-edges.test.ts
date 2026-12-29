@@ -14,7 +14,6 @@ import { markerNodes, recordedNodes } from "@orchestrator/graph-nodes";
 import { markerAimNodes, markerServoGraph } from "@orchestrator/marker-servo";
 import { recorderServices } from "@orchestrator/recorder-node";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { splitTrackingGraph } from "@modules/split-tracking/graph";
 import { multiFoveaGraph, targetServices, trackerNode } from "@modules/multi-fovea/graph";
 import * as Scope from "@modules/disparity-scope/graph";
 import * as Link from "@modules/mirror-link/graph";
@@ -31,10 +30,8 @@ const scales = { ratio: 1, dsize: { width: 50, height: 50 } };
 const controller = () => applyGraph(nodeId.controller(), { services: { [nodeId.controller()]: { kind: "controller", inputs: [] } } });
 const dof = { pan: 1, verge: 1, v_shift: 1 };
 const vergence = { scale: 1, baselineMm: 200, share: dof, limits: dof, minScore: 0 };
-const servo = { gains: { kp: 1, ki: 0, kd: 0 }, goal: { x: 0, y: 0 } };
 
 const APPS: Record<string, () => void> = {
-  "split-tracking": () => applyGraph("app", splitTrackingGraph(triple, "hybrid", { L: servo, R: servo })),
   "multi-fovea": () => {
     applyGraph("app", multiFoveaGraph(triple, true));
     const { predictor, services } = targetServices("1/1");

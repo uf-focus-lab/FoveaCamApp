@@ -15,7 +15,6 @@ export {
 } from "@fortawesome/free-regular-svg-icons";
 export {
   faTelevision,
-  faCrosshairs,
   faCubes,
   faSatelliteDish,
   faGears,

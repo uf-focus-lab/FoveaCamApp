@@ -17,7 +17,7 @@ import { generateAgentContracts } from "../scripts/generate-agent-contracts.mjs"
 
 const app = resolve(import.meta.dirname, ".."), dir = join(app, "node_modules/.cache/visit-leaks");
 /** Calibrate Dynamics opens no camera before its rig checks are done. */
-const APPS = ["single-capture", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
+const APPS = ["single-capture", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope",
   "calibrate-intrinsic", "calibrate-drift", ...(process.env.BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"];
 const [chosen] = process.argv.slice(2), waiting = chosen ? chosen.split(",") : APPS;
 const read = (path) => JSON.parse(readFileSync(join(app, path), "utf8"));

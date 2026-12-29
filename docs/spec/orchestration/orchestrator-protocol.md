@@ -97,7 +97,7 @@ command as any other, and ends a halt, while an object equal to the one shown se
 Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.write`
 
 **A patch names single values, and a peer's patch is dropped whole, and named, if one of its paths
-was set after the revision it was based on.** `session.patch({ "gains.kp": 0.2 })` in a window, the
+was set after the revision it was based on.** `session.patch({ "tuning.pan": 0.2 })` in a window, the
 Agent's [state route](agent-api.md#routes), a peer's `patch` command and a rig app's `settings` all
 go through `write`. A peer's or the Agent's patch without a revision, a whole number, is `invalid`.
 
@@ -139,8 +139,8 @@ Named limits:
 Source: `app/orchestrator/claims.ts`, `app/src/components/ClaimBadge.vue`
 
 **A peer or the Agent that claims state paths is the only one who can set them, until it lets go or the
-operator takes them over.** A contract names the state that can be claimed (`claimable`): Split
-Tracking `tile` and `gains`, Disparity Scope `tuning`. Its session then offers peers two commands
+operator takes them over.** A contract names the state that can be claimed (`claimable`):
+Disparity Scope `tuning`. Its session then offers peers two commands
 beside its own:
 
 | Command | |
@@ -151,7 +151,7 @@ beside its own:
 1. A claim takes all its paths, 64 at most, or none, and only single values. It is `refused` when somebody, the
    caller's own other claim included, holds one of them. The operator cannot claim.
 2. The first `progress` is `{ rev, set }`: the paths are held, and these values are in force.
-3. Whoever else would change a claimed path is `refused`, "gains.kp is controlled by strip-1": the
+3. Whoever else would change a claimed path is `refused`, "tuning.pan is controlled by strip-1": the
    operator, other peers, the Agent. The check comes after `normalise`,
    so it also covers a value that changes with the one asked for. Nothing of the patch stays.
 4. A window's whole-field write that changes a claimed path is reported, and the window is sent

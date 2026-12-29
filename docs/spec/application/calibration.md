@@ -345,10 +345,7 @@ How an app would feed it:
 
 - **Disparity Scope** has the wide strip and both needles already. It adds one tile-match worker per
   eye on them and asks for a batch when both modelled mirrors have rested for 120 ms.
-- **Split Tracking** has a tracked target per eye pair. The target's frame-to-wide match while it
-  rests is one feature per pose, too few for a fault-free estimate on its own, so it needs the
-  same workers on the wide crop around the target.
-- Both steer with a drift in force: the sample's `angle` is the raw one,
+- It steers with a drift in force: the sample's `angle` is the raw one,
   `withoutDrift(modelled, pointing in force)`, and `offset` comes from the homography without roll.
 - On `apply` the app hands the kernel a calibration with the new pointing and keeps the drift for the
   session. Writing the triple config stays an operator's act.

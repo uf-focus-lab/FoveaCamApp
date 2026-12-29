@@ -17,7 +17,7 @@ describe("agent contract generation", () => {
     const defined = ["modules", "orchestrator"].flatMap((dir) =>
       readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts")).flatMap((name) =>
         [...readFileSync(join(root, dir, name), "utf8").matchAll(/\bdefine\w+\(\s*"([\w-]+)",\s*\w+/g)].map(([, session]) => session!)));
-    expect(defined).toContain("split-tracking");
+    expect(defined).toContain("disparity-scope");
     expect([...bySession.keys()].sort()).toEqual(defined.sort());
   });
 

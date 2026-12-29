@@ -397,7 +397,7 @@ export type Session<C extends Contract> = {
     arg: CommandsOf<C>[K]["arg"],
     options?: CallOptions,
   ): Promise<CommandsOf<C>[K]["ret"]>;
-  /** Sets single values by path, `{ "gains.kp": 0.2 }`, and answers with what is in force. */
+  /** Sets single values by path, `{ "tuning.pan": 0.2 }`, and answers with what is in force. */
   patch(set: PatchSet<StateOf<C>>): Promise<PatchAnswer>;
   /** Ends every claim on these paths (`status.claims`). */
   takeOver(paths: readonly string[]): Promise<void>;

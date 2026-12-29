@@ -7,7 +7,6 @@ const STILL_V = 0.1, SWITCHES = 50, READY_MS = 1300, STRIP = { x: 840, y: 575 };
 /** What steers each app, and the state that keeps its mirrors where it put them. */
 const STEER = {
   "manual-control": (app) => app.command("steer", { mode: "pixel", value: STRIP }),
-  "split-tracking": (app) => Promise.all(["L", "R"].map((eye) => app.command("steerEye", { eye, volt: { x: 20, y: 12 } }))),
   "disparity-scope": async (app) => {
     await app.command("pauseVergence", true);
     for (const phase of ["down", "up"]) await app.command("pointer", { p: STRIP, buttons: phase === "up" ? 0 : 1, phase });
@@ -53,7 +52,7 @@ export default async function ({ row, profile }) {
   const readyMs = [], wrong = [];
   let last = null;
   for (let k = 0; k <= SWITCHES; k++) {
-    const id = ["split-tracking", "manual-control"][k % 2];
+    const id = ["mirror-link", "manual-control"][k % 2];
     const app = await open(id, { direct: last !== null });
     if (last) {
       readyMs.push(app.readyMs);

@@ -62,20 +62,20 @@ async function peer(name) {
   };
 }
 
-/** Claims `gains.kp` from a process of its own, which prints what the hub answers. */
+/** Claims `tuning.pan` from a process of its own, which prints what the hub answers. */
 const CLAIMER = `const socket = new WebSocket(process.argv[1]);
   socket.onopen = () => {
     socket.send(JSON.stringify({ type: "hello", name: "claimer", kind: "acceptance" }));
-    socket.send(JSON.stringify({ type: "invoke", id: 1, command: "split-tracking.claim", args: { paths: ["gains.kp"] } }));
+    socket.send(JSON.stringify({ type: "invoke", id: 1, command: "disparity-scope.claim", args: { paths: ["tuning.pan"] } }));
   };
   socket.onmessage = ({ data }) => console.log(data);`;
 
 export async function peers({ row, app }) {
-  const { state: { gains }, revision: first } = await app.snapshot(), [a, b] = [await peer("peer-a"), await peer("peer-b")];
+  const { state: { tuning }, revision: first } = await app.snapshot(), [a, b] = [await peer("peer-a"), await peer("peer-b")];
   const answers = {};
   try {
     for (let k = 0, base = first; k < 50; k++, base = (await app.snapshot()).revision) {
-      const pair = await Promise.all([a.call("split-tracking.patch", { set: { "gains.kp": 0.1 + k / 100 }, base }), b.call("split-tracking.patch", { set: { "gains.ki": 0.1 + k / 100 }, base })]);
+      const pair = await Promise.all([a.call("disparity-scope.patch", { set: { "tuning.pan": 0.1 + k / 100 }, base }), b.call("disparity-scope.patch", { set: { "tuning.depth": 0.1 + k / 100 }, base })]);
       answers[pair.join(" + ")] = (answers[pair.join(" + ")] ?? 0) + 1;
     }
   } finally { a.close(); b.close(); }
@@ -83,14 +83,14 @@ export async function peers({ row, app }) {
 
   const child = spawn(process.execPath, ["-e", CLAIMER, hub()], { stdio: ["ignore", "ignore", "inherit"] });
   try {
-    const claimed = await app.until("status.claims", (claims) => claims?.["gains.kp"] !== undefined), by = (await app.snapshot()).status.claims;
-    const refusal = await app.patchOnce({ "gains.kp": 1 }).then(() => "taken", ({ message }) => message);
+    const claimed = await app.until("status.claims", (claims) => claims?.["tuning.pan"] !== undefined), by = (await app.snapshot()).status.claims;
+    const refusal = await app.patchOnce({ "tuning.pan": 0 }).then(() => "taken", ({ message }) => message);
     child.kill("SIGKILL");
-    const released = await app.until("status.claims", (claims) => claims?.["gains.kp"] === undefined, 30_000);
-    const next = await app.patchOnce({ "gains.kp": gains.kp }).then(() => "taken", ({ message }) => message);
+    const released = await app.until("status.claims", (claims) => claims?.["tuning.pan"] === undefined, 30_000);
+    const next = await app.patchOnce({ "tuning.pan": tuning.pan }).then(() => "taken", ({ message }) => message);
     row("a killed peer's claim ends", claimed !== null && /409/.test(refusal) && released !== null && next === "taken", { claims: by, meanwhile: refusal, endedMs: released, afterwards: next });
   } finally { child.kill("SIGKILL"); }
-  await app.patch({ gains });
+  await app.patch({ tuning });
 }
 
 /** Drags the slider `find` to and fro between two shares of its width. */
@@ -100,14 +100,11 @@ function slide(find, low, high) {
 }
 
 export default async function ({ row }) {
-  const split = await open("split-tracking"), { gains } = (await split.snapshot()).state;
-  const kp = await drag(split, "split-tracking", {
-    find: `document.querySelector('input[aria-label="Kp"]')`, begin: "el.focus();",
-    step: `el.dispatchEvent(new KeyboardEvent("keydown", { key: i % 200 < 100 ? "ArrowUp" : "ArrowDown", bubbles: true, cancelable: true }));`,
-  });
-  row("a held arrow key on Kp, a patched key (measured)", kp.messages > 100, kp);
-  await split.patch({ gains });
-  await peers({ row, app: split });
+  const scope = await open("disparity-scope"), { tuning } = (await scope.snapshot()).state;
+  const pan = await drag(scope, "disparity-scope", slide(`[...document.querySelectorAll('[role="slider"]')].find((s) => /^Pan/.test(s.textContent.trim()))`, 0.3, 0.6));
+  row("a drag of Disparity Scope's Pan gain, a patched key (measured)", pan.messages > 100, pan);
+  await scope.patch({ tuning });
+  await peers({ row, app: scope });
 
   const app = await open("mirror-link"), { scan_profiles } = (await app.snapshot()).state;
   await app.output(true);

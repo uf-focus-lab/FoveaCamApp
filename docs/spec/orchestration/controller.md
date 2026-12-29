@@ -807,7 +807,7 @@ eyes that do not stand. From it follows:
 | `scan`, `visits` | refused with `Superseded` when one of their eyes stands: an edit, a tour step or a start that a halt overtook ends with the halt |
 | A refused write | no command |
 
-Steering L moves L alone (Split Tracking, Manual Control, a trim in MirrorLink); a direction, which only both
+Steering L moves L alone (Manual Control, a trim in MirrorLink); a direction, which only both
 eyes can take, waits for both. **A standing eye takes no scan, visit or follow; Start names its eyes.** An
 exposure moves nothing and is not checked. Named limits: a command during a lost link can wake its eyes before the
 controller is back, and a lease's own `halt()` lets no eye stand, so a re-send moves it again.

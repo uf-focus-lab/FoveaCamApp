@@ -154,7 +154,7 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `busy` | Why the app must not be drained now |
 
 **Every app over the cameras is on the kit**: Whole
-Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
+Rig, Disparity Scope, Manual Control, Multi Fovea, Drift, Distortion,
 Mirror Dynamics, Single Capture, Manage Cameras, Extrinsic, Intrinsic, MirrorLink. The viewer holds no
 triple and is not.
 

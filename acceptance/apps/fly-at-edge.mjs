@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { liveObjects, open, page, sleep } from "../lib.mjs";
 
-const NEAR_V = 0.05, NEAR_DEG = 0.07, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"], ORIGIN = { x: 0, y: 0 };
+const NEAR_V = 0.05, NEAR_DEG = 0.07, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"];
 const DEG = 180 / Math.PI, WIDE_EDGE = { x: 30, y: 575 }, WIDE_CENTRE = { x: 840, y: 575 };
 
 /** The live objects of the app that have `own` as a field of theirs. */
@@ -172,55 +172,6 @@ async function mirrorLink({ row, eye, profile }) {
 }
 const find = (value, key) => value && typeof value === "object" ? value[key] ?? Object.values(value).map((inner) => find(inner, key)).find(Boolean) : undefined;
 
-async function splitTracking({ row, eye }) {
-  const app = await open("split-tracking");
-  await app.output(true);
-  await app.patch({ tracker_type: "kcf" });
-  const both = async (volt) => { for (const e of EYES) await app.command("steerEye", { eye: e, volt }); await sleep(SETTLE_MS); };
-  await both(ORIGIN);
-  await app.execute(KEEP);
-  await eye("split-tracking", "split-tracking-inside");
-  const from = await app.execute(READ), { edge } = from.L;
-  await both({ x: edge + 20, y: 12 });
-  await eye("split-tracking", "split-tracking-short");
-  const at = await app.execute(READ), { short, volt } = await app.telemetry();
-  const said = await badges("split-tracking");
-  row("Split Tracking past the range: at the edge, 20 V short, and said", EYES.every((e, i) => Math.abs(at[e].short.x - (edge + 20 - at[e].edge)) < NEAR_V && saysVolts(short[e], at[e], said[i]) && !misplaced(at[e], volt[e]).length), Object.fromEntries(EYES.map((e, i) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), says: short[e], badge: said[i] }])));
-  const pads = () => page("split-tracking", `return await w.webContents.executeJavaScript('[...document.querySelectorAll(".pad-frame")].map((pad) => [pad.classList.contains("ui-refused"), pad.querySelector(".short")?.textContent ?? null])', true)`);
-  const watch = async () => {
-    const seen = [];
-    for (let k = 0; k < 10; k++) { await sleep(150); const { refused, short, tracking } = await app.telemetry(), shown = await pads(); EYES.forEach((e, i) => seen.push({ eye: e, refused: refused[e] !== null, short: short[e], tracking: tracking[e], pad: shown[i] })); }
-    return seen;
-  };
-  const range = from.L.range, runs = [];
-  for (const volt of [{ x: edge + 20, y: 12 }, { x: 12, y: edge + 20 }, { x: -edge - 20, y: 12 }, { x: edge + 20, y: 12 }]) {
-    await both(volt);
-    const stood = await app.execute(READ);
-    // From the arm itself: the servo's own first step comes with a later picture.
-    const film = await app.execute(`const film = [], split = api.session("split-tracking"), t0 = performance.now();
-      for (const eye of ["L", "R"]) void split.agentCommand("armCenter", { eye });
-      while (performance.now() - t0 < 600) { const { left, right } = globalThis.stream.poseAt(process.hrtime.bigint()); film.push([performance.now() - t0, left.volts.x, left.volts.y, right.volts.x, right.volts.y]); await new Promise((next) => setTimeout(next, 1)); }
-      return film;`);
-    const off = (v) => Math.max(...EYES.map((e, i) => Math.hypot(v[1 + 2 * i] - stood[e].flown.x, v[2 + 2 * i] - stood[e].flown.y)));
-    const seen = await watch();
-    runs.push({ volt, first5msV: +Math.max(...film.filter(([ms]) => ms < 5).map(off)).toFixed(3), in600msV: +Math.max(...film.map(off)).toFixed(3), inRange: film.every((v) => v.slice(1).every((x) => Math.abs(x) <= range)), refused: seen.filter((one) => one.refused).length, told: seen.filter((one) => one.short !== null).length, both: seen.filter(({ pad }) => pad[0] && pad[1] !== null).length, short: seen.filter(({ pad }) => pad[1] !== null).length });
-  }
-  row("arming there starts at the edge", runs.every((run) => run.first5msV < NEAR_V && run.inRange), runs.map(({ volt, first5msV, in600msV }) => ({ volt: shown(volt), first5msV, in600msV })));
-  row("armed at the edge, no pad shows a shortfall", runs.every(({ short }) => short === 0), runs.map(({ refused, told, short }) => ({ refused, told, padShort: short, of: 20 })));
-  const unforced = await app.execute(READ);
-  // The trackers hold 150 V, and the range shrinks to 130 V: both servos now ask past it.
-  await both({ x: 150, y: 12 });
-  for (const e of EYES) await app.command("armCenter", { eye: e });
-  await sleep(1000);
-  await app.execute(RANGE(130));
-  const outside = await watch(), outsideAt = await app.volts();
-  await app.execute(RANGE(0));
-  row("a tracker that asks past the range: its pad says refused and no shortfall", outside.some(({ pad }) => pad[0]) && outside.every(({ refused, pad }) => pad[1] === null && pad[0] === refused), { refused: outside.filter(({ pad }) => pad[0]).length, short: outside.filter(({ pad }) => pad[1] !== null).length, told: outside.filter((one) => one.short !== null).length, tracking: outside.filter((one) => one.tracking).length, of: 20, volts: outsideAt.map((v) => +v.toFixed(2)) });
-  const to = await app.execute(READ), told = await app.execute("return JSON.parse(JSON.stringify(globalThis.told, (key, value) => typeof value === 'bigint' ? String(value) : value));");
-  // At the cut the planner may refuse a servo's aim once itself: `plan`, Range.
-  row("Split Tracking: no fault but a refused aim at the cut, nothing clamped", unforced.faults === from.faults && told.every(({ kind, detail }) => kind === "plan" && detail === "Range") && to.clamps === from.clamps, { beforeTheCut: unforced.faults - from.faults, faults: to.faults - from.faults, told, clamps: to.clamps - from.clamps });
-}
-
 async function extrinsic({ row, eye }) {
   const app = await open("calibrate-extrinsic");
   await app.output(true);
@@ -270,6 +221,6 @@ async function drift({ row }) {
 }
 
 export default async function (tools) {
-  for (const [what, work] of Object.entries({ manualControl, mirrorLink, splitTracking, extrinsic, drift }))
+  for (const [what, work] of Object.entries({ manualControl, mirrorLink, extrinsic, drift }))
     try { await work(tools); } catch (error) { tools.row(`${what} ran to its end`, false, String(error.message ?? error).slice(0, 400)); }
 }

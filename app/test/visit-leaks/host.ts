@@ -203,7 +203,6 @@ const USE: Record<string, (w: AppWindow) => Promise<unknown>[]> = {
   "disparity-scope": (w) => [tolerate((async () => {
     for (const phase of ["down", "move", "up"]) await w.command("pointer", { p: { x: 250, y: 250 }, buttons: phase === "up" ? 0 : 1, phase });
   })())],
-  "split-tracking": (w) => ["L", "R"].map((eye) => tolerate(w.command("armCenter", { eye }))),
   "calibrate-dynamics": (w) => [tolerate((async () => {
     await until(() => w.telemetry.blocked === null, 6000);
     await w.command("prepare", DEFAULT_LIVE_SETTINGS);

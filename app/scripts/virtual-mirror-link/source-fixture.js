@@ -46,7 +46,6 @@ addEventListener('message', ({ source, origin, data }) => {
 const contracts = {
   'disparity-scope': () => import('@modules/disparity-scope/contract').then(module => module.disparity),
   'multi-fovea': () => import('@modules/multi-fovea/contract').then(module => module.multiFovea),
-  'split-tracking': () => import('@modules/split-tracking/contract').then(module => module.splitTracking),
   'manual-control': () => import('@modules/manual-control/contract').then(module => module.manualControl),
   'single-capture': () => import('@modules/single-capture/contract').then(module => module.liveview),
   'manage-cameras': () => import('@modules/manage-cameras/contract').then(module => module.manageCameras),
@@ -407,10 +406,8 @@ function connectOrchestrator() {
         telemetry.trigger_test = { at: Date.now(), L: verdict, C: verdict, R: verdict };
         updateTelemetry();
       },
-      steerEye: ({ eye, volt }) => { telemetry.volt[eye] = volt; updateTelemetry(); },
       splitEye: ({ side, volt }) => { telemetry.volt[side.toUpperCase()] = volt; updateTelemetry(); },
       steer: ({ mode, value }) => { telemetry[mode === 'pixel' ? 'target' : 'target_angle'] = value; updateTelemetry(); },
-      armCenter: ({ eye }) => { telemetry.tracking[eye] = true; updateTelemetry(); },
       setTargetEnabled: ({ index, enabled }) => {
         setState('targets', state.targets.map((target, i) => index === i ? { ...target, enabled } : target));
         Object.assign(telemetry.targets[index], { enabled, active: enabled, streamHz: enabled ? 30 : 0 });

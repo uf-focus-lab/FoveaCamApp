@@ -40,31 +40,29 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Disparity Scope | rig | triggered pairs on, record, close the app while it records | it closes, the file reads back, every camera runs free in Manage Cameras | the file |
 | Disparity Scope | eye | arm on a moving dot, drag for 5 s, let it follow, cover the dot | the tile never blanks and stays on the dot; covered: lost, the eyes stay there | `tracker_lost`, `aim` |
 | Drift | rig | `calibrate-drift`: output off, on, another marker chosen, Follow | the servo waits until Follow; `saved` is the stored drift | `motion_status`, `saved` |
-| Split Tracking | rig | `split-tracking`: output off and on right after the opening, steer L; arm KCF at four places | L alone moves; both eyes track for 3 s | `volt`, `servo`, `tracking` |
 | Manual Control | rig | `manual-control`: output off and on right after the opening, steer; steer, capture, save PNG and TIFF | the mirrors move, files are written | `volt`, the files |
 | Manual Control | rig | `write-path`: output off, on, three refused writes, `splitEye` L, steer | nothing moves; then L alone; then both | the replies' codes, `volt` |
-| Manual Control, Split Tracking, Disparity Scope, MirrorLink | rig | `visit-rig`: steer, reload the window; MirrorLink again while it scans | the same process, no volt step, the scan goes on | `instances`, `volt`, `perf.motion` |
+| Manual Control, Disparity Scope, MirrorLink | rig | `visit-rig`: steer, reload the window; MirrorLink again while it scans | the same process, no volt step, the scan goes on | `instances`, `volt`, `perf.motion` |
 | Manual Control, MirrorLink scanning | rig | crash the page while it records | mirrors disarmed, Welcome back, the file reads back | `instanceExits`, the file |
-| Split Tracking, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller | the launch, `instanceExits` |
-| Manual Control, Split Tracking, MirrorLink, Disparity Scope | rig | `halt`: output off, on; wait; name one eye, then the other | nothing moves by itself; the other eye within 0.05 V until it is named | `volt` |
+| MirrorLink, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller | the launch, `instanceExits` |
+| Manual Control, MirrorLink, Disparity Scope | rig | `halt`: output off, on; wait; name one eye, then the other | nothing moves by itself; the other eye within 0.05 V until it is named | `volt` |
 | MirrorLink | rig | `halt`: foveas made to answer as Timed ones; output off while a pulse edit arms the left one; on; trim L | R stands and plays no scan; `KNOWN`, not a failure, on heads before `step6/halt-once` | the motion stream's `poseAt`, `probe` |
 | MirrorLink | rig | output off, the controller's link closed and opened, on, trim L; a halt, Start | R stands while the calibration loads again; the scan starts | `volt`, `perf.motion` |
 | Manual Control | rig | `planner-edge`: each eye from 0 V to its edge on X, Y and the corners, in both profiles | there within 120 ms, within 0.05 V, no fault, no clamp; skipped where the core has no `edgeVolts` | the motion stream's `poseAt`, `probe` |
-| Manual Control, MirrorLink, Split Tracking, Extrinsic, Drift | rig | `fly-at-edge`: a still target past the range, on each axis, one eye and both; another range meanwhile; output off, on; capture, scan and arm there | at the edge within 0.05 V, the shortfall told and gone when it ends; the scan and Drift's move are refused | `short`, `volt`, the lease's `shortfall`, the capture |
+| Manual Control, MirrorLink, Extrinsic, Drift | rig | `fly-at-edge`: a still target past the range, on each axis, one eye and both; another range meanwhile; output off, on; capture and scan there | at the edge within 0.05 V, the shortfall told and gone when it ends; the scan and Drift's move are refused | `short`, `volt`, the lease's `shortfall`, the capture |
 | Manage Cameras | rig | `moved-apps`: close it in a trigger test of the foveas | every camera runs free | frame counts |
 | Multi-Fovea | rig | close it while it tours and records | disarmed and released, the file reads back | `instanceExits`, the file |
 | Mirror Dynamics | rig, eye | close it as far on as the light lets it: Scan needs one LED in a dim room | disarmed and released, every camera runs free; the row names the step | `step`, frame counts |
-| Seven apps on the rig | rig | another process holds a fovea; open; it lets go; Retry | the failure is named, then it opens | `status`, `ready` |
+| Six apps on the rig | rig | another process holds a fovea; open; it lets go; Retry | the failure is named, then it opens | `status`, `ready` |
 | Any two apps | eye | switch while the first one's output is on | the closing window does not flash "Mirror output is off" | the window |
 | Manual Control | rig | `kills`: close its window, kill its process, three times each; quit | acked, or `died` and the janitor disarms; Reopen starts it with the output off | `instanceExits` |
 | Any app | eye | open it while another program has the controller; free it; Home; open again | the failure is named, then it opens | the page |
-| Split Tracking, MirrorLink | rig | `measure-writes`: 10 s on Kp and on the amplitude slider | figures, no limit: messages a second, worst gap, bytes | the control meter |
-| Split Tracking | rig | two peers patch different gains at once; one that claims is killed | figures; the claim ends | the peers' answers, `status.claims` |
-| Recording, in the four apps above but Multi-Fovea | rig | record 5 or 10 s | nothing dropped, the file reads back | `recordingStreams` |
+| Disparity Scope, MirrorLink | rig | `measure-writes`: 7 s on the Pan gain and on the amplitude slider | figures, no limit: messages a second, worst gap, bytes | the control meter |
+| Disparity Scope | rig | two peers patch different gains at once; one that claims is killed | figures; the claim ends | the peers' answers, `status.claims` |
+| Recording, in the three apps above but Multi-Fovea | rig | record 5 or 10 s | nothing dropped, the file reads back | `recordingStreams` |
 | Every app | eye | look at the run's pictures | sharp, upright, right colours, no overlap | `<app>.jpg` |
 | Mirror Dynamics | eye | one LED lit, dim room; Start, Next up to Fit; no Save | a fit for each axis | the page |
 | Intrinsic, Extrinsic, Distortion, Whole Rig | eye | hold the target or marker in view | it is detected | `detection` |
-| Split Tracking, Hybrid | eye | arm on a moving dot, 30 s | no hop, not lost | `tracking`, `tracked` |
 | Whole Rig | rig, eye | note a camera's exposure, gain and rate in Manage Cameras; strip in view; Start, Stop after the second mirror visit, close; no Apply | the same exposure, gain and rate as before | `views` of `manage-cameras` |
 | Manage Cameras | rig | `testTrigger`, close the app within 1 s, open it again | it closes, every camera runs free, a picture from each | `status.error`, `system.perfSnapshot` |
 | Viewer | eye | open a recording | three pictures mid-file | the window |
@@ -80,8 +78,8 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | MirrorLink's scan or vergence | `mirror-link`, `mirror-link-edges`, `write-path` |
 | Process, window or switch | `visits`, `opens`, `visit-rig`, `kills` |
 | Motion, firmware, controller | `mirror-link`, `multi-fovea`, `manual-control`, Mirror Dynamics |
-| Camera, Aravis, frame path | `every-app-opens`, `opens`, `mirror-link`, `split-tracking` |
-| Tracker, matcher, OpenCV | `split-tracking`, `disparity-scope`, Hybrid, target detection |
+| Camera, Aravis, frame path | `every-app-opens`, `opens`, `mirror-link`, `disparity-scope` |
+| Tracker, matcher, OpenCV | `disparity-scope`, Hybrid, target detection |
 | Recorder, file format | `mirror-link`, `manual-control`, Viewer |
 | Window, view | `opens`, its pictures |
 | Release | everything |
@@ -95,7 +93,7 @@ One checkout is built per head, and this folder runs against each: `FOVEA_CHECKO
 | 1 | `step4/write-path` | every script but `planner-edge`, `halt`, `mirror-link-views`, `moved-apps` | 16 |
 | 2 | `step5/app-shape` | `visits opens mirror-link mirror-link-edges mirror-link-views write-path measure-writes moved-apps multi-fovea calibrate-drift` | 16 |
 | 3 | `step6/planner-edge` | `planner-edge manual-control mirror-link` | 4 |
-| 4 | `step6/halt-once` | `halt write-path disparity-scope split-tracking` | 6 |
+| 4 | `step6/halt-once` | `halt write-path disparity-scope` | 6 |
 
 Compare the seconds per script, and the figures of `measure-writes` and of `mirror-link`'s drags, between 1 and 2. The merged head then takes every script, about 27 minutes.
 
