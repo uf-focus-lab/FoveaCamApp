@@ -22,67 +22,23 @@ export function hasMeasuredFoveaReadout(camera: CameraLease["camera"]): boolean 
     camera.getFeatureInt("Width") === 1440 && camera.getFeatureInt("Height") === 1080;
 }
 
-/** GenICam names for a lease's trigger input + strobe output — camera-model
- *  specific. Defaults follow the FLIR Blackfly S line map AND the V0.1
- *  controller board (docs/spec/controller/rig.md §Cameras, `firmware/include/Board.h`),
- *  which cables all four lines of every camera (C, L and R) 1:1 through
- *  `J_CAMn`:
+/** The camera's trigger input and strobe output, as the V0.1 board cables them
+ *  (docs/spec/controller/rig.md §Cameras, `firmware/include/Board.h`):
  *
- *  - `triggerSource` = **Line3** (FLIR BFS: non-isolated INPUT-ONLY line,
- *    high 2.6..3.6 V, pin 1): the camera input the Teensy drives at 3.3 V
- *    (`Board::camera[n].trigger`). Line3 is also the camera's 8-24 V VAUX
- *    power input; never power a camera through its GPIO cable on this rig.
- *  - `lineSelector` = **Line2** (non-isolated bidirectional, pin 3): set as
- *    an ExposureActive output. The BFS Line2 output is OPEN DRAIN and, with
- *    `LineInverter=false`, is ON (pulls LOW) while idle and releases during
- *    exposure (bench 2026-10-22).
- *  - `lineInverter` = **true**: the line idles released (HIGH on the Teensy's
- *    INPUT_PULLUP pin, `Board::camera[n].strobe`) and pulls LOW while
- *    exposing, matching `Board::STROBE_ACTIVE_LEVEL = LOW`; an unplugged or
- *    unprogrammed line reads released and fails as a clean strobe timeout.
- *    `false` makes an idle line read as a permanent exposure.
- *
- *  Bench fallback, the opto pair: `{ triggerSource: "Line0", lineSelector:
- *  "Line1" }`. Its `lineInverter` polarity is unmeasured. The
- *  firmware would also have to pulse the Line0 pins
- *  (`Board::camera[n].opto_trigger`), which the V0.1 build does not. Verify the names against
- *  `lease.camera.trigger_source_options` on a new camera model
- *  ({@link armTrigger} checks it). */
-export interface TriggerLines {
-  triggerSource?: string;
-  lineSelector?: string;
-  lineInverter?: boolean;
-}
-
-/** FLIR BFS lines whose `LineMode` is writable: only Line2. Line0/Line1 are
- *  fixed-direction opto lines and Line3 is input-only, so a trigger on any of
- *  those needs no `LineMode=Input` write. */
-const BIDIRECTIONAL_LINES: ReadonlySet<string> = new Set(["Line2"]);
+ *  - Line3 (FLIR BFS: non-isolated INPUT-ONLY line, high 2.6..3.6 V, pin 1), which the
+ *    Teensy drives at 3.3 V (`Board::camera[n].trigger`). It is also the camera's 8-24 V
+ *    VAUX power input; never power a camera through its GPIO cable on this rig.
+ *  - Line2 (non-isolated bidirectional, pin 3), an ExposureActive output. It is OPEN DRAIN:
+ *    with `LineInverter=true` it idles released (the Teensy's INPUT_PULLUP pin,
+ *    `Board::camera[n].strobe`) and pulls LOW while exposing, matching
+ *    `Board::STROBE_ACTIVE_LEVEL = LOW`; an unplugged or unprogrammed line reads released
+ *    and fails as a clean strobe timeout. `false` makes an idle line read as a permanent exposure. */
+const TRIGGER_LINE = "Line3", STROBE_LINE = "Line2";
 
 /** What {@link armTrigger} could not program, for the caller's
  *  diagnostics. `lineInverter` is the first error line of a failed
  *  `LineInverter` write (null = written). */
 export type HardwareTriggerResult = { lineInverter: string | null };
-
-/** `LineInverter` is a GenICam IBoolean. The native `setFeature` goes
- *  through `arv_camera_set_string`, which refuses non-string nodes
- *  ("[LineInverter:ArvGcBoolean] Not a ArvGcString"), so the write goes
- *  through the binding's `setFeatureBool` (`arv_camera_set_boolean`). The
- *  string path stays as a fallback for a camera object without it (an older
- *  addon build, or a test fake). */
-function setBooleanFeature(
-  camera: CameraLease["camera"],
-  name: string,
-  value: boolean,
-): void {
-  if (typeof camera.setFeatureBool === "function")
-    camera.setFeatureBool(name, value);
-  else camera.setFeature(name, value ? "true" : "false");
-}
-
-function getBooleanFeature(camera: CameraLease["camera"], name: string): boolean {
-  return typeof camera.getFeatureBool === "function" ? camera.getFeatureBool(name) : camera.getFeature(name) === "true";
-}
 
 /** A line's direction and output signal as the camera had them free-running. */
 export type LineState = { mode: string; source: string; inverted: boolean };
@@ -102,20 +58,16 @@ export function keepTriggerLines(memory: TriggerLineMemory): void {
   lineMemory = memory;
 }
 
-function readLines(camera: CameraLease["camera"], lines: readonly string[]): TriggerLineSnapshot | null {
+function readStrobeLine(camera: CameraLease["camera"]): TriggerLineSnapshot | null {
   try {
     const selector = camera.getFeature("LineSelector");
-    const states: Record<string, LineState> = {};
     try {
-      for (const line of lines) {
-        camera.setFeature("LineSelector", line);
-        states[line] = { mode: camera.getFeature("LineMode"), source: camera.getFeature("LineSource"),
-          inverted: getBooleanFeature(camera, "LineInverter") };
-      }
+      camera.setFeature("LineSelector", STROBE_LINE);
+      return { selector, lines: { [STROBE_LINE]: { mode: camera.getFeature("LineMode"), source: camera.getFeature("LineSource"),
+        inverted: camera.getFeatureBool("LineInverter") } } };
     } finally {
       camera.setFeature("LineSelector", selector);
     }
-    return { selector, lines: states };
   } catch {
     return null;
   }
@@ -131,7 +83,7 @@ export function restoreTriggerLines(camera: CameraLease["camera"], snapshot: Tri
     write(`${line} select`, () => camera.setFeature("LineSelector", line));
     // Source and polarity are writable while the line is still an output.
     write(`${line} LineSource`, () => camera.setFeature("LineSource", state.source));
-    write(`${line} LineInverter`, () => setBooleanFeature(camera, "LineInverter", state.inverted));
+    write(`${line} LineInverter`, () => camera.setFeatureBool("LineInverter", state.inverted));
     write(`${line} LineMode`, () => camera.setFeature("LineMode", state.mode));
   }
   write("LineSelector", () => camera.setFeature("LineSelector", snapshot.selector));
@@ -187,42 +139,19 @@ export function runFree(camera: CameraLease["camera"]): void {
 }
 
 /**
- * Switches `lease`'s camera into hardware-triggered mode and configures
- * `lineSelector` as an ExposureActive output (strobe) via the generic
- * feature accessors. The GenICam sequence, in order:
+ * Switches `lease`'s camera to triggers from `source`: the board's trigger line, or
+ * "Software" for `camera.softwareTrigger()`. The strobe line reports its exposures either way.
  *
- * 1. `LineSelector=<triggerSource>`, `LineMode=Input`, only when the
- *    trigger line is the bidirectional Line2, so a camera whose saved config
- *    left it as an output never drives against the Teensy's trigger pin.
- *    (The default Line3 is input-only on the BFS; nothing to force.)
- * 2. `setTrigger(triggerSource)`.
- * 3. `LineSelector=<lineSelector>`, `LineMode=Output`,
- *    `LineSource=ExposureActive`, `LineInverter=<lineInverter>`.
- *
- * `setTrigger` wraps `arv_camera_set_trigger(source)`, whose argument is the
- * trigger SOURCE — Aravis itself sets TriggerMode=On,
- * TriggerSelector=FrameStart, and TriggerActivation=RisingEdge. (Passing
- * "FrameStart" here fails with "[TriggerSource] 'FrameStart' not an entry".)
- * A source missing from `trigger_source_options` is refused up front with
- * the offered list. `LineInverter` is written through the binding's boolean
- * setter `setFeatureBool` (see {@link setBooleanFeature}); a failure of that
- * one write is still returned, not thrown (the engage diagnostics surface it).
- * Runs through
- * `lease.reconfigure()` so shared-handle mutation stays on the lease's safe
- * path — pipe consumers ride the transient.
+ * `setTrigger` wraps `arv_camera_set_trigger(source)`: Aravis itself sets TriggerMode=On,
+ * TriggerSelector=FrameStart and TriggerActivation=RisingEdge. A source the camera does not
+ * offer is refused up front with the offered list. A refused `LineInverter` is returned, not
+ * thrown. Runs through `lease.reconfigure()`, so pipe consumers ride the transient.
+ * After a throw too, {@link disarmTrigger} brings the camera back.
  */
 export async function armTrigger(
   lease: CameraLease,
-  {
-    triggerSource = "Line3",
-    lineSelector = "Line2",
-    lineInverter = true,
-  }: TriggerLines = {},
+  source: "Line3" | "Software" = TRIGGER_LINE,
 ): Promise<HardwareTriggerResult> {
-  if (triggerSource === lineSelector)
-    throw new Error(
-      `trigger source and strobe line are both ${triggerSource}: one line cannot be input and output`,
-    );
   const result: HardwareTriggerResult = { lineInverter: null };
   await lease.reconfigure(() => {
     const { camera } = lease;
@@ -232,32 +161,23 @@ export async function armTrigger(
     } catch {
       offered = undefined; // unreadable list: setTrigger is the judge
     }
-    if (
-      Array.isArray(offered) &&
-      offered.length > 0 &&
-      !offered.includes(triggerSource)
-    )
+    if (Array.isArray(offered) && offered.length > 0 && !offered.includes(source))
       throw new Error(
-        `TriggerSource '${triggerSource}' not offered by this camera (options: ${offered.join(", ")})`,
+        `TriggerSource '${source}' not offered by this camera (options: ${offered.join(", ")})`,
       );
     if (!freeRunLines.has(camera.serial)) {
-      const lines = BIDIRECTIONAL_LINES.has(triggerSource) ? [triggerSource, lineSelector] : [lineSelector];
-      const snapshot = readLines(camera, lines);
+      const snapshot = readStrobeLine(camera);
       if (snapshot) {
         freeRunLines.set(camera.serial, snapshot);
         try { lineMemory.remember(camera.serial, snapshot); } catch { /* best effort */ }
       }
     }
-    if (BIDIRECTIONAL_LINES.has(triggerSource)) {
-      camera.setFeature("LineSelector", triggerSource);
-      camera.setFeature("LineMode", "Input");
-    }
-    camera.setTrigger(triggerSource);
-    camera.setFeature("LineSelector", lineSelector);
+    camera.setTrigger(source);
+    camera.setFeature("LineSelector", STROBE_LINE);
     camera.setFeature("LineMode", "Output");
     camera.setFeature("LineSource", "ExposureActive");
     try {
-      setBooleanFeature(camera, "LineInverter", lineInverter);
+      camera.setFeatureBool("LineInverter", true);
     } catch (e) {
       result.lineInverter = errorLine(e);
     }
@@ -290,7 +210,7 @@ const TRIGGER_CONFIG_FEATURES = [
   "LineSelector",
   "LineMode",
   "LineSource",
-  "LineInverter", // IBoolean: read through getFeatureBool when available
+  "LineInverter", // IBoolean: read through getFeatureBool
 
   "ExposureMode",
   "ExposureAuto",
@@ -313,7 +233,7 @@ export function readTriggerConfig(lease: CameraLease): Record<string, string> {
   };
   for (const name of TRIGGER_CONFIG_FEATURES)
     probe(name, () =>
-      name === "LineInverter" && typeof camera.getFeatureBool === "function"
+      name === "LineInverter"
         ? String(camera.getFeatureBool(name))
         : camera.getFeature(name),
     );

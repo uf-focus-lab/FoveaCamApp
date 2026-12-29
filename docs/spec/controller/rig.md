@@ -72,15 +72,8 @@ per-process exclusive — `spec/arch/processes.md`).
   3.3 V power output on Line2 (FLIR `V3_3Enable`), leave it off: the Teensy
   reads that line. Plug in the ground pins (5, 6) before any signal line,
   as FLIR warns.
-- **Opto pair (bench fallback):** Line0/Line1 stay cabled but are not used.
-  The opto output (Line1) is open-collector and has the same active-LOW
-  shape as Line2, so
-  `armTrigger(lease, { triggerSource: "Line0", lineSelector: "Line1" })`
-  matches `STROBE_ACTIVE_LEVEL` as is; the firmware would also have to
-  pulse the opto trigger pins (`Board::camera[].opto_trigger`) instead of
-  Line3, which the V0.1 build does not. The opto input wants the MCU pulse
-  within its voltage spec and adds µs-scale edge lag. That lag does not
-  matter at the ms-scale pulse widths `pairTriggerBudget` derives.
+- **Opto pair:** Line0/Line1 stay cabled but are not used, and the V0.1 firmware does not
+  pulse them.
 - **Controller side:** `firmware/include/Board.h` `camera[]` is indexed in
   the TRIGGERS camera-mask bit order (0 = C, 1 = L, 2 = R). Its
   pin pairs are named from the controller's side: `trigger` (Teensy OUTPUT

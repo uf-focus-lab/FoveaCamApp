@@ -484,8 +484,7 @@ mode and starts it again (`Arv::Camera::set_trigger` / `clear_triggers`), so a s
 costs a frame or two. A mode written during a triggered exposure reads back as written,
 yet the camera may deliver no more frames.
 
-**Strobe lines.** `armTrigger` reads the strobe line (and a
-bidirectional trigger line) as the camera had it free-running before it
+**Strobe lines.** `armTrigger` reads the strobe line as the camera had it free-running before it
 writes Output / ExposureActive; `disarmTrigger` writes it back, so a
 camera whose Line2 was an input is an input again after any app that
 triggered it. The registry keeps the snapshot in the store

@@ -9,7 +9,7 @@
 // + the strobe line, disable clears — driven with a fake lease (no native core).
 // Defaults follow the V0.1 board (docs/spec/controller/rig.md §Cameras): trigger on
 // camera Line3 (the BFS's input-only non-isolated line), ExposureActive strobe
-// on camera Line2 (open-drain, active LOW at the Teensy), not inverted.
+// on camera Line2 (open-drain, active LOW at the Teensy).
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -21,7 +21,7 @@ import {
 import type { CameraLease } from "@orchestrator/registry";
 
 function makeFakeLease(
-  opts: { triggerSourceOptions?: string[]; boolWriter?: boolean } = {},
+  opts: { triggerSourceOptions?: string[] } = {},
 ) {
   /** Every write in call order: setFeature (`Name=value`), setTrigger
    *  (`setTrigger=src`) and setFeatureBool (`Name:bool=value`). */
@@ -44,14 +44,11 @@ function makeFakeLease(
       if (!(name in features)) throw new Error(`[${name}] Not found`);
       return features[name] === "true";
     }),
-  };
-  // The native binding's boolean setter (arv_camera_set_boolean). Omit it
-  // (boolWriter: false) to model an older addon build without the method.
-  if (opts.boolWriter !== false)
-    camera.setFeatureBool = vi.fn((name: string, value: boolean) => {
+    setFeatureBool: vi.fn((name: string, value: boolean) => {
       writes.push(`${name}:bool=${value}`);
       features[name] = String(value);
-    });
+    }),
+  };
   if (opts.triggerSourceOptions)
     camera.trigger_source_options = opts.triggerSourceOptions;
   const lease = {
@@ -110,36 +107,12 @@ describe("armTrigger", () => {
     ]);
   });
 
-  it("forces LineMode=Input on a bidirectional (Line2) trigger line before selecting it", async () => {
-    const { lease, writes } = makeFakeLease();
-    await armTrigger(lease, { triggerSource: "Line2", lineSelector: "Line1" });
-    expect(writes.slice(0, 3)).toEqual([
-      "LineSelector=Line2",
-      "LineMode=Input",
-      "setTrigger=Line2",
-    ]);
-  });
-
   it("writes LineInverter through the boolean setter, never the string one", async () => {
     const { lease, camera } = makeFakeLease();
     await armTrigger(lease);
     expect(camera.setFeatureBool).toHaveBeenCalledTimes(1);
     expect(camera.setFeatureBool).toHaveBeenCalledWith("LineInverter", true);
     expect(camera.setFeature).not.toHaveBeenCalledWith("LineInverter", expect.anything());
-  });
-
-  it("writes LineInverter=false through the boolean setter when asked", async () => {
-    const { lease, camera } = makeFakeLease();
-    await armTrigger(lease, { lineInverter: false });
-    expect(camera.setFeatureBool).toHaveBeenCalledWith("LineInverter", false);
-    expect(camera.setFeature).not.toHaveBeenCalledWith("LineInverter", expect.anything());
-  });
-
-  it("falls back to the string setter on a binding without setFeatureBool", async () => {
-    const { lease, writes } = makeFakeLease({ boolWriter: false });
-    const result = await armTrigger(lease);
-    expect(writes.at(-1)).toBe("LineInverter=true");
-    expect(result).toEqual({ lineInverter: null });
   });
 
   it("reports (does not throw) a failed boolean LineInverter write", async () => {
@@ -150,46 +123,6 @@ describe("armTrigger", () => {
     const result = await armTrigger(lease);
     expect(result.lineInverter).toBe("[LineInverter] Not writable");
     expect(camera.setTrigger).toHaveBeenCalledWith("Line3");
-  });
-
-  it("reports (does not throw) a LineInverter write the string fallback cannot do", async () => {
-    const { lease, camera } = makeFakeLease({ boolWriter: false });
-    const base = camera.setFeature.getMockImplementation()!;
-    camera.setFeature.mockImplementation((name: string, value: string) => {
-      if (name === "LineInverter")
-        throw new Error("[LineInverter:ArvGcBoolean] Not a ArvGcString\nmore");
-      base(name, value);
-    });
-    const result = await armTrigger(lease);
-    expect(result.lineInverter).toBe("[LineInverter:ArvGcBoolean] Not a ArvGcString");
-    expect(camera.setTrigger).toHaveBeenCalledWith("Line3");
-  });
-
-  it("keeps the opto pair selectable as a bench fallback (inverter is the caller's call)", async () => {
-    const { lease, camera, writes } = makeFakeLease();
-    await armTrigger(lease, {
-      triggerSource: "Line0",
-      lineSelector: "Line1",
-      lineInverter: false,
-    });
-    expect(camera.setTrigger).toHaveBeenCalledWith("Line0");
-    // Line0/Line1 are fixed-direction opto lines: no LineMode=Input write on
-    // the trigger side.
-    expect(writes).toEqual([
-      "setTrigger=Line0",
-      "LineSelector=Line1",
-      "LineMode=Output",
-      "LineSource=ExposureActive",
-      "LineInverter:bool=false",
-    ]);
-  });
-
-  it("refuses one line as both trigger and strobe", async () => {
-    const { lease, raw } = makeFakeLease();
-    await expect(
-      armTrigger(lease, { triggerSource: "Line2", lineSelector: "Line2" }),
-    ).rejects.toThrow("both Line2");
-    expect(raw.reconfigure).not.toHaveBeenCalled();
   });
 
   it("refuses a source missing from trigger_source_options, naming the offered list", async () => {
@@ -225,7 +158,7 @@ describe("armTrigger", () => {
 describe("a software source", () => {
   it("uses the Software source and still programs the Line2 strobe", async () => {
     const { lease, camera, writes } = makeFakeLease();
-    await armTrigger(lease, { triggerSource: "Software" });
+    await armTrigger(lease, "Software");
     expect(camera.setTrigger).toHaveBeenCalledWith("Software");
     // No line to force to Input for a software source.
     expect(writes).toEqual([
