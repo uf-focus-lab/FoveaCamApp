@@ -234,7 +234,7 @@ For the other patterns, follow these steps.
    end of the timing row is the share of each period the cameras can expose, as the
    mirror's planner drew it; before Start it reads "—".
 
-   - **Ring** shows **Orbit frequency** and the corresponding camera FPS. For
+   - **Ring** shows the orbit frequency as **Freq** and the corresponding camera FPS. For
      example, 50 Hz means 25 frames/s with a fixed 20 ms exposure.
    - **Sawtooth** takes one frame per sweep. Drag the shaded exposure window to move
      it within the sweep, or drag an edge to resize it. Arrow keys move the focused
