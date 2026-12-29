@@ -118,7 +118,7 @@ add_test(NAME motion-joint COMMAND motion-virtual
   103/ellipse-50hz-1 103/sawtooth-50hz-1 100/default 98/imm-tri250-liney-0
   107/centre 97/liney-starved300 wire/scan-segments-lost laps/stable-drift
   host/js-dead host/process-dead search/visits-on-trial-then-halt-L
-  track/stamped-ahead halt/both-step1)
+  track/stamped-ahead halt/both-step1 servo/host-stale)
 set_tests_properties(motion-joint PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 
 # motion-units: the units of the core's motion stream, each on its own.

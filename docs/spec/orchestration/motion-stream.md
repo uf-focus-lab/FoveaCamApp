@@ -74,8 +74,10 @@ of the planner's own (`hostStale`, `closed`, a program dropped after repeated
 refusals) ends it like a halt, before its fault is told, and no setpoint
 claimed before a stop brings it back.
 
-**Every stop, the planner's own too, ends the setpoint links of its eyes: after it
-only a command or a new link moves them** (`Stream::stop`). A servo that went on
+**A halt, a hold, `hostStale` and `closed` end the setpoint links of their eyes:
+after one only a command or a new link moves them** (`Stream::stop`). This does not
+cover a dropped program or a disarm of the controller's own, which keep the links;
+the app halts on a disarm. A servo that went on
 sending while the host was stale moves nothing once the host answers; its app
 links it anew.
 

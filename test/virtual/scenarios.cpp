@@ -422,7 +422,39 @@ void servoAfterStop(Rig &rig, Report &report, bool stale) {
   report.expect(moves("linked anew", 300 * MS), "a new link moves nothing");
 }
 
+// A servo and a link for each eye, as the apps have them: halting one eye ends
+// its own link, and the other eye's servo goes on.
+void oneServoHalted(Rig &rig, Report &report, uint8_t eye) {
+  Motion::Stream &s = rig.stream();
+  Servo servos[2];
+  double volts = 10;
+  for (int e = 0; e < 2; e++)
+    s.linkSetpoint(uint8_t(1 << e), servos[e].port);
+  std::function<void()> send = [&] {
+    volts += 0.2;
+    for (Servo &servo : servos)
+      servo.send({volts, 0}, rig.now());
+    rig.world.at(rig.now() + 10 * MS, send);
+  };
+  send();
+  rig.world.run(300 * MS);
+  s.halt(eye);
+  rig.world.run(50 * MS);
+  const auto at = [&](int e) { return s.poseAt(rig.now())->eyes[e].d.x / Protocol::Limits::D_PER_VOLT; };
+  const double from[2] = {at(0), at(1)};
+  rig.world.run(500 * MS);
+  const double moved[2] = {at(0) - from[0], at(1) - from[1]};
+  const int halted = eye == LEFT ? 0 : 1;
+  report.say("moved %.2f and %.2f V", moved[0], moved[1]);
+  report.expect(from[halted] > 12, "the servo did not drive the halted eye before");
+  report.expect(std::abs(moved[halted]) < 0.05, "the halted eye moves");
+  report.expect(moved[!halted] > 8, "the other eye's servo stopped");
+  report.expect(rig.faults.empty(), "a fault");
+}
+
 void addLateSetpoints(std::vector<Scenario> &out) {
+  for (const uint8_t eye : {uint8_t(LEFT), uint8_t(RIGHT)})
+    out.push_back({std::string("servo/halt-") + (eye == LEFT ? "L" : "R"), {}, [eye](Rig &rig, Report &report) { oneServoHalted(rig, report, eye); }});
   for (const bool stale : {false, true})
     out.push_back({std::string("servo/") + (stale ? "host-stale" : "halt"), {}, [stale](Rig &rig, Report &report) { servoAfterStop(rig, report, stale); }});
   for (const bool hold : {false, true})

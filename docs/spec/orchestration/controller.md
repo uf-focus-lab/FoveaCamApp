@@ -706,7 +706,7 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - `linkExposures(camera, sink)` feeds a camera's exposure records to a brick's
   `exposures` port, relinks after a reconnect, and returns the unlink; `release()` unlinks.
 - `drive(eye, node)` lets a `mirror-out` node aim the eye, each sample as `follow` would,
-  without JavaScript. **A halt or a hold of the eye, or a stop of the planner's own, ends the link in the stream itself**, so no
+  without JavaScript. **A halt or a hold of the eye, `hostStale` or `closed` ends the link in the stream itself**, so no
   sample moves a halted mirror; the session drives again to go on. `MotionSession.drive` holds
   that link exactly while the eye is calibrated, connected and does not stand.
 - `linkPose(eye, sink)` links a homography undistort brick's `pose` port the
