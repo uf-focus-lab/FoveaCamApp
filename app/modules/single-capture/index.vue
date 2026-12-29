@@ -44,18 +44,18 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 <style scoped lang="scss">
 .none { margin: 20px; }
 .content {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
+  display: grid;
+  grid-template-rows: auto auto;
+  align-content: start;
+  justify-items: center;
+  gap: 12px;
   width: 100%;
-  height: 100%;
-  --size: min(90vw, 120vh);
+  padding: 0 1rem;
 }
 .stream {
-  width: var(--size);
-  height: calc(var(--size) * 3 / 4);
-  margin: 2rem;
+  // What stands besides the picture: its title, the gap, the controls and a margin.
+  width: min(100%, (var(--page-height, 100vh) - 100px) * 4 / 3);
+  aspect-ratio: 4 / 3;
 }
 .controls {
   display: flex;
