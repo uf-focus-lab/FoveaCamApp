@@ -36,10 +36,11 @@ function format(v?: number | bigint) {
   border: 1px solid var(--text-dim);
   .row {
     .cell {
-      min-inline-size: 10ch;
+      min-inline-size: 8ch;
       font-variant-numeric: tabular-nums;
       text-align: right;
-      padding: 0.2em 0.5em;
+      padding: 0.2em 0.4em;
+      font-size: 0.85em;
       border: 1px solid var(--text-bright);
       font-family: var(--font-mono);
     }
