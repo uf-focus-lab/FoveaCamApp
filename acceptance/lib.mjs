@@ -25,8 +25,10 @@ export const ownerStore = () => {
   return hash.digest("hex");
 };
 
-/** Takes the machine's quiet lock, or says who has it: never remove another's. Returns what gives it back. */
+/** Takes the machine's quiet lock, or says who has it: never remove another's. Returns what gives it back.
+ *  A gate that started this run holds it already. */
 export function hold() {
+  if (attempt(() => readdirSync(LOCK).join()) === `gate-${process.ppid}`) return () => {};
   if (attempt(() => mkdirSync(LOCK) ?? true) === null) throw new Error(`${LOCK} is held by ${readdirSync(LOCK).join() || "someone unnamed"}`);
   writeFileSync(TOKEN, "");
   return () => { unlinkSync(TOKEN); rmdirSync(LOCK); };

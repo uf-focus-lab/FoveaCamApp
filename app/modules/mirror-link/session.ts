@@ -35,6 +35,7 @@ import { createEyeLane } from "./eye-lane";
 import { createScanLock } from "./scan-lock";
 import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
+import { takeMirrors } from "./mirrors";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
 import { createDragRelease } from "./drag-release";
@@ -413,7 +414,7 @@ async function openVisit(
   scope.defer(() => {
     s.telemetry({ ready: false });
   });
-  motion = rig.mirrors({
+  motion = takeMirrors(rig, {
     aim: () => {
       pose.tracked = false;
       aim();
@@ -428,16 +429,10 @@ async function openVisit(
       s.telemetry({ short: pose.shortOf(volts) });
       pushNominalH();
     },
-  });
-  scope.defer(() => {
+  }, scan, () => {
     motion = null;
     pose.tracked = false;
-  });
-  vergence.linkTracks();
-  scope.defer(motion.lease.onExposure(scan.onExposure));
-  scope.defer(motion.lease.onFault(scan.onFault));
-  // Runs first: the scan stops while the lease and the cameras are live (spec §teardown).
-  scope.defer(async () => {
+  }, async () => {
     scan.close();
     decoders.psfVisible = false;
     psfFocus.L = psfFocus.R = null;
@@ -460,6 +455,7 @@ async function openVisit(
       }
     });
   });
+  vergence.linkTracks();
 
   scan.open();
   // Telemetry tick: watches for missing exposures.

@@ -3,7 +3,8 @@
 // The gate, for a developer's machine and for CI: node scripts/gate.mjs TIER... [options]
 //   commit   boundaries, types, unit tests
 //   native   the core and host builds and their tests; only when the native code changed,
-//            and every scenario of motion-virtual when the motion code did
+//            and every scenario of motion-virtual when the motion code did; off CI, every app
+//            opens on synthetic cameras whatever changed
 //   nightly  both, with the tests of the scripts and every core test, wall-clock ones too, in three rounds
 //   --base REF      what "changed" is measured against: the parent branch (origin/master)
 //   --only A,B  --skip A,B     by stage name;  --rounds N  of the nightly core tests
@@ -52,6 +53,7 @@ const STAGES = [
   { name: "scripts", tier: "nightly", run: ["python3", "-m", "unittest", "discover", "-s", "scripts"], env: { NODE: process.execPath }, needs: python("cv2", "numpy") },
   { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
   { name: "motion-virtual", tier: "native", run: [join(HOST, "motion-virtual"), "--once"], needs: motionUnchanged },
+  { name: "every-app-opens", tier: "native", always: true, cwd: APP, run: node(join(ROOT, "acceptance/run.mjs"), "every-app-opens"), env: { FOVEA_BACKGROUND: "1" }, needs: display },
   ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
   ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
 ];
@@ -61,6 +63,10 @@ function python(...modules) {
   return () => {
     if (!process.env.CI && spawnSync("python3", ["-c", `import ${modules}`]).status !== 0) return `python3 lacks one of ${modules.join(", ")} here; CI runs it`;
   };
+}
+
+function display() {
+  if (process.env.CI) return "a runner has no display";
 }
 
 function graphics() {
@@ -164,9 +170,9 @@ for (const name of [...(only || []), ...skip]) {
 }
 const unchanged = nativeUnchanged();
 /** Why a stage stays out, or nothing. */
-const reason = ({ name, tier, needs }) =>
+const reason = ({ name, tier, needs, always }) =>
   !tiers.includes(tier) ? `${tier} tier${tier === "native" && !unchanged ? ", not asked for though its code changed" : ""}` : only && !only.includes(name) ? "--only" : skip.includes(name) ? "--skip"
-    : tier === "native" && !nightly && !only && unchanged || needs?.();
+    : tier === "native" && !always && !nightly && !only && unchanged || needs?.();
 const leftOut = new Map(STAGES.map((stage) => [stage.name, reason(stage)]).filter(([, why]) => why));
 const stages = STAGES.filter(({ name }) => !leftOut.has(name));
 const skipped = () => {
