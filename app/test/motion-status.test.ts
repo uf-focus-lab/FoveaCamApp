@@ -18,8 +18,8 @@ describe("statusView", () => {
 
   it("shows a stop of the planner's own as a halt that a command ends", () => {
     const stalled = statusView({ kind: "waiting", fault: "hostStale" });
-    expect(stalled).toMatchObject({ state: "fault", kind: "waiting", text: "halted", title: "Stopped: the app stalled. Steer to resume." });
-    expect(statusView({ kind: "waiting", fault: "plannerSilent" }).title).toBe("Stopped: planner silent. Steer to resume.");
+    expect(stalled).toMatchObject({ state: "fault", kind: "waiting", text: "halted", title: "Stopped: the app stalled." });
+    expect(statusView({ kind: "waiting", fault: "plannerSilent" }).title).toBe("Stopped: planner silent.");
     expect([stalled, statusView({ kind: "halted" }), statusView({ kind: "waiting" }), null].map(isHalt)).toEqual([true, true, false, false]);
   });
 

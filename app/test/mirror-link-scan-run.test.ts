@@ -323,7 +323,7 @@ it("is settling until both eyes expose on their new windows; an exposure of the 
 
 it.each([
   [{ source: "actuation", kind: "closed", detail: "The controller disconnected" }, "Stopped · The controller disconnected"],
-  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled. Steer to resume."],
+  [{ source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive" }, "Stopped: the app stalled."],
 ])("a stream that ends (%o) ends the scan and the edit under way", async (ends, title) => {
   const { run, telemetry, fly, change, fault } = make();
   await fly();

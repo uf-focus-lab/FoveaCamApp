@@ -815,7 +815,7 @@ controller is back, and a lease's own `halt()` lets no eye stand, so a re-send m
 **A halt carries its cause, and one title says it in every app.** The node keeps the cause with the standing eye
 (`lease.stoppedBy`): null when the drivers went off, else the kind of the planner's own stop. The drivers take the place
 of a planner's stop, never the other way round. A planner's stop looks as `halted` does and says "Stopped: the app
-stalled. Steer to resume." (`stoppedTitle`), but its status is `waiting`, for the output is on and the next command is
+stalled." (`stoppedTitle`), but its status is `waiting`, for the output is on and the next command is
 taken. A servo is linked again by the command that wakes its eye; nothing links it by itself.
 
 While the mirror output is off a session shows `halted`. **What it shows

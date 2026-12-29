@@ -194,7 +194,7 @@ it("a lease whose first callback throws lets go of all it took", async () => {
 describe("the halt rule of a motion session", () => {
   const [l, r] = [{ x: 1, y: 0 }, { x: 2, y: 0 }], target = { volts: l }, PAIR = { volts: [l, r] as [typeof l, typeof r] };
   type Options = Partial<MotionSessionOptions>;
-  const STALLED = "Stopped: the app stalled. Steer to resume.";
+  const STALLED = "Stopped: the app stalled.";
 
   /** A session on the real node; `aim` sends the pair, as an app does. */
   async function opened(options: Options = {}) {
