@@ -180,6 +180,7 @@ function bbox(points: Point2d[]): string {
   const pad = Math.max(w, h) * 0.2;
   return `${x0 - pad} ${y0 - pad} ${w + pad * 2} ${h + pad * 2}`;
 }
+const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < telemetry.fin.minSamples);
 </script>
 
 <template>
@@ -325,13 +326,9 @@ function bbox(points: Point2d[]): string {
     <!-- Fit-quality header: pose count against the fit-gate
          minimum + per-eye RMS residuals of the fit that just ran. -->
     <div class="fit-quality monospace" v-if="telemetry.fin">
-      <span :style="{ color: telemetry.fin.samples >= telemetry.fin.minSamples ? 'var(--ok)' : 'var(--danger-text)' }">
-        {{ telemetry.fin.samples }} / {{ telemetry.fin.minSamples }} poses minimum
-      </span>
-      <span v-if="telemetry.fin.samples < telemetry.fin.minSamples">
-        — capture more poses; the fit is gated below the minimum
-      </span>
-      <span v-else-if="telemetry.fin.rmsL !== null && telemetry.fin.rmsR !== null">
+      <StateGlyph :state="fitTooFew ? 'fault' : 'ok'" :title="fitTooFew ? 'Too few poses for a fit: capture more' : 'Enough poses for a fit'" />
+      <span title="Poses captured / least for a fit">{{ telemetry.fin.samples }} / {{ telemetry.fin.minSamples }} poses</span>
+      <span v-if="!fitTooFew && telemetry.fin.rmsL !== null && telemetry.fin.rmsR !== null">
         · RMS residual L {{ telemetry.fin.rmsL.toFixed(3) }} V · R {{ telemetry.fin.rmsR.toFixed(3) }} V
       </span>
     </div>
@@ -379,18 +376,17 @@ function bbox(points: Point2d[]): string {
         </div>
         <!-- Per-record residual: volt distance between the fit's
              prediction at this record's angle and its RECORDED voltage. -->
-        <div class="residual monospace" v-if="telemetry.fin?.residuals[i]">
-          <template v-if="telemetry.fin.residuals[i].L !== null">
+        <div class="residual monospace">
+          <template v-if="telemetry.fin?.residuals[i]?.L != null">
             ΔL {{ telemetry.fin.residuals[i].L!.toFixed(3) }} V
           </template>
-          <template v-if="telemetry.fin.residuals[i].R !== null">
+          <template v-if="telemetry.fin?.residuals[i]?.R != null">
             · ΔR {{ telemetry.fin.residuals[i].R!.toFixed(3) }} V
           </template>
         </div>
       </div>
     </template>
-    <NavBack class="ui-controls native-controls" @back="session.call('setStep', { step: 'CAL' })">
-      <span>Back to Calibration</span>
+    <NavBack class="ui-controls native-controls" title="Back to Calibration" @back="session.call('setStep', { step: 'CAL' })">
       <div style="flex-grow: 1"></div>
       <UiButton :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">Preview Results</UiButton>
       <!-- Never saveable without a successful fit over captured
@@ -435,8 +431,7 @@ function bbox(points: Point2d[]): string {
         <PosPad class="ui-controls native-controls" :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" aria-label="Right mirror position" />
       </MirrorPad>
     </div>
-    <NavBack class="ui-controls native-controls" @back="session.call('setStep', { step: 'FIN' })">
-      <span>Back to Summarize</span>
+    <NavBack class="ui-controls native-controls" title="Back to Summarize" @back="session.call('setStep', { step: 'FIN' })">
       <div style="flex-grow: 1"></div>
       <UiButton variant="primary" :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</UiButton>
       <PendingWrites :count="pendingWrites" />
@@ -520,16 +515,14 @@ function bbox(points: Point2d[]): string {
   box-sizing: border-box;
 
   .record {
-    display: flex;
-    flex-direction: row;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 26ch;
     align-items: center;
-    justify-content: space-evenly;
-    flex-grow: 1;
+    gap: 1em;
   }
 
   .frame-box {
     position: relative;
-    width: 30%;
     aspect-ratio: 4 / 3;
     background: var(--bg-chrome);
     outline: 1px solid var(--border-strong);
@@ -550,15 +543,18 @@ function bbox(points: Point2d[]): string {
   }
 
   .fit-quality {
+    display: flex;
+    align-items: center;
+    gap: 1ch;
+    font-variant-numeric: tabular-nums;
     padding: 0.4em 0;
     color: var(--text-faint);
   }
 
   .residual {
-    align-self: center;
     color: var(--text-faint);
     white-space: nowrap;
-    padding-left: 1em;
+    font-variant-numeric: tabular-nums;
   }
 }
 </style>

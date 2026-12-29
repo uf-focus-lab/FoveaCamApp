@@ -2,6 +2,7 @@
 import ElementSize from "@lib/element-size";
 import { useTemplateRef } from "vue";
 
+withDefaults(defineProps<{ title?: string }>(), { title: "Back" });
 const emit = defineEmits<{
     (e: "back"): void;
 }>();
@@ -11,7 +12,7 @@ const size = new ElementSize(bar);
 
 <template>
     <div class="nav-back" ref="nav-back">
-        <button type="button" class="nav-back-button" title="Back" aria-label="Back" @click="emit('back')">
+        <button type="button" class="nav-back-button" :title="title" :aria-label="title" @click="emit('back')">
             <svg
                 viewBox="0 0 32 32"
                 style="width: 1em; height: 1em"
