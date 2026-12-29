@@ -342,7 +342,7 @@ button { font: inherit; }
     background-color: var(--bg-app);
     width: max(30vw, 20ch);
     box-sizing: border-box;
-    padding: 1rem;
+    padding: calc(3em + 1rem) 1rem 1rem; // the back bar stands over it
     h2 {
       margin: 0 0 1rem;
       font-size: 1.4rem;
@@ -373,6 +373,7 @@ button { font: inherit; }
       margin-top: 1rem;
       .needed { grid-area: 1 / 2; text-align: center; font-size: 0.8em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
       .ui-button, .pending { grid-row: 2; }
+      .ui-button { font-size: 0.8em; }
     }
   }
 }
