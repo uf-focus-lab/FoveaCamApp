@@ -899,10 +899,15 @@ public:
     exposureSub_ = stream_->onExposure([bridge](const ExposureRecord &r) {
       forward(bridge, &Bridge::onExposure, [r](Napi::Env env) { return encodeExposure(env, r); });
     });
-    faultSub_ = stream_->onFault([bridge](const FaultRecord &f) {
-      forward(bridge, &Bridge::onFault, [f](Napi::Env env) { return encodeFault(env, f); });
-    });
     std::weak_ptr<Motion::Stream> weak = stream_;
+    faultSub_ = stream_->onFault([bridge, weak](const FaultRecord &f) {
+      forward(bridge, &Bridge::onFault, [f](Napi::Env env) { return encodeFault(env, f); });
+      if (f.stop)
+        Dispatcher::tryDispatch(bridge->env, [weak](Napi::Env) {
+          if (auto s = weak.lock())
+            s->stopSeen();
+        });
+    });
     stream_->setHostProbe([weak, env = env_] {
       Dispatcher::tryDispatch(env, [weak](Napi::Env) {
         if (auto s = weak.lock())

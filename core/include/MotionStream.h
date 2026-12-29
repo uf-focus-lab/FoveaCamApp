@@ -363,6 +363,8 @@ struct FaultRecord {
   int32_t index = -1;
   // A requested program refused when drawn: the revision the lane keeps.
   std::optional<uint64_t> kept;
+  // The planner stopped both eyes by itself; Stream::stopSeen() answers it.
+  bool stop = false;
 };
 
 struct EyePose {
@@ -546,6 +548,10 @@ public:
   void halt(uint8_t eyes = LEFT | RIGHT);
   // A planned stop on each lane's intended mirror pose now; triggers stay.
   void hold(uint8_t eyes);
+  // The host has handled a fault that is a `stop`. Until then the stream
+  // refuses every follow, scan and visit list (Refusal::superseded) and takes
+  // no setpoint; a setpoint link made meanwhile ends here.
+  void stopSeen();
 
   // A brick's OUT port feeding track `id` (TRACK_TAG) or the follow
   // setpoint of `eyes` (SETPOINT_TAG) on its link thread, without JS.
@@ -748,6 +754,8 @@ private:
   std::vector<LinkPtr> links_;
   // Halts and holds so far, per eye; a setpoint link ends with the next one.
   std::atomic<uint32_t> revoked_[2] = {0, 0};
+  // The planner stopped by itself and the host has not seen it.
+  std::atomic<bool> stopUnseen_{false};
 
   std::mutex closeMtx_;
   bool closed_ = false;

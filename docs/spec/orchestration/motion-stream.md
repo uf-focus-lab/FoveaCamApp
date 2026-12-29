@@ -81,6 +81,12 @@ the app halts on a disarm. A servo that went on
 sending while the host was stale moves nothing once the host answers; its app
 links it anew.
 
+**After a stop of its own (`hostStale`, `closed`) the planner takes nothing until
+the host has handled the fault** (`Stream::stopSeen`, called once JS has run its
+handler). A stalled host's overdue timers run before it hears of the stop: until
+then a follow, a scan or a visit list is refused as `Superseded`, a setpoint is
+dropped, and a setpoint link made meanwhile ends with the acknowledgement.
+
 **A follow is judged by the profile last asked for, a scan by the one the planner
 has taken.** The planner takes a follow after the profile asked for before it, so
 that one's edge is the edge it is flown at. The controller's own word on its profile

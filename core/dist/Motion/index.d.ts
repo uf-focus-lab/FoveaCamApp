@@ -600,6 +600,10 @@ declare module "core/Motion" {
      * motion is reported through onFault (kind "plan", `detail` the
      * PlannerFault) and the accepted program, a tour included, goes on
      * untouched.
+     *
+     * After a stop of the planner's own (onFault kind "hostStale" or
+     * "closed") a follow, scan or visits throws or rejects with `code`
+     * "Superseded" until the onFault handler has run.
      */
     follow(eye: Eye, target: Target): void;
     /** Of the target each eye was last given, by follow or a linked setpoint, against the edge of now: another profile or calibration changes it without a command. Zero without a still target: on a track, a scan or visits, after a halt or a hold. */

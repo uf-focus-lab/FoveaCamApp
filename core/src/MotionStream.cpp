@@ -342,8 +342,12 @@ Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts)
 Followed Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
   Followed out;
   static_cast<Refusal &>(out) = unreachable(eyes, aim, out.shortVolts);
-  if (out.fault == Fault::None)
-    submitFollow(claim(eyes), aim, Source::Call);
+  if (out.fault != Fault::None)
+    return out;
+  const Claim claimed = claim(eyes);
+  out.superseded = stopUnseen_;
+  if (!out.superseded)
+    submitFollow(claimed, aim, Source::Call);
   return out;
 }
 
@@ -444,6 +448,13 @@ void Stream::hold(uint8_t eyes) {
       p.hold(held);
     }
   });
+}
+
+void Stream::stopSeen() {
+  // Revoked first, for a setpoint reads the two the other way round.
+  for (auto &links : revoked_)
+    ++links;
+  stopUnseen_ = false;
 }
 
 void Stream::setRepeatLaps(bool on) {

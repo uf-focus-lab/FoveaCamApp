@@ -536,8 +536,8 @@ struct Stream::Planner : TriggerSchedule::Host {
   // segments may stray from the path by more than the exposed tolerance.
   bool violates(int e, const Window &w);
   void halt();
-  // A stop of the planner's own, told as fault `kind`: nothing claimed before
-  // the fault moves an eye.
+  // A stop of the planner's own, told as fault `kind`: nothing asked before
+  // the host has seen it moves an eye (Stream::stopSeen).
   void stopBoth(const char *kind, const std::string &why);
   // A tour moves both lanes together, so halting one ends it.
   void haltLane(int e);
