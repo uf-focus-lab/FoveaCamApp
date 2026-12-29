@@ -313,6 +313,12 @@ function openConfig() {
     }
   }
 
+  // The smallest window shows every application.
+  @media (max-height: 640px) {
+    .group h2 { margin-block: 0.25rem; }
+    button { padding-block: 0.12em; }
+  }
+
   .footnote {
     color: var(--text-disabled);
     text-align: center;
