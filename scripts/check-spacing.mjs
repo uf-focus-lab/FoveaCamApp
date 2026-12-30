@@ -4,15 +4,11 @@
 // app/modules, in a style block, a variable or an inline style, is a token of app/src/tokens.css,
 // and only app/src/ui sizes or styles a control.
 // spec: docs/spec/application/design-language.md#4-spacing--layout
-//
-// Files not converted yet stand in spacing-debt.json with their number of literals. A number may
-// only fall: `node scripts/check-spacing.mjs --lower` writes the lower ones, never a higher one.
-// `--list` prints every literal that is left.
 
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const ROOT = resolve(import.meta.dirname, ".."), APP = join(ROOT, "app"), DEBT = join(import.meta.dirname, "spacing-debt.json");
+const ROOT = resolve(import.meta.dirname, ".."), APP = join(ROOT, "app");
 
 const SPACING = /^(margin|padding|inset)(-(top|right|bottom|left|block|inline)(-(start|end))?)?$|^((row|column)-)?gap$|^(top|right|bottom|left)$/;
 const RADIUS = /^border-([a-z]+-)*radius$/;
@@ -21,41 +17,67 @@ const LENGTH = /(?<![\w#.-])[-+]?((?:\d*\.)?\d+)(px|em|rem|ch|ex|lh|pt|vw|vh|vmi
 const lengths = (value) => [...value.matchAll(LENGTH)].map(([, size, unit]) => ({ size: Number(size), unit })).filter(({ size }) => size !== 0);
 /** Any but the 1 px of a border and the whole window. */
 const literal = (value) => lengths(value).some(({ size, unit }) => !(size === 1 && unit === "px") && !(size === 100 && /^[vc]/.test(unit)));
-/** Below this it is a mark or an icon; `ch` counts the characters a read-out keeps room for, and a
- *  share of the window or of a container is a layout. */
+/** Below this a width, or a square, is a mark or an icon; `ch` counts the characters a read-out keeps
+ *  room for, and a share of the window or of a container is a layout. */
 const MARK_PX = 20;
-const sized = (value) => lengths(value).some(({ size, unit }) => unit === "px" ? size >= MARK_PX : /^(em|rem|lh|pt)$/.test(unit));
+/** A row of text is higher than this; what is not is a bar or a stroke. */
+const STROKE_PX = 11;
+const sized = (value, mark = MARK_PX) => lengths(value).some(({ size, unit }) => unit === "px" ? size >= mark : /^(em|rem|lh|pt)$/.test(unit));
+const HEIGHT = /^((min|max)-)?(height|block-size)$|^line-height$|^grid(-template|-auto)-rows$/;
+const WIDTH = /(?:^|;)\s*(?:width|inline-size)\s*:\s*([^;]+)/;
+/** Where a page turns over, in px of the window: one list, so that two pages do not turn a few pixels apart. */
+const WINDOW_BREAKPOINTS = new Set([420, 900, 1000, 1100, 1280]);
+/** Where a read-out or a column no longer fits its container, in px of the container. */
+const CONTAINER_BREAKPOINTS = new Set([200, 209, 255, 270, 279, 280, 300, 320, 345, 352, 380, 520, 600, 625, 640, 700, 850, 860, 1000, 1050]);
 /** The largest step between two things, and what a multiple of a step may come to. */
 const LARGEST_STEP = 12;
 const multiple = (value) => [...value.matchAll(/([\d.]+)\s*\*\s*var\(--sp-(\d+)\)|var\(--sp-(\d+)\)\s*\*\s*([\d.]+)/g)]
   .some(([, a, step, stepFirst, b]) => Number(a ?? b) * Number(step ?? stepFirst) > LARGEST_STEP);
 /** Marks at a place on a scale and the room for its numbers: their offsets are data. */
 const GEOMETRY = new Set(["app/src/ui/RangeSlider.vue", "app/src/ui/UiPosView.vue", "app/src/ui/UiDial.vue", "app/modules/calibrate-dynamics/ResponsePlot.vue", "app/modules/calibrate-dynamics/ResonanceStrip.vue"]);
-/** Plots and pictures: their own sizes are the drawing's. */
-const DRAWINGS = /\/(calibrate-dynamics\/(OfflineAnalysis|Pa\w+Picture|VerifyPicture|\w+Plot|Resonance\w+|ResponseFigures)|calibrate-rig\/CoverageMap|mirror-link\/Checker\w+|mirror-link\/(ScanDial|ZigzagControls))\.vue$/;
+/** Plots and pictures, by their selector: their own sizes are the drawing's. */
+const DRAWINGS = {
+  "app/modules/calibrate-dynamics/OfflineAnalysis.vue": /^\.image$/,
+  "app/modules/calibrate-dynamics/PatternPicture.vue": /^\.(strip|room)$/,
+  "app/modules/calibrate-dynamics/ResonanceStrip.vue": /^\.track$/,
+  "app/modules/calibrate-dynamics/ResponsePlot.vue": /^\.graph$/,
+  "app/modules/mirror-link/CheckerIntensityPanel.vue": /^\.intensity-panel$/,
+  "app/modules/mirror-link/CheckerView.vue": /^\.frozen-scan$/,
+};
+/** An icon in a button, sized by its height. */
+const ICON = /svg\)?$/;
 const REACH_IN = /:deep\([^)]*\.(ui-(?!controls)|range-slider)[\w-]*|(^|[\s>+~(])\.(ui-(?!controls\b|refused\b|small\b)[\w-]+|range-slider[\w-]*)(?=[^{]*$)/;
-/** A control that a page draws itself. */
-const OWN_CONTROL = /(^|[\s,>+~])(input|select|textarea)(?![\w-])[^{]*$/;
-const CONTROL_LOOK = /^(border|outline|background|height|block-size|line-height)$/;
+/** A control that a page draws itself; a button without a frame is a row, a step or a column's head. */
+const OWN_FIELD = /(^|[\s,>+~])(input|select|textarea)(?![\w-])[^{]*$/, OWN_BUTTON = /(^|[\s,>+~])button(?![\w-])[^{]*$/;
+const FIELD_LOOK = /^(border|outline|background|height|block-size|line-height)$/;
 
 /** What `text`, the CSS of a file, says that a token should. The library alone sets the sizes of controls. */
-export function literals(text, { library = false, geometry = false, drawing = false } = {}) {
+export function literals(text, { library = false, geometry = false, drawing } = {}) {
   const css = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
   const found = [];
   const add = (index, what) => found.push({ line: css.slice(0, index).split("\n").length, what: what.trim().replace(/\s+/g, " ") });
-  const wrong = (property, value) => SPACING.test(property) ? !geometry && (literal(value) || multiple(value))
-    : RADIUS.test(property) || property === "font-size" || property === "font" ? literal(value)
-    : library ? false
-    : SIZE.test(property) || property === "--ui-dial-size" ? !drawing && sized(value)
-    : property.startsWith("--") ? /^--(ui-control-height|range-slider-height)$/.test(property) || literal(value)
-    : false;
+  const rules = [...css.matchAll(/(?<=[;{}]|^)([^;{}]+)\{([^{}]*)/g)].map(({ 1: selector, 2: body, index }) => ({ selector: selector.trim(), body, index }));
+  const wrong = (property, value, { selector = "", body = "" } = {}) => {
+    if (SPACING.test(property)) return !geometry && (literal(value) || multiple(value));
+    if (RADIUS.test(property) || property === "font-size" || property === "font") return literal(value);
+    if (library) return false;
+    if (SIZE.test(property) || property === "--ui-dial-size") {
+      if (drawing?.test(selector)) return false;
+      const square = body.match(WIDTH)?.[1].trim() === value.trim() || ICON.test(selector);
+      return sized(value, HEIGHT.test(property) && !square ? STROKE_PX : MARK_PX);
+    }
+    return property.startsWith("--") && (/^--(ui-control-height|range-slider-height)$/.test(property) || literal(value));
+  };
   for (const { 1: property, 2: value, index } of css.matchAll(/(?<=[{;\s]|^)(--?[\w-]+|[\w-]+)\s*:\s*([^;{}]+)(?=[;}]|$)/g))
-    if (wrong(property, value)) add(index, `${property}: ${value}`);
+    if (wrong(property, value, rules.findLast((rule) => rule.index <= index))) add(index, `${property}: ${value}`);
+  if (!library) for (const { 0: query, 1: kind, index } of css.matchAll(/@(media|container)[^{]*/g))
+    if (lengths(query).some(({ size, unit }) => unit !== "px" || !(kind === "media" ? WINDOW_BREAKPOINTS : CONTAINER_BREAKPOINTS).has(size))) add(index, query);
   if (!library) for (const { 1: selector, 2: body, index } of css.matchAll(/(?<=[;{}]|^)([^;{}@]+)\{(?=([^{}]*))/g)) {
     if (REACH_IN.test(selector)) add(index + selector.search(/\S/), `${selector} { }`);
-    if (OWN_CONTROL.test(selector) && body.split(";").some((each) => {
+    if (body.split(";").some((each) => {
       const [property, value = ""] = each.split(":").map((part) => part.trim());
-      return CONTROL_LOOK.test(property) && !/^(0|none|inherit|transparent|100%)$/.test(value);
+      return (OWN_FIELD.test(selector) && FIELD_LOOK.test(property) || OWN_BUTTON.test(selector) && property === "border")
+        && !/^(0|none|inherit|transparent|100%)$/.test(value);
     })) add(index + selector.search(/\S/), `${selector} { a control of its own }`);
   }
   return found.sort((a, b) => a.line - b.line);
@@ -86,42 +108,18 @@ export const stylesOf = (vue) => {
   return css;
 };
 
-/** Which files broke the rule, and which may lower their number. */
-export function judge(counts, debt) {
-  const names = [...new Set([...Object.keys(counts), ...Object.keys(debt)])];
-  return {
-    worse: names.filter((name) => (counts[name] ?? 0) > (debt[name] ?? 0)),
-    better: names.filter((name) => (counts[name] ?? 0) < (debt[name] ?? 0)),
-  };
-}
-
 function main() {
-  const all = {};
+  let count = 0;
   for (const top of ["src", "modules"]) for (const file of readdirSync(join(APP, top), { recursive: true }).sort()) {
-    if (!/\.(vue|css|scss)$/.test(file)) continue;
+    if (!/\.(vue|css|scss)$/.test(file) || file === "tokens.css") continue;
     const name = `app/${top}/${file}`, text = readFileSync(join(ROOT, name), "utf8");
-    const kind = { library: name.startsWith("app/src/ui/"), geometry: GEOMETRY.has(name), drawing: DRAWINGS.test(name) };
+    const kind = { library: name.startsWith("app/src/ui/"), geometry: GEOMETRY.has(name), drawing: DRAWINGS[name] };
     const found = file.endsWith(".vue") ? [...literals(stylesOf(text), kind), ...inlineLiterals(text, kind)] : literals(text, kind);
-    if (found.length && name !== "app/src/tokens.css") all[name] = found;
+    for (const { line, what } of found) console.error(`${name}:${line}: ${what}`);
+    count += found.length;
   }
-  const debt = JSON.parse(readFileSync(DEBT, "utf8"));
-  const counts = Object.fromEntries(Object.entries(all).map(([name, found]) => [name, found.length]));
-  const { worse, better } = judge(counts, debt);
-  const wanted = process.argv.includes("--list") ? Object.keys(counts) : worse;
-  for (const name of wanted) {
-    console.error(`${name}: ${counts[name]} literals, ${debt[name] ?? 0} allowed`);
-    for (const { line, what } of all[name]) console.error(`  ${line}: ${what}`);
-  }
-  if (process.argv.includes("--lower")) {
-    const lower = Object.fromEntries(Object.entries(debt).map(([name, n]) => [name, Math.min(n, counts[name] ?? 0)]).filter(([, n]) => n));
-    writeFileSync(DEBT, JSON.stringify(lower, null, 2) + "\n");
-  } else if (better.length) {
-    console.error(`Fewer literals than allowed, run node scripts/check-spacing.mjs --lower:\n  ${better.join("\n  ")}`);
-    process.exitCode = 1;
-  }
-  if (worse.length) process.exitCode = 1;
-  const left = Object.values(counts).reduce((a, b) => a + b, 0);
-  console.log(`${left} literals left in ${Object.keys(counts).length} files`);
+  if (count) process.exitCode = 1;
+  console.log(`${count} literals`);
 }
 
 if (process.argv[1] === import.meta.filename) main();
