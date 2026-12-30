@@ -39,7 +39,7 @@ function make() {
       write("scan_profiles", { L: { ...now.L, ...L }, R: { ...now.R, ...R } });
     },
     /** What is on disk once the edits are saved. */
-    saved() { settings.preferences.flush(); return store.doc; },
+    async saved() { await settings.preferences.load(); settings.preferences.flush(); return store.doc; },
   };
 }
 const by = "operator" as any;
@@ -62,11 +62,11 @@ describe("MirrorLink's settings", () => {
 
   it.each([
     ["the left eye alone", { L: { scan_hz: 12 } }, 12], ["the right eye alone", { R: { scan_hz: 7 } }, 7], ["both", { L: { scan_hz: 12 }, R: { scan_hz: 7 } }, 12],
-  ])("linked, a write that changes %s reaches both", (_what, patch, hz) => {
+  ])("linked, a write that changes %s reaches both", async (_what, patch, hz) => {
     const { state, scan, saved } = make();
     scan(patch);
     expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([hz, hz]);
-    expect(saved().scan_profiles).toEqual(state.scan_profiles);
+    expect((await saved()).scan_profiles).toEqual(state.scan_profiles);
   });
 
   it("take their amplitude from the field of view until one is set by hand", () => {
@@ -131,6 +131,29 @@ describe("MirrorLink's settings", () => {
     }
   });
 
+  it("edited before they are read, give way field by field to the saved ones", async () => {
+    const doc = preferences(), { zigzag_amp_manual, scan_amp_manual } = doc;
+    store.doc = structuredClone(doc);
+    const { state, settings, scan, saved } = make();
+    scan({ L: { scan_hz: 33 } });
+    settings.preferences.flush();
+    expect(store.writes).toBe(0);
+    await settings.preferences.load();
+    const { L, R } = doc.scan_profiles;
+    expect(state.scan_profiles).toEqual({ L: { ...L, scan_hz: 33 }, R: { ...R, scan_hz: 33 } });
+    expect(await saved()).toMatchObject({ scan_profiles: state.scan_profiles, zigzag_amp_manual, scan_amp_manual });
+  });
+
+  it("take at the opening what the process before this one wrote as it closed", async () => {
+    store.doc = preferences();
+    const { state, settings } = make();
+    await settings.preferences.load();
+    const { scan_profiles: { L, R } } = store.doc;
+    store.doc.scan_profiles = { L: { ...L, scan_hz: 41 }, R: { ...R, scan_hz: 41 } };
+    await settings.preferences.load();
+    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([41, 41]);
+  });
+
   it("reach only the visit that is open, once, and are saved once whatever the number of visits", async () => {
     const { settings, write, state } = make(), first = visit(), second = visit();
     await settings.preferences.load();
@@ -158,13 +181,14 @@ describe("MirrorLink's settings", () => {
     settings.takeDefaults(FOV);
     expect([state.scan_profiles, state.display_profiles]).toEqual([doc.scan_profiles, doc.display_profiles]);
     settings.preferences.save();
-    expect(saved()).toEqual(doc);
+    expect(await saved()).toEqual(doc);
   });
 
-  it("are saved once after a drag", () => {
+  it("are saved once after a drag", async () => {
     vi.useFakeTimers();
     try {
       const { settings } = make();
+      await settings.preferences.load();
       for (let gain = 4; gain <= 13; gain++) {
         settings.editDisplay("L", { preview_gain: gain }, by);
         vi.advanceTimersByTime(50);
@@ -185,16 +209,16 @@ describe("MirrorLink's settings", () => {
       scan({ L: { scan_phase: phase } });
       expect(state.scan_profiles.L.scan_phase).toBe(taken);
     }
-    expect(saved().scan_profiles.L).toMatchObject({ scan_hz: 42.99, scan_phase: 0 });
+    expect((await saved()).scan_profiles.L).toMatchObject({ scan_hz: 42.99, scan_phase: 0 });
   });
 
-  it("tell the default and the slider's end from the field of view, and take no amplitude below zero", () => {
+  it("tell the default and the slider's end from the field of view, and take no amplitude below zero", async () => {
     const { state, telemetry, settings, scan, saved } = make();
     scan({ L: { scan_amp: -1 } });
     expect(state.scan_profiles.L.scan_amp).toBe(0);
     settings.takeDefaults([{ x: .2, y: 13.2 * Math.PI / 180 }, { x: .2, y: 11 * Math.PI / 180 }]);
     expect([telemetry.scan_amp_default, telemetry.scan_amp_max]).toEqual([4.5, 27]);
-    expect(saved()).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 0 } } });
+    expect(await saved()).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 0 } } });
   });
 
   it("stay automatic through an edit of anything else, also at the next start of the app", async () => {
@@ -202,16 +226,16 @@ describe("MirrorLink's settings", () => {
     first.settings.takeDefaults([{ x: .2, y: .2 }, { x: .2, y: .2 }]);
     first.write("scan_synced", false);
     first.write("scan_profiles", hz(first.state, 70));
-    expect(first.saved().scan_amp_manual).toBe(false);
+    expect((await first.saved()).scan_amp_manual).toBe(false);
     const { state, telemetry, settings, write, saved } = make();
     await settings.preferences.load();
     settings.takeDefaults([{ x: .1, y: .1 }, { x: .1, y: .1 }]);
     expect(state.scan_profiles.R).toMatchObject({ scan_hz: 70, scan_amp: telemetry.scan_amp_default });
     write("scan_profiles", { ...state.scan_profiles, R: { ...state.scan_profiles.R, scan_amp: 1.9 } });
-    expect(saved().scan_amp_manual).toBe(true);
+    expect((await saved()).scan_amp_manual).toBe(true);
   });
 
-  it("take each Snake axis from its field of view until it is set by hand, and again once reset", () => {
+  it("take each Snake axis from its field of view until it is set by hand, and again once reset", async () => {
     const { state, telemetry, settings, write, saved } = make();
     settings.takeDefaults([{ x: .04, y: .03 }, { x: .03, y: .02 }]);
     const [x, y] = telemetry.scan_zigzag_amp_default, own = telemetry.scan_zigzag_amp_default_eyes;
@@ -221,13 +245,13 @@ describe("MirrorLink's settings", () => {
     expect(state.scan_profiles.L.zigzag_amp_x).toBe(own.L[0]);
     write("scan_profiles", { ...state.scan_profiles, R: { ...state.scan_profiles.R, zigzag_amp_x: 1.7 } });
     const none = { zigzag_amp_x: false, zigzag_amp_y: false };
-    expect(saved().zigzag_amp_manual).toEqual({ L: none, R: { ...none, zigzag_amp_x: true } });
+    expect((await saved()).zigzag_amp_manual).toEqual({ L: none, R: { ...none, zigzag_amp_x: true } });
     settings.resetZigzagAmplitude("R", "zigzag_amp_x", by);
     expect(state.scan_profiles.R.zigzag_amp_x).toBe(own.R[0]);
-    expect(saved().zigzag_amp_manual).toEqual({ L: none, R: none });
+    expect((await saved()).zigzag_amp_manual).toEqual({ L: none, R: none });
   });
 
-  it.each([true, false])("keep the amplitudes set by hand in one write with the link (%s), also on disk", (linked) => {
+  it.each([true, false])("keep the amplitudes set by hand in one write with the link (%s), also on disk", async (linked) => {
     const { state, settings, write, saved } = make();
     settings.takeDefaults(FOV);
     write("scan_synced", !linked);
@@ -238,10 +262,10 @@ describe("MirrorLink's settings", () => {
     write("scan_profiles", state.scan_profiles);
     expect(state.scan_profiles.R).toMatchObject({ scan_amp: .7, zigzag_amp_x: 1.7 });
     expect(state.scan_profiles.L.scan_amp === .7).toBe(linked);
-    expect(saved()).toMatchObject({ scan_amp_manual: true, zigzag_amp_manual: { L: { zigzag_amp_x: linked }, R: { zigzag_amp_x: true } } });
+    expect(await saved()).toMatchObject({ scan_amp_manual: true, zigzag_amp_manual: { L: { zigzag_amp_x: linked }, R: { zigzag_amp_x: true } } });
   });
 
-  it("split into two copies, and link again from the side named", () => {
+  it("split into two copies, and link again from the side named", async () => {
     const { state, settings, write, scan, saved } = make();
     scan({ L: { scan_hz: 22.2 } });
     settings.setScanLinked(false, "L", by);
@@ -250,7 +274,7 @@ describe("MirrorLink's settings", () => {
     const right = structuredClone(state.scan_profiles.R);
     settings.setScanLinked(true, "R", by);
     expect(state.scan_profiles).toEqual({ L: right, R: right });
-    expect(saved().scan_profiles).toEqual({ L: right, R: right });
+    expect((await saved()).scan_profiles).toEqual({ L: right, R: right });
     write("scan_synced", false);
     write("scan_profiles", { ...state.scan_profiles, R: { ...right, scan_phase: 2 } });
     write("scan_synced", true);
@@ -275,21 +299,21 @@ describe("MirrorLink's settings", () => {
       .toEqual({ L: { armed: false, count: 2 }, R: { armed: true, count: 16 } });
   });
 
-  it("copy one eye's whole display to the other when linked, apart from the scan's link", () => {
+  it("copy one eye's whole display to the other when linked, apart from the scan's link", async () => {
     const { state, settings, saved } = make();
     settings.editDisplay("R", { output_invert: true, preview_gain: 7.5, scan_gains: { sawtooth: 11 } } as any, by, false);
     expect([state.display_profiles.L.output_invert, state.display_profiles.R.output_invert, state.scan_synced]).toEqual([false, true, true]);
     const right = structuredClone(state.display_profiles.R);
     settings.editDisplay("R", {}, by, true);
     expect(state.display_profiles).toEqual({ L: right, R: right });
-    expect(saved().display_profiles).toEqual({ L: right, R: right });
+    expect((await saved()).display_profiles).toEqual({ L: right, R: right });
   });
 
-  it("take a direct write of the displays as an edit: saved, and named by what it changed", () => {
+  it("take a direct write of the displays as an edit: saved, and named by what it changed", async () => {
     const { state, settings, saved } = make(), { L, R } = state.display_profiles;
     state.display_profiles = { L: { ...L, preview_gain: 6 }, R };
     expect(settings.editDisplays(state.display_profiles, by)).toEqual({ rectifyChanged: false, gainsChanged: true });
-    expect(saved().display_profiles).toEqual(state.display_profiles);
+    expect((await saved()).display_profiles).toEqual(state.display_profiles);
     expect(settings.editDisplays(state.display_profiles, by)).toEqual({ rectifyChanged: false, gainsChanged: false });
   });
 
