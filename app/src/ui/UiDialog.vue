@@ -2,7 +2,7 @@
 import { onMounted, useTemplateRef, watch } from "vue";
 import UiIcon from "./UiIcon.vue";
 
-defineProps<{ title: string }>();
+const props = defineProps<{ title: string; /** It asks for an answer: a press outside is none. */ decision?: boolean }>();
 const open = defineModel<boolean>("open", { default: false });
 const dialog = useTemplateRef<HTMLDialogElement>("dialog");
 
@@ -16,7 +16,7 @@ watch(open, sync);
 onMounted(() => sync(open.value));
 
 function closeOnBackdrop(event: MouseEvent) {
-  if (event.target === dialog.value) open.value = false;
+  if (!props.decision && event.target === dialog.value) open.value = false;
 }
 </script>
 

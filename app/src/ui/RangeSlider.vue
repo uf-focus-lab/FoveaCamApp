@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
 import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
-import { arrowHint, arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, type SliderEntry } from "./slider-step";
+import { arrowHint, arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, typedArrow, typedArrowHint, type SliderEntry } from "./slider-step";
 
 defineOptions({ inheritAttrs: false });
 
@@ -84,11 +84,14 @@ const draft = ref<string | null>(null);
 /** Why the typed value was not taken, until it is edited again. */
 const refusal = ref<string>();
 watch(draft, () => { refusal.value = undefined; });
+/** The text of a value that an arrow key has already committed. */
+let stepped: string | undefined;
 const editor = useTemplateRef<HTMLInputElement>("editor");
 
 function startEdit(initial?: string) {
   if (!canEdit.value) return;
   endDrag();
+  stepped = undefined;
   draft.value = initial ?? entryText.value;
   void nextTick(() => {
     editor.value?.focus();
@@ -100,6 +103,7 @@ function startEdit(initial?: string) {
 function finishEdit(commit: boolean, refocus = true) {
   if (draft.value === null) return;
   const text = draft.value;
+  if (text === stepped) commit = false;
   const typed = text.trim() ? Number(text) : NaN;
   refusal.value = commit && Number.isFinite(typed) ? props.entry?.refuse?.(typed) : undefined;
   if (refusal.value) return;
@@ -117,9 +121,21 @@ function editorKeydown(e: KeyboardEvent) {
   e.stopPropagation();
   if (e.key === "Enter") finishEdit(true);
   else if (e.key === "Escape") finishEdit(false);
-  else return;
+  else if (!stepTyped(e)) return;
   e.preventDefault();
 }
+
+function stepTyped(e: KeyboardEvent) {
+  if (!props.entry?.trackUnits || draft.value === null) return false;
+  const { min, max, step } = props;
+  const next = typedArrow(e, draft.value, props.entry.value, { min, max, step, digits: readoutDigits.value });
+  if (next === undefined) return false;
+  draft.value = stepped = String(next);
+  props.entry.commit(next);
+  return true;
+}
+const editorHint = computed(() => props.entry && [`Exact value in ${props.entry.units}; Enter commits, Esc cancels`,
+  props.entry.trackUnits && typedArrowHint(props.step, readoutDigits.value)].filter(Boolean).join("\n"));
 
 const editHint = computed(() => !canEdit.value ? undefined
   : ["Click to type an exact value", (!props.entry || props.entry.trackUnits) && arrowHint(props.step, readoutDigits.value)].filter(Boolean).join("\n"));
@@ -379,7 +395,7 @@ function handleKeydown(e: KeyboardEvent) {
             <input v-if="draft !== null" ref="editor" v-model="draft" class="editor" inputmode="decimal"
               :aria-label="entry ? `${attrs['aria-label'] ?? label} exact value in ${entry.units}` : label"
               :class="{ 'ui-refused': refusal }" :aria-invalid="refusal ? true : undefined"
-              :title="refusal ?? (entry && `Exact value in ${entry.units}; Enter commits, Esc cancels`)" :style="{ width: readoutChars + 'ch' }"
+              :title="refusal ?? editorHint" :style="{ width: readoutChars + 'ch' }"
               @keydown="editorKeydown" @blur="finishEdit(true, false)" @pointerdown.stop />
             <template v-else>{{ readout }}</template><span v-if="unit" class="unit">{{ unit }}</span>
           </span>

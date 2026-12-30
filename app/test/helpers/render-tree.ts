@@ -13,6 +13,7 @@ function node(tag: string): Node {
   };
   Object.defineProperty(self, "parentElement", { get: () => self.parent });
   if (tag === "select") asSelect(self);
+  if (tag === "dialog") Object.assign(self, { open: false, showModal() {}, close() {} });
   return markRaw(self);
 }
 /** What `v-model` uses of a `<select>`: its options, one of them selected. */

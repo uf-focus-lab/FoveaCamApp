@@ -1,4 +1,6 @@
 import { parseDecimal } from "./angle-units";
+import { arrowDelta, clamp, round } from "./precision";
+
 /** Shared, zero-anchored slider grid. Modifiers retain their existing 0.1 scale. */
 export function modifierScale(e: { ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): number {
   return 10 ** -[e.ctrlKey, e.metaKey, e.altKey, e.shiftKey].filter(Boolean).length;
@@ -87,7 +89,20 @@ export function arrowHint(step: number, digits: number): string {
   return "Arrow keys step " + steps.filter((each, i) => !i || each.step < steps[i - 1].step).map((each) => each.keys + each.step).join(", ");
 }
 
+/** The value an Up or Down key gives while typing: a step from the typed value, or from `value` when that is not in range. */
+export function typedArrow(e: KeyboardEvent, text: string, value: number, range: { min: number; max: number; step: number; digits: number }): number | undefined {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return undefined;
+  const { min, max, step, digits } = range;
+  const typed = parseDecimal(text);
+  const base = typed !== undefined && typed >= min && typed <= max ? typed : value;
+  return round(clamp(round(base, digits) + arrowDelta(e, step, 10 ** -digits)!, min, max), digits);
+}
+
+export function typedArrowHint(step: number, digits: number): string {
+  return `Up and Down step ${step}, Shift ${clean(step * 10)}, Ctrl or Cmd ${round(10 ** -digits, digits)}`;
+}
+
 /** How a slider shows and edits a value that its track does not hold as it is. */
 export type SliderEntry = { readout: string; value: number; units: string; commit: (value: number) => void;
-  /** The value has the units of the track, so an arrow key's step can be named. */ trackUnits?: boolean;
+  /** The value has the units of the track, so arrow keys step it, also while typing. */ trackUnits?: boolean;
   /** Why a typed value is not taken: the editor stays open and marked. */ refuse?: (value: number) => string | undefined };

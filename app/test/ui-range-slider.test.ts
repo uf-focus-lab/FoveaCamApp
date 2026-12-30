@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowHint, parseSliderEntry, readoutWidth, stepDigits } from "@src/ui/slider-step";
+import { arrowHint, parseSliderEntry, readoutWidth, stepDigits, typedArrow, typedArrowHint } from "@src/ui/slider-step";
 
 describe("editable slider entry", () => {
   it("parses, rounds to the readout and clamps to the bounds", () => {
@@ -26,6 +26,19 @@ describe("editable slider entry", () => {
     expect(arrowHint(100, 0)).toBe("Arrow keys step 100, Shift 10, Shift+Alt 1");
     expect(arrowHint(1, 0)).toBe("Arrow keys step 1");
     expect(arrowHint(0.1, 2)).toBe("Arrow keys step 0.1, Shift 0.01");
+  });
+
+  it("steps a typed value by 100, 1000 with Shift and 1 with Ctrl or Cmd", () => {
+    const range = { min: 50, max: 5000, step: 100, digits: 0 };
+    const press = (text: string, key: string, keys = {}) => typedArrow({ key, ...keys } as KeyboardEvent, text, 700, range);
+    expect(press("1234", "ArrowUp")).toBe(1334);
+    expect(press("1234", "ArrowUp", { shiftKey: true })).toBe(2234);
+    expect(press("1234", "ArrowDown", { metaKey: true })).toBe(1233);
+    expect(press("4500", "ArrowUp", { shiftKey: true })).toBe(5000);
+    expect(press("9999", "ArrowUp")).toBe(800);
+    expect(press("1234", "ArrowLeft")).toBeUndefined();
+    expect(typedArrowHint(100, 0)).toBe("Up and Down step 100, Shift 1000, Ctrl or Cmd 1");
+    expect(typedArrowHint(0.5, 1)).toBe("Up and Down step 0.5, Shift 5, Ctrl or Cmd 0.1");
   });
 
   it("derives the readout digits from the step", () => {

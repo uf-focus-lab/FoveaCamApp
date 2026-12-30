@@ -2209,7 +2209,7 @@ function onPanelResizeUp(): void {
       :three-d-mode="statsThreeDLabel"
     />
 
-    <UiDialog :title="confirmReset?.reason === 'corrupt' ? 'View layout unreadable' : 'Streams changed'" :open="!!confirmReset" @update:open="$event || leaveConfirm()">
+    <UiDialog decision :title="confirmReset?.reason === 'corrupt' ? 'View layout unreadable' : 'Streams changed'" :open="!!confirmReset" @update:open="$event || leaveConfirm()">
       <p>{{ confirmReset?.reason === "corrupt" ? `${basename}.ui.json is corrupt` : "The recording's streams differ from the saved layout" }}</p>
       <template #actions>
         <UiButton @click="leaveConfirm">{{ confirmReset?.reason === "corrupt" ? "Not now" : "Keep and merge" }}</UiButton>
@@ -2248,7 +2248,7 @@ function onPanelResizeUp(): void {
 
   <!-- Abort-on-close confirm (spec 11). -->
   <div class="ui-controls native-controls">
-    <UiDialog title="Exports in progress" :open="confirmClose" @update:open="$event || cancelClose()">
+    <UiDialog decision title="Exports in progress" :open="confirmClose" @update:open="$event || cancelClose()">
       <p>Closing aborts them and deletes the partial files</p>
       <template #actions>
         <UiButton @click="cancelClose">Keep open</UiButton>

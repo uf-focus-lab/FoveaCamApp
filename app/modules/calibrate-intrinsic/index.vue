@@ -166,6 +166,7 @@ const pendingWrites = usePendingWrites();
         <template v-else>
           <UiRow label="Dictionary" title="Marker dictionary">
             <DictionaryTypeSelector
+              aria-label="Marker Dictionary"
               :model-value="state.dictionary as PreDefinedDictionary"
               @update:model-value="(v: PreDefinedDictionary) => (state.dictionary = v)"
             />
