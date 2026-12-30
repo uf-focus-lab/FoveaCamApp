@@ -195,7 +195,7 @@ onUnmounted(() => {
     <div ref="visuals" class="inspection-grid" :style="gridStyle">
       <div class="frozen-frame">
         <FrameView :title="frameTitle" :theme="THEME[eye]" :mat="frame"
-          width="100%" height="100%" style="margin-top: 0" :invert="inspection.previewInverted" :overlay="false" :fullscreen="false">
+          width="100%" height="100%" style="margin-top: 0" :invert="inspection.previewInverted" :info="false" :fullscreen="false">
           <g :transform="inspection.kind === 'checker' ? 'translate(.5 .5)' : undefined">
             <polygon v-if="hoverOutline" class="preview-outline" :points="hoverOutline" />
             <polygon v-if="cellOutline" class="cell-outline" :points="cellOutline" />

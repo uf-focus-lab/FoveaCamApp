@@ -15,7 +15,7 @@
 3. Open the controller panel from the title bar and connect the controller. In **Manage Cameras**, click **test** in the **Trigger** row. Look for **OK · sw+hw trigger · L R C**. A software-only pass confirms the cameras can deliver frames. The hardware leg checks the outgoing trigger line on each assigned camera.
 4. Verify the fovea strobe returns during a live [Trigger sync](../workflows/manual-control.md#capturing-and-recording) session when the rig meets that app's [prerequisites](../workflows/manual-control.md). Look for an engaged status showing the achieved rate and pulse width. If it remains in free-run, read the warning tray. The hardware trigger test in Manage Cameras confirms the trigger inputs, while live trigger sync exercises the exposure feedback from **Line2**. See the [rig wiring reference](../../spec/controller/rig.md#cameras) for port mapping and strobe timeouts.
 
-Use the [Manage Cameras walkthrough](./manage-cameras.md) to interpret the trigger test and set exposure, gain, frame rate or pixel format.
+Use the [Manage Cameras walkthrough](./manage-cameras.md) to interpret the trigger test and set [exposure and gain](./manage-cameras.md#exposure-and-gain), frame rate or pixel format.
 
 ## Calibration targets
 

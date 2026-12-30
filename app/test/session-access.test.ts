@@ -1,6 +1,7 @@
 // The session table against what each window's own source calls.
 // spec: docs/spec/application/windows.md#session-access
 import { describe, expect, it, vi } from "vitest";
+import { cameras } from "@lib/orchestrator/camera-contract";
 import { controller, system } from "@lib/orchestrator/contracts";
 import { pipes } from "@lib/orchestrator/pipe-contract";
 import { APP_REGISTRY, type WindowClass } from "@lib/windows";
@@ -15,7 +16,7 @@ vi.mock("@orchestrator/diagnostics", async (orig) => ({
 
 /** Named in shared code that runs only in the app window. */
 const APP_ONLY = ["quickCapture", "observeGain", "observeStereo"];
-const SHARED = { controller, pipes, system };
+const SHARED = { cameras, controller, pipes, system };
 
 /** Every command a window's source names; `perfSnapshot` is the shortcut every window has. */
 function called(kind: WindowClass): Set<string> {

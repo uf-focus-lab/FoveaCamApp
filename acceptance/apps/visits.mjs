@@ -2,7 +2,7 @@
 // The real build without a device: every app gets a process of its own, with its session alone. No rig.
 import { live, main, request, sleep, start } from "../lib.mjs";
 
-const SHARED = ["controller", "pipes", "system"];
+const SHARED = ["cameras", "controller", "pipes", "system"];
 
 export default async function ({ row, out }) {
   const { end } = await start(out, { rig: false });

@@ -6,7 +6,7 @@
 
 import { EYES, type Eye } from "@lib/eyes";
 import { errorLine } from "@lib/util/errors";
-import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
+import { cameraSettingsRestored, ownCameraValues, recordCameraSettings } from "@orchestrator/camera-settings";
 import { report } from "@orchestrator/diagnostics";
 import type { ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
@@ -83,7 +83,9 @@ export function createGainRun({ s, settings, cameras, writing, queue }: GainRunD
 
   /** Takes the cameras' gains, to give them back when `scope` ends, however far the opening got. */
   async function attach(scope: Pick<ResourceScope, "defer">): Promise<void> {
+    const owned = Object.values(cameras()!).map(({ camera }) => ownCameraValues(camera.serial, ["gain"]));
     scope.defer(() => {
+      for (const end of owned) end();
       close();
       return queue(restore);
     });

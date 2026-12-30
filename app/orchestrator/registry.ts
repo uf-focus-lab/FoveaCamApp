@@ -316,6 +316,11 @@ export async function acquireMany(
   return leased;
 }
 
+/** The camera with this serial while a lease holds it; takes no lease. */
+export function openCamera(serial: string): Camera | null {
+  return shared.get(serial)?.camera ?? null;
+}
+
 /** The connected cameras that have a stored role, by serial; opens none. */
 export async function connectedRoles(): Promise<Map<string, Role>> {
   const roleOf = new Map<string, Role>();

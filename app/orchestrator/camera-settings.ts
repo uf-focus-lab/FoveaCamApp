@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 
 import type { Eye } from "@lib/eyes";
+import type { CameraValueKey } from "@lib/orchestrator/camera-contract";
 import { errorLine } from "@lib/util/errors";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -86,6 +87,20 @@ export function recordedCameraSettings(serial: string): CameraSettings | undefin
   const held = recorded.get(serial);
   return held && { ...held };
 }
+
+const owned = new Set<{ serial: string; keys: readonly CameraValueKey[] }>();
+
+/** Until the returned call, the app has controls of its own for these values: the operator sets them there alone. */
+export function ownCameraValues(serial: string, keys: readonly CameraValueKey[]): () => void {
+  const entry = { serial, keys };
+  owned.add(entry);
+  return () => void owned.delete(entry);
+}
+export const ownsCameraValue = (serial: string, key: CameraValueKey): boolean =>
+  [...owned].some((entry) => entry.serial === serial && entry.keys.includes(key));
+
+/** Whether a run overrides this value now; the camera's own is written back after it. */
+export const holdsCameraValue = (serial: string, key: CameraValueKey): boolean => recorded.get(serial)?.[key] !== undefined;
 
 const clamp = (v: number, r: { min: number; max: number }) => Math.min(Math.max(v, r.min), r.max);
 

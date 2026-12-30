@@ -120,7 +120,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
         <div class="thumbs">
           <div v-for="t in c.thumbs" :key="t.slot" class="thumb"
             :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName} streak at ${t.hz} Hz, the ${t.name} · cropped to the streak, stretched to its own range`">
-            <FrameView v-if="t.mat" class="frame" :mat="t.mat" :fullscreen="false" :overlay="false" flush />
+            <FrameView v-if="t.mat" class="frame" :mat="t.mat" :fullscreen="false" :info="false" flush />
           </div>
         </div>
         <span />

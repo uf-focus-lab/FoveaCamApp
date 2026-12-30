@@ -245,8 +245,8 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 
 | Component | Role | Props / slots | Theming hook | Notes / duplication |
 |---|---|---|---|---|
-| `StreamView` | ring or picture → canvas + overlay + expand | `feed, mat, other, stages, theme, title, footnote, overlay, inspector, projectable` | `theme`→`--theme` outline | wraps `FrameView`; forwards all slots; projection button implicit — the feed carries its stream address (`FrameFeed.source`) |
-| `FrameView` | canvas of the [frame surface](../orchestration/frame-surface.md), drag/mouse, projection btn | `feed, mat, other, stages, theme, title, footnote, projection` | `theme`→`--theme` | **carries orphaned `.no-stream`/`.stream-info` CSS** that StreamView also duplicates (dead in both) |
+| `StreamView` | ring or picture → canvas + overlay + expand | `feed, mat, other, stages, theme, title, footnote, inspector, projectable` | `theme`→`--theme` outline | wraps `FrameView`; forwards all slots; projection button implicit — the feed carries its stream address (`FrameFeed.source`) |
+| `FrameView` | canvas of the [frame surface](../orchestration/frame-surface.md), drag/mouse, projection btn | `feed, mat, other, stages, theme, title, footnote, info, projection` | `theme`→`--theme` | **carries orphaned `.no-stream`/`.stream-info` CSS** that StreamView also duplicates (dead in both) |
 | `FrameOverlay` / `Overlay` | glass overlay panel + title-bar overlay host | slot; `Overlay` exports an `overlay` singleton ref | — | overlay-toggle button styling mirrored ad hoc |
 | `UiRow` / `UiPanel` / `UiTabs` / `UiTextField` | row, panel, the sections of a window, one line of text | see `app/src/ui` | `--ui-*` | the form system |
 | `Badge` | pill label | `color, solid`, slot | `--theme` (default `gray`) | **only badge primitive** |

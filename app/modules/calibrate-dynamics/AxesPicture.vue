@@ -70,7 +70,7 @@ const panels = computed(() => props.eyes.map(eye => {
             ≤ {{ p.view?.fitsAmplitudeV?.toFixed(2) ?? '—' }} V</span>
         </span>
       </figcaption>
-      <FrameView class="frame" :mat="p.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
+      <FrameView class="frame" :mat="p.mat" :fullscreen="false" :info="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.drawn" class="overlay">
           <path v-if="p.drawn.outside" class="outside" fill-rule="evenodd" :d="p.drawn.outside">
             <title>Outside the frame</title>

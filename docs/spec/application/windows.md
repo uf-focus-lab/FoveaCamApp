@@ -104,7 +104,7 @@ What it does not name is refused with `not_permitted`, and reported once per cla
 
 | Window | Commands | Writes state, opens again after a failure |
 | --- | --- | --- |
-| App | Its own session: all. Controller: connect, disconnect, enable | Its own session |
+| App | Its own session: all. Controller: connect, disconnect, enable. [Cameras](./camera-controls.md): read and set exposure and gain | Its own session |
 | Debug | On its app's session: capture shot, preview, save, discard; decoder inspection get, save | — |
 | Projection | — | — |
 | Profiler | — | — |

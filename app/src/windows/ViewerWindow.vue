@@ -1909,6 +1909,7 @@ function onPanelResizeUp(): void {
                 <FrameView
                   v-if="tilePicture(slot.tile)"
                   v-bind="tilePicture(slot.tile)!"
+                  :info="false"
                   :flush="groupedVisits"
                   :fullscreen="!groupedVisits"
                   width="100%"

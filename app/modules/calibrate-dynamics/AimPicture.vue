@@ -164,7 +164,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
           </span>
         </span>
       </figcaption>
-      <FrameView class="frame" :mat="v.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[v.id]">
+      <FrameView class="frame" :mat="v.mat" :fullscreen="false" :info="false" :theme="EYE_COLOR[v.id]">
         <g v-if="v.view && v.center" class="overlay" :transform="`scale(${v.view.scale})`">
           <g v-for="r in v.reach" :key="r.eye" :class="['reach', r.eye, { small: r.small }]" :style="{ stroke: EYE_COLOR[r.eye], fill: EYE_COLOR[r.eye] }">
             <title>What the {{ EYE_NAME[r.eye] }} mirror reaches under the ±{{ picture?.limitV }} V aim limit{{ r.small ? ' · a region smaller than the ring' : '' }}</title>

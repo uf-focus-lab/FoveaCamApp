@@ -107,7 +107,7 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
           </span>
         </span>
       </figcaption>
-      <FrameView class="strip" :mat="s.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[s.eye]">
+      <FrameView class="strip" :mat="s.mat" :fullscreen="false" :info="false" :theme="EYE_COLOR[s.eye]">
         <g v-if="s.view" class="overlay">
           <rect v-if="s.view.verdict === 'clipped'" class="clip-box" x="0" y="0" :width="s.view.box.width" :height="s.view.box.height" />
           <path v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :d="s.bracket(p, i)">

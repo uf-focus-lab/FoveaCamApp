@@ -35,6 +35,7 @@ import {
   type CameraLease,
 } from "@orchestrator/registry";
 import type { Eye } from "@lib/eyes";
+import { dropCameraValues } from "@orchestrator/camera-values";
 import { read, update, write } from "@orchestrator/store-hub";
 import { report } from "@orchestrator/diagnostics";
 import {
@@ -435,6 +436,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         // A queued drag value (or its debounced persist) on the target must
         // not land on top of the unify.
         to.writer.clear();
+        dropCameraValues(to.serial);
         const patch: Record<string, unknown> = {};
         for (const ctrl of PAIR_LINKED_CONTROLS) {
           // Per-control guard: one refused write skips that control, the
@@ -500,6 +502,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         // A queued drag value (or its debounced persist) must not land on
         // top of the reset.
         e.writer.clear();
+        dropCameraValues(serial);
         try {
           // Schema-driven reset: frame rate to auto (enable off), each auto
           // control to a one-shot "Once", black level only when available.

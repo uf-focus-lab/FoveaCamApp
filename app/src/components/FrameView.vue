@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { Mat } from "core/Vision";
 import type { Point, Size } from "core/Geometry";
-import { computed, onBeforeUnmount, ref, StyleValue, useTemplateRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, StyleValue, useTemplateRef, watch } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faExpand, faTriangleExclamation, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons";
+import { faEllipsis, faExpand, faTriangleExclamation, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons";
 
 import ElementSize from "@lib/element-size";
 import { NoCheck } from "@lib/util/vue";
@@ -16,6 +16,8 @@ import { extentOf, type Stages } from "@lib/surface/stages";
 import { pagePicture } from "@lib/surface/page-picture";
 import { containRect, framePoint } from "@lib/surface/coordinates";
 import FrameOverlay from "./FrameOverlay.vue";
+import TileMenu from "./TileMenu.vue";
+import { cameraOf } from "./tile-menu";
 import { windowId } from "@lib/url-state";
 import {
   paneFromDescriptor,
@@ -66,13 +68,13 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
-  overlay: {
-    type: NoCheck<Boolean | Record<string, string>>(),
-    required: false,
-    default: {},
+  /** Lines of the tile's menu, by name; `false`: a tile without a menu. */
+  info: {
+    type: NoCheck<false | Record<string, string>>(),
+    default: () => ({}),
   },
-  /** Tooltips of overlay lines, by name. */
-  overlayHints: {
+  /** Tooltips of info lines, by name. */
+  infoHints: {
     type: NoCheck<Record<string, string>>(),
     default: () => ({}),
   },
@@ -129,6 +131,40 @@ function expand(): void {
   container.value?.requestFullscreen();
 }
 
+/** The open menu: where, and whether its button opened it. */
+type OpenMenu = { at: { x: number; y: number }; button?: HTMLElement };
+const menu = shallowRef<OpenMenu | null>(null);
+const serial = computed(() => cameraOf(props.feed?.source));
+const menuActions = ref<{ icon: string; label: string; run(): void }[]>([]);
+function openMenu(next: OpenMenu) {
+  const full = !!container.value && document.fullscreenElement === container.value;
+  menuActions.value = [
+    ...(props.projection ? [{ icon: "monitor", label: "Project to window", run: project }] : []),
+    ...(full ? [{ icon: "shrink", label: "Leave fullscreen", run: () => void document.exitFullscreen() }]
+      : props.fullscreen ? [{ icon: "expand", label: "Fullscreen", run: expand }] : []),
+  ];
+  menu.value = next;
+}
+function contextMenu(e: MouseEvent) {
+  if (props.info === false || e.defaultPrevented) return;
+  e.preventDefault();
+  if (drag.value) return;
+  const at = { x: e.clientX, y: e.clientY };
+  // While the button is down the browser takes its release for a press outside, and closes what is open.
+  if (e.buttons) window.addEventListener("mouseup", () => openMenu({ at }), { once: true });
+  else openMenu({ at });
+}
+function menuFromButton(e: MouseEvent) {
+  const button = e.currentTarget as HTMLElement, { left, bottom } = button.getBoundingClientRect();
+  openMenu({ at: { x: left, y: bottom }, button });
+}
+async function menuClosed(closed: OpenMenu) {
+  if (menu.value !== closed) return; // another one opened
+  menu.value = null;
+  await nextTick();
+  if (document.activeElement === document.body) closed.button?.focus({ preventScroll: true });
+}
+
 // Origin of a projection drag from THIS window: only a projection window is a
 // "move" source; every other host (app windows, welcome previews) has a rigid
 // layout, so its drags advertise copy-only.
@@ -160,7 +196,6 @@ function onProjectDragStart(e: DragEvent): void {
   e.dataTransfer.effectAllowed = effectAllowedFor(dragOrigin);
 }
 const size = new ElementSize(container);
-const overlayToggle = ref(false);
 
 const isFeed = (picture: FrameFeed | Mat | null): picture is FrameFeed => !!picture && "ring" in picture;
 const first = pagePicture(() => (props.feed ? null : props.mat));
@@ -232,13 +267,6 @@ async function snapshotDisplayedFrame(): Promise<PreviewCaptureFrame | null> {
 }
 
 defineExpose({ snapshotDisplayedFrame });
-
-const overlayEntries = computed(() => {
-  if (!props.overlay) return [];
-  const entries = Object.entries(props.overlay);
-  const pad = Math.max(...entries.map(([k]) => k.length)) + 1;
-  return entries.map(([k, v]) => ({ name: k, line: k.padEnd(pad, " ") + ": " + v }));
-});
 
 const style = computed<StyleValue>(() => {
   const ret: StyleValue = {
@@ -331,7 +359,7 @@ function mouseEdge(point: FramePointer | null) {
     :class="{ 'no-frame': !image }"
     :style="style"
     ref="container"
-    @mousedown.right.prevent="overlayToggle = !overlayToggle"
+    @contextmenu="contextMenu"
   >
     <div class="title" v-if="title !== null || !!$slots.title">
       <slot name="lead"></slot>
@@ -342,6 +370,16 @@ function mouseEdge(point: FramePointer | null) {
       <span class="trouble" :class="{ on: trouble }" :title="trouble?.title">
         <Icon :icon="faTriangleExclamation" /> {{ trouble?.text }}
       </span>
+      <button
+        v-if="info !== false"
+        class="titlebar-icon menu"
+        title="Info and controls (right-click)"
+        aria-haspopup="dialog"
+        :aria-expanded="!!menu"
+        @click.stop="menuFromButton"
+      >
+        <Icon :icon="faEllipsis" />
+      </button>
       <!-- The project-to-window icon also serves as the projection drag handle. -->
       <button
         v-if="projection"
@@ -381,21 +419,6 @@ function mouseEdge(point: FramePointer | null) {
         @mouseenter="(e) => mouseEdge(pointerAt(e))"
         @mouseup="(e) => mouseEdge(pointerAt(e))"
       ></canvas>
-      <FrameOverlay
-        v-if="overlay && overlayToggle"
-        class="frame-info centered"
-        display="flex"
-        :font-size="4"
-      >
-        <div
-          v-for="{ name, line } in overlayEntries"
-          :key="name"
-          :title="overlayHints[name]"
-          class="info-line"
-        >
-          {{ line }}
-        </div>
-      </FrameOverlay>
       <svg
         :viewBox="viewBox"
         class="annotations centered"
@@ -409,6 +432,12 @@ function mouseEdge(point: FramePointer | null) {
         No Frame
       </FrameOverlay>
     </slot>
+    <Teleport v-if="menu && info" to="body">
+      <TileMenu :key="`${menu.at.x},${menu.at.y}`" :at="menu.at" :title="title" :info="info" :hints="infoHints" :serial="serial"
+        :actions="menuActions" @close="menuClosed(menu)">
+        <slot name="menu"></slot>
+      </TileMenu>
+    </Teleport>
   </div>
 </template>
 
@@ -519,15 +548,6 @@ function mouseEdge(point: FramePointer | null) {
 
   &:hover .title {
     color: var(--theme, gray);
-  }
-
-  .info-line { margin-block: var(--sp-2); }
-
-  .frame-info {
-    flex-direction: column;
-    justify-content: center;
-    align-items: left;
-    overflow-y: scroll;
   }
 
   &.no-frame {

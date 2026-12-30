@@ -19,6 +19,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { matToArray } from "@lib/mat";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "@orchestrator/camera";
+import { ownCameraValues } from "@orchestrator/camera-settings";
 import { read, subscribe, update } from "@orchestrator/store-hub";
 import { normalizeJumpMs, normalizeQuality, TOUR_PREFERENCES, tourJumps } from "./planner/jumps";
 import { persistState } from "@orchestrator/persist-keys";
@@ -174,6 +175,8 @@ async function openVisit(rig: Rig, t: CalibratedTriple, s: ServerSession<typeof 
   const controls = new WideCameraControls(t.leases.C.camera);
   const publishControls = () => s.telemetry({ wideControls: controls.snapshot() });
   publishControls();
+  // The targets set the foveas' values, the page's own fields the wide camera's.
+  for (const { camera } of Object.values(t.leases)) scope.defer(ownCameraValues(camera.serial, ["exposure", "gain"]));
   scope.defer(() => controls.restore());
   scope.defer(subscribe(cameraConfigPath(t.leases.C.camera), publishControls));
   step("calibration");

@@ -17,6 +17,8 @@ You may find the full license in project root directory.
                 camera's snapshot as the representative readback, gated behind
                 the unify prompt while the two configs diverge.
 
+  Exposure and gain are on the menu of the camera's tile, as in every app.
+
   Sliders follow the last written value rather than the ~1 Hz snapshot
   (`useLocalEcho`).
 -->
@@ -37,6 +39,7 @@ import UiRow from "@src/ui/UiRow.vue";
 import UiSelect from "@src/ui/UiSelect.vue";
 import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
+import { FLICKER_HZ } from "@src/components/exposure-scale";
 import ParameterRow, { type ModeOption, type Parameter } from "./ParameterRow.vue";
 import { CAMERA_CONTROLS, ROLE, THEME, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
@@ -107,19 +110,11 @@ const clampTo = (v: number, r?: Range) =>
   r ? Math.min(Math.max(v, r.min), r.max) : v;
 const inRange = (v: number, r?: Range) => !!r && v >= r.min && v <= r.max;
 
-// log10(us)
-function logExp(us: number) {
-  return Math.log10(us);
-}
-logExp.inverse = (v: number) => Math.pow(10, v);
-
 const AUTO_OPTIONS: ModeOption[] = [
   { value: "Off", label: "Manual" },
   { value: "Once", label: "Auto once" },
   { value: "Continuous", label: "Auto" },
 ];
-
-const FLICKER_HZ = [50, 60, 100, 120];
 
 const frameRate: Parameter = {
   key: "frame_rate",
@@ -151,90 +146,33 @@ const frameRate: Parameter = {
   },
 };
 
-// Anti-flicker detents: exposure = a mains half-period rejects 100/120 Hz
-// light flicker. Detents are in the SLIDER's model units — log10(µs) — so
-// 1/60 s enters as log10(1e6 / 60). Round decades (1 ms, 10 ms, …) ride along.
-const flickerUs = FLICKER_HZ.map((hz) => 1e6 / hz);
-function exposureDetents(): number[] {
-  const r = view.value?.exposure_range;
-  if (!r || r.max <= r.min) return [];
-  const us = flickerUs.filter((v) => inRange(v, r));
-  for (let k = Math.ceil(logExp(Math.max(r.min, 1))); 10 ** k <= r.max; k++)
-    if (10 ** k >= r.min) us.push(10 ** k);
-  return [...new Set(us)].map(logExp);
-}
-
-const exposure: Parameter = {
-  key: "exposure",
-  label: "Exposure",
-  available: () => !!view.value?.exposure_auto_available,
+const blackLevel: Parameter = {
+  key: "black_level",
+  label: "Black Level",
+  available: () => !!view.value?.black_level_available,
   mode: {
-    model: field("exposure_auto"),
+    model: field("black_level_auto"),
     options: AUTO_OPTIONS,
-    title:
-      "Manual: the slider sets exposure; Auto lets the camera meter it (once or continuously)",
+    title: "Manual: the slider sets black level; Auto lets the camera set it (once or continuously)",
   },
-  manual: () => view.value?.exposure_auto === "Off",
-  // Integer µs: anti-flicker detents like 1/60 s =
-  // 16666.7 µs must land exactly, not at 16700 µs.
+  manual: () => view.value?.black_level_auto === "Off",
   slider: echoNum(
-    () => logExp(view.value?.exposure ?? 1),
-    (v) => send("exposure", Math.round(logExp.inverse(v))),
+    () => view.value?.black_level ?? 0,
+    (v) => send("black_level", v),
   ),
-  min: () => logExp(view.value?.exposure_range.min ?? 1),
-  max: () => logExp(view.value?.exposure_range.max ?? 1),
+  min: () => view.value?.black_level_range.min ?? 0,
+  max: () => view.value?.black_level_range.max ?? 0,
   step: 0.001,
-  detents: exposureDetents,
-  readout: () => controlFmt.exposure(logExp.inverse(exposure.slider.value)),
-  editUnits: "ms",
-  editValue: () => logExp.inverse(exposure.slider.value) / 1000,
-  commit: (ms) => {
-    exposure.slider.value = logExp(
-      clampTo(ms * 1000, view.value?.exposure_range),
-    );
+  detents: () => undefined,
+  readout: () => controlFmt.black_level(blackLevel.slider.value),
+  editUnits: "dB",
+  editValue: () => blackLevel.slider.value,
+  commit: (v) => {
+    blackLevel.slider.value = clampTo(v, view.value?.black_level_range);
   },
 };
 
-function dbControl(
-  key: "gain" | "black_level",
-  label: string,
-  availableKey: "gain_auto_available" | "black_level_available",
-): Parameter {
-  const range = () => view.value?.[`${key}_range`];
-  const ctl: Parameter = {
-    key,
-    label,
-    available: () => !!view.value?.[availableKey],
-    mode: {
-      model: field(`${key}_auto`),
-      options: AUTO_OPTIONS,
-      title: `Manual: the slider sets ${label.toLowerCase()}; Auto lets the camera set it (once or continuously)`,
-    },
-    manual: () => view.value?.[`${key}_auto`] === "Off",
-    slider: echoNum(
-      () => view.value?.[key] ?? 0,
-      (v) => send(key, v),
-    ),
-    min: () => range()?.min ?? 0,
-    max: () => range()?.max ?? 0,
-    step: 0.001,
-    detents: () => undefined,
-    readout: () => controlFmt[key](ctl.slider.value),
-    editUnits: "dB",
-    editValue: () => ctl.slider.value,
-    commit: (v) => {
-      ctl.slider.value = clampTo(v, range());
-    },
-  };
-  return ctl;
-}
-
-const controls: Parameter[] = [
-  frameRate,
-  exposure,
-  dbControl("gain", "Gain", "gain_auto_available"),
-  dbControl("black_level", "Black Level", "black_level_available"),
-];
+const controls: Parameter[] = [frameRate, blackLevel];
 
 // The pair panel edits everything EXCEPT frame rate: per-camera frame_rate is
 // meaningless for the hardware-triggered foveas — the trigger cadence derives
@@ -461,7 +399,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       </UiRow>
 
       <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
-      <div v-if="variant === 'linked'" class="rows" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
+      <div v-if="variant === 'linked'" class="rows" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
         <UiRow v-if="view.pixel_format" label="Pixel Format" aligned><template #value>{{ view.pixel_format }}</template></UiRow>
         <UiRow v-for="c in available" :key="c.key" :label="c.label" aligned>
           <template #value>{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</template>

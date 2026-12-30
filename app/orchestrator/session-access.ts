@@ -23,6 +23,7 @@ export const SESSION_ACCESS: Partial<Record<WindowClass, Record<string, Grant>>>
   app: {
     ownApp: { commands: "all", write: true },
     controller: { commands: ["connect", "disconnect", "enable"] },
+    cameras: { commands: ["cameraValues", "setCameraValue"] },
     pipes: READ_PIPES,
     system: READ_PERF,
   },

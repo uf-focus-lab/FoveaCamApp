@@ -417,9 +417,19 @@ const gainModels = (side: Eye) => ({
   zigzag: gainModel(side, "zigzag"), sawtooth: gainModel(side, "sawtooth"),
 } satisfies Record<GainMode, unknown>);
 const gains = { L: gainModels("L"), R: gainModels("R") };
-function gainModes(side: Eye): [GainMode, GainMode] {
-  return ["preview", state.scan_profiles[side].scan_mode];
-}
+/** The two gain sliders of an eye, on the page and in the menu of its picture. */
+const gainRows = (side: Eye) => (["preview", state.scan_profiles[side].scan_mode] as GainMode[]).map((mode) => {
+  const { min, max } = gainRange(side), disabled = gainDisabled(side, mode), model = gains[side][mode];
+  const name = mode === "preview" ? "Preview Gain" : "Scan Gain";
+  return {
+    mode, name, readout: disabled ? "—" : model.value.toFixed(1) + " dB",
+    slider: {
+      modelValue: model.value, "onUpdate:modelValue": (value: number) => { model.value = value; },
+      "aria-label": `${side} ${name}`, tickMarks: "both" as const, min, max, step: 0.1, disabled,
+      title: mode === "preview" ? "Gain while previewing" : `Gain during ${patternLabel(mode)} scans`,
+    },
+  };
+});
 // --- scan (spec §lifecycle, §scan-patterns) ---------------------------------
 const scanning = computed(() => telemetry.scan !== null);
 /** The scan command in flight. */
@@ -799,6 +809,12 @@ const statusR = computed(() => ringStatus("R"));
             <span v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" class="ring-status" :class="statusL.tone" :title="statusL.title">{{ statusL.text }}</span>
           </template>
           <template #suffix><CameraFault role="L" :faults="telemetry.stream_faults" /></template>
+          <template #menu>
+            <RangeSlider v-for="gain in gainRows('L')" :key="gain.mode" v-bind="gain.slider">
+              <span>{{ gain.name }}</span>
+              <span>{{ gain.readout }}</span>
+            </RangeSlider>
+          </template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
           <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
           <RingOverlay v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" :view="ringL" :color="THEME.L" />
@@ -908,6 +924,12 @@ const statusR = computed(() => ringStatus("R"));
             <span v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" class="ring-status" :class="statusR.tone" :title="statusR.title">{{ statusR.text }}</span>
           </template>
           <template #suffix><CameraFault role="R" :faults="telemetry.stream_faults" /></template>
+          <template #menu>
+            <RangeSlider v-for="gain in gainRows('R')" :key="gain.mode" v-bind="gain.slider">
+              <span>{{ gain.name }}</span>
+              <span>{{ gain.readout }}</span>
+            </RangeSlider>
+          </template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
           <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />
           <RingOverlay v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" :view="ringR" :color="THEME.R" />
@@ -991,12 +1013,9 @@ const statusR = computed(() => ringStatus("R"));
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
           <div v-for="side in eyes" :key="side" class="display-eye" :aria-label="`${side} gain and display`">
             <h4>{{ side === "L" ? "Left" : "Right" }}</h4>
-            <RangeSlider v-for="mode in gainModes(side)" :key="mode" class="gain-slider"
-              :model-value="gains[side][mode].value" @update:model-value="gains[side][mode].value = $event"
-              :aria-label="`${side} ${mode === 'preview' ? 'Preview Gain' : 'Scan Gain'}`"
-              tick-marks="both" :min="gainRange(side).min" :max="gainRange(side).max" :step="0.1" :disabled="gainDisabled(side, mode)" :title="mode === 'preview' ? 'Gain while previewing' : 'Gain during ' + patternLabel(mode) + ' scans'">
-              <span>{{ mode === "preview" ? "Preview Gain" : "Scan Gain" }}</span>
-              <span>{{ gainDisabled(side, mode) ? "—" : gains[side][mode].value.toFixed(1) + " dB" }}</span>
+            <RangeSlider v-for="gain in gainRows(side)" :key="gain.mode" class="gain-slider" v-bind="gain.slider">
+              <span>{{ gain.name }}</span>
+              <span>{{ gain.readout }}</span>
             </RangeSlider>
             <UiRow label="Invert brightness" :title="waiting">
               <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!!waiting" :title="waiting ?? `${side} invert brightness`"
