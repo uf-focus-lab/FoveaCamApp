@@ -211,6 +211,38 @@ struct TrackInput {
   uint32_t maxAgeUs = 1'000'000;
 };
 
+struct TrackEntry {
+  TrackInput input;
+  uint64_t update;
+};
+
+// The newest sample of each target. The planner, running behind, corrects only
+// the sample it was given: a newer one stands, and a dropped target stays gone.
+class TrackTable {
+public:
+  void sample(uint32_t id, const TrackEntry &entry) { newest_[id] = entry; }
+  void drop(uint32_t id) { newest_.erase(id); }
+  /** Puts `flown` in the place of sample `update`, or nothing. */
+  void correct(uint32_t id, uint64_t update, const std::optional<TrackEntry> &flown) {
+    const auto it = newest_.find(id);
+    if (it == newest_.end() || it->second.update != update)
+      return;
+    if (flown)
+      it->second = *flown;
+    else
+      newest_.erase(it);
+  }
+  std::map<uint32_t, TrackInput> all() const {
+    std::map<uint32_t, TrackInput> inputs;
+    for (const auto &[id, entry] : newest_)
+      inputs.emplace(id, entry.input);
+    return inputs;
+  }
+
+private:
+  std::map<uint32_t, TrackEntry> newest_;
+};
+
 struct CalibrationInput {
   EyeModel eyes[2];
   Geometry geometry;
@@ -710,7 +742,7 @@ private:
   AskedProfile askedProfile_;
   std::optional<Aim> standing_[2];
   Halts stopped_;
-  std::map<uint32_t, TrackInput> tracks_;
+  TrackTable tracks_;
   StampGate trackStamps_{POSE_MATCH_NS};
 
   const std::unique_ptr<Journal> journal_;

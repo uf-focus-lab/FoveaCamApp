@@ -355,6 +355,36 @@ static void trackStamps() {
   EXPECT(g.refuse(3) == V::Tell && g.refuse(3) == V::Told && g.sample(3, 0) == V::Taken && g.refuse(3) == V::Tell);
 }
 
+static void trackTable() {
+  const auto at = [](double x) { return TrackInput{.direction = {x, 0}}; };
+  const auto known = [](const TrackTable &t, uint32_t id) {
+    const auto all = t.all();
+    const auto it = all.find(id);
+    return it == all.end() ? NAN : it->second.direction.x;
+  };
+  TrackTable t;
+  t.sample(1, {at(0.1), 1});
+  t.correct(1, 1, TrackEntry{at(0.05), 1});
+  EXPECT(known(t, 1) == 0.05);
+  // Held at the one before: a later correction of that one still counts.
+  t.sample(1, {at(0.2), 2});
+  t.correct(1, 2, TrackEntry{at(0.05), 1});
+  t.correct(1, 1, TrackEntry{at(0.04), 1});
+  EXPECT(known(t, 1) == 0.04);
+  // What the planner says of an older sample, or of a dropped target, is late.
+  t.sample(1, {at(0.3), 3});
+  t.correct(1, 2, TrackEntry{at(0.05), 1});
+  t.correct(1, 2, std::nullopt);
+  EXPECT(known(t, 1) == 0.3);
+  t.drop(1);
+  t.correct(1, 3, TrackEntry{at(0.05), 1});
+  EXPECT(std::isnan(known(t, 1)));
+  // The first sample of a target, refused.
+  t.sample(2, {at(0.9), 4});
+  t.correct(2, 4, std::nullopt);
+  EXPECT(std::isnan(known(t, 2)));
+}
+
 static void unsampledTrack() {
   Program p;
   p.kind = Program::Kind::Follow;
@@ -1426,6 +1456,7 @@ int main() {
   hostGate();
   starvedTour();
   trackStamps();
+  trackTable();
   restarts();
   headLead();
   controllerFaults();

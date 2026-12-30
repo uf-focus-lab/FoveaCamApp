@@ -235,11 +235,6 @@ struct Stream::Planner : TriggerSchedule::Host {
     int32_t index = -1;
   };
 
-  struct TrackEntry {
-    TrackInput input;
-    uint64_t update;
-  };
-
   Stream &s;
   LaneCtl lanes[2];
   // Guard clamps per lane since the stream started: ticks and largest excess, d.

@@ -293,7 +293,7 @@ uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source
     std::scoped_lock lk(configMtx_);
     verdict = whole ? trackStamps_.sample(id, aheadNs) : trackStamps_.refuse(id);
     if (verdict == StampGate::Verdict::Taken)
-      tracks_[id] = track;
+      tracks_.sample(id, {track, update});
   }
   if (verdict != StampGate::Verdict::Taken) {
     if (verdict == StampGate::Verdict::Tell) {
@@ -317,7 +317,7 @@ uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source
 void Stream::dropTrack(uint32_t id) {
   {
     std::scoped_lock lk(configMtx_);
-    tracks_.erase(id);
+    tracks_.drop(id);
     trackStamps_.forget(id);
   }
   post([id](Planner &p) { p.tracks.erase(id); });

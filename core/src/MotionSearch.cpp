@@ -16,7 +16,7 @@ Target Stream::resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tra
 
 std::map<uint32_t, TrackInput> Stream::tracks() const {
   std::scoped_lock lk(configMtx_);
-  return tracks_;
+  return tracks_.all();
 }
 
 Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uint32_t leadUs,
