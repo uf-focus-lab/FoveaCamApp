@@ -194,7 +194,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-base);
+  font-size: var(--fs-body);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;
@@ -220,7 +220,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   font-variant-numeric: tabular-nums;
 }
 .flag {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   font-weight: 400;
   color: var(--text-faint);
   border: 1px solid var(--border-muted);
@@ -240,7 +240,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   align-items: center;
   gap: 0.3rem 1ch;
   margin-bottom: 0.8rem;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   .role {
     font-weight: 700;
   }
@@ -260,7 +260,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
 table.records {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   th,
   td {
     text-align: left;

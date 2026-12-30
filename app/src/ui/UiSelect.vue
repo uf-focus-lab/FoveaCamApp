@@ -25,7 +25,7 @@ defineProps<{
 .ui-select > .ui-control {
   inline-size: 100%;
   min-inline-size: 0;
-  padding-inline: 7px 24px;
+  padding-inline: var(--sp-6) calc(12px + var(--sp-4) + var(--sp-6));
   border-color: var(--ui-border);
   background: var(--ui-bg);
   text-align: start;
@@ -35,7 +35,7 @@ defineProps<{
 .arrow {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: 7px;
+  inset-inline-end: var(--sp-6);
   margin-block: auto;
   color: var(--ui-muted);
   pointer-events: none;

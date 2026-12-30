@@ -65,7 +65,7 @@ than polish.
 | Box model | `box-sizing: border-box` on `*` | `app/src/index.css:6` |
 | Responsive width var | `--element-width` 40vw / 90vw at 800px breakpoint | `app/src/index.css:21-31` |
 
-Shared color roles and type sizes are defined in `app/src/tokens.css`. Use semantic custom properties such as `--text-muted`, `--danger` and `--font-mono` for new UI.
+Shared color roles, type sizes, spacing and heights are defined in `app/src/tokens.css`; the root text is 12 px (`--fs-body`). Use semantic custom properties such as `--text-muted`, `--danger` and `--font-mono` for new UI.
 
 ### Camera role colors
 `app/lib/camera-config.ts:20-24`
@@ -189,6 +189,22 @@ in the app shares that green.
 
 ## 4. Spacing & layout
 
+Every pixel shows data or separates two things that must be separated. Spare room goes to pictures, not to a padding.
+
+| Token | Use |
+| --- | --- |
+| `--sp-2` | between rows of one group |
+| `--sp-4` | label to control, control to control, either side of a line |
+| `--sp-6` | text to the edge of its own control |
+| `--sp-8` | panel padding, page margin, tile gutter |
+| `--sp-12` | between sections that no line separates |
+| `--h-control` 22 px | every control; only `app/src/ui` sets it |
+| `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
+| `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
+| `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and captions; values and controls; titles and what is read at a glance. `--fs-xs` is for plot ticks only |
+
+A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. A slider is never wider than 240 px. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). Pages that were built before these values are converted one by one; the survey below describes them.
+
 - **Unit soup, but with a dominant idiom:** horizontal rhythm is overwhelmingly `ch`
   (monospace-column-aware — `0.5ch`, `1ch`, `0.8ch` for gaps/padding), vertical rhythm is
   `em`/`rem`. Widths use `ch` for text fields (`min-width: 40ch`), `vw` for panels
@@ -204,8 +220,9 @@ in the app shares that green.
   draggable splitter, used by `playground` and `manual-control` (and nested). Most modules
   ignore it and use a plain flex `.view`.
 - **`camera-row.css`** (`app/src/layouts/`): three equal, top-aligned columns of a picture over a
-  pad or a second picture, capped so that a column fits the page's height. A page gives only what
-  stands besides them (`--column-chrome`, `--tile-heights`).
+  pad or a second picture, 8 px apart, as large as the page's width and height allow. A page gives only
+  what stands besides them (`--column-chrome`, `--tile-heights`). A pad is as wide as its picture; its
+  read-outs stand in 14 px lanes.
 - **Scroll containers:** `overflow-y: scroll` (forces a track even when unneeded) appears in
   records lists (`calibrate-extrinsic:384`) alongside `overflow-y: auto` elsewhere — mixed.
 - **`ConfigEntry`** is the standard row primitive: `label` with

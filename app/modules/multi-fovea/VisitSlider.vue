@@ -25,8 +25,7 @@ const fieldWidth = computed(() => visitFieldWidth(props.min, props.max, props.di
 </template>
 
 <style scoped>
-.metric { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) var(--visit-field-width); gap: 5px;
-  --range-slider-height: 22px; --range-slider-hit: 1px; --range-slider-inline-padding: 6px; }
+.metric { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) var(--visit-field-width); gap: 5px; }
 .metric .number { font-size: 12px; }
 .metric :deep(.well) { padding-inline: 4px; gap: 3px; }
 </style>

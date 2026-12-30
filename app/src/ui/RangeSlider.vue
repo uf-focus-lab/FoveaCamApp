@@ -374,7 +374,8 @@ function handleKeydown(e: KeyboardEvent) {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding-block: var(--range-slider-hit, 2px);
+  max-inline-size: 240px;
+  padding-block: 1px;
 
   &:has(> .range-slider:not([aria-disabled="true"])) {
     // Optional focus-only target. The parent layout reserves the space.
@@ -393,11 +394,11 @@ function handleKeydown(e: KeyboardEvent) {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  height: var(--range-slider-height, 2em);
-  border-radius: var(--range-slider-radius, 4px);
+  height: var(--h-control);
+  border-radius: var(--radius);
   opacity: 0.8;
   background-color: var(--tint-2);
-  box-shadow: var(--range-slider-border-shadow, 0 0 0 1px var(--tint-4));
+  box-shadow: inset 0 0 0 1px var(--tint-4);
   outline: none;
   cursor: ew-resize;
   touch-action: pan-y;
@@ -413,7 +414,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
   &:not([aria-disabled="true"]):is(:focus-visible:not(.pointer-focused), .keyboard-active:focus):not(.dragging) {
     outline: 2px solid var(--theme, var(--accent));
-    outline-offset: var(--range-slider-outline-offset, 1px);
+    outline-offset: 0;
   }
   .intent {
     position: absolute;
@@ -424,11 +425,11 @@ function handleKeydown(e: KeyboardEvent) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1ch;
+    gap: var(--sp-4);
     white-space: nowrap;
     border-radius: inherit;
     overflow: hidden;
-    padding-inline: var(--range-slider-inline-padding, 1ch);
+    padding-inline: var(--sp-6);
     pointer-events: none;
     > :deep(:not(.track-marks, .infill, .cursor-line)) {
       position: relative;
@@ -522,7 +523,7 @@ function handleKeydown(e: KeyboardEvent) {
   .readout {
     display: inline-flex;
     justify-content: flex-end;
-    gap: .5ch;
+    gap: var(--sp-4);
     font-variant-numeric: tabular-nums;
   }
   .edit-target {

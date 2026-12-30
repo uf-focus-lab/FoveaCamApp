@@ -364,11 +364,10 @@ function keydown(event: KeyboardEvent) {
 .ui-pos-view[data-tone="right"] { --pos-accent: var(--app-right, var(--ui-success, var(--role-r))); }
 .ui-pos-view[data-tone="center"] { --pos-accent: var(--app-center, var(--ui-accent, var(--role-c))); }
 .pos-layout {
-  --pos-gutter: clamp(26px, 12cqi, 31px);
+  --pos-gutter: 14px;
   --pos-span: calc(100cqi - 2 * var(--pos-gutter));
   --pos-lane: 12px;
   --pos-reticle-size: clamp(22px, 10cqi, 32px);
-  --pos-rail-inset: clamp(0px, calc(var(--pos-gutter) - var(--pos-lane) - var(--pos-reticle-size) / 2 - 1.25px), 4px);
   position: relative;
   aspect-ratio: 1;
 }
@@ -482,26 +481,26 @@ function keydown(event: KeyboardEvent) {
   inline-size: var(--pos-span);
   block-size: var(--pos-lane);
   pointer-events: none;
-  font: 10px/var(--pos-lane) var(--ui-mono, ui-monospace, monospace);
+  font: var(--fs-label)/var(--pos-lane) var(--ui-mono, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
 }
-.pos-rail--top { top: var(--pos-rail-inset); }
-.pos-rail--bottom { bottom: var(--pos-rail-inset); }
+.pos-rail--top { top: 0; }
+.pos-rail--bottom { bottom: 0; }
 .pos-rail--left, .pos-rail--right { top: calc(50% - var(--pos-lane) / 2); }
-.pos-rail--left { left: calc((var(--pos-lane) - var(--pos-span)) / 2 + var(--pos-rail-inset)); rotate: -90deg; }
-.pos-rail--right { left: auto; right: calc((var(--pos-lane) - var(--pos-span)) / 2 + var(--pos-rail-inset)); rotate: 90deg; }
+.pos-rail--left { left: calc((var(--pos-lane) - var(--pos-span)) / 2); rotate: -90deg; }
+.pos-rail--right { left: auto; right: calc((var(--pos-lane) - var(--pos-span)) / 2); rotate: 90deg; }
 .pos-rail--right, .pos-rail--bottom { color: var(--pos-muted); }
 .pos-notching {
   position: absolute;
   left: calc(var(--at) * 100%);
-  top: calc(var(--pos-gutter) - var(--pos-rail-inset) - 4px);
+  top: calc(var(--pos-gutter) - 3px);
   inline-size: 1px;
   block-size: 3px;
   translate: -50% 0;
   background: var(--pos-muted);
   opacity: .55;
 }
-.pos-rail--bottom .pos-notching { top: auto; bottom: calc(var(--pos-gutter) - var(--pos-rail-inset) - 4px); }
+.pos-rail--bottom .pos-notching { top: auto; bottom: calc(var(--pos-gutter) - 3px); }
 .pos-reading {
   position: absolute;
   left: calc(var(--at) * 100%);
@@ -519,7 +518,6 @@ function keydown(event: KeyboardEvent) {
 }
 .pos-axis-name { color: var(--pos-muted); margin-inline-end: 3px; }
 .is-disabled .pos-reading { color: var(--pos-muted); }
-@container (max-width: 140px) { .pos-rail { font-size: 9px; } }
 .pos-sr {
   position: absolute;
   inline-size: 1px;

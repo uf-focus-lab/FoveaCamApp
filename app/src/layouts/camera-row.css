@@ -1,16 +1,16 @@
 /* Three equal columns of a camera picture over a mirror pad or a second picture, aligned at the
-   top and capped so that a column fits the page's height.
+   top. The pictures take what the page's width and height leave them.
    spec: docs/spec/application/design-language.md#4-spacing--layout */
 .camera-row {
   --tile-heights: 1.75; /* a 4:3 picture and a square pad */
   --column-chrome: 6em; /* a column's titles, rows and paddings */
-  --tile: max(160px, min(30vw, (var(--page-height, 100vh) - var(--column-chrome)) / var(--tile-heights)));
+  --tile: max(160px, min((100vw - 4 * var(--sp-8)) / 3, (var(--page-height, 100vh) - var(--column-chrome)) / var(--tile-heights)));
   position: relative;
   display: flex;
   flex-flow: row wrap;
   justify-content: center;
   align-items: flex-start;
-  column-gap: 2.5vw;
+  column-gap: var(--sp-8);
   width: 100%;
   margin: 0;
 }

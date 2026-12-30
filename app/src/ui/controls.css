@@ -1,10 +1,8 @@
 .ui-controls {
   --ui-on-primary: white;
-  --ui-radius: 5px;
-  --ui-control-height: 24px;
+  --ui-radius: var(--radius);
+  --ui-control-height: var(--h-control);
   --ui-control-line-height: 16px;
-  --ui-row-gap: 14px;
-  --ui-row-height: calc(var(--ui-control-height) + var(--ui-row-gap));
   --ui-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .ui-controls .ui-control {
@@ -16,10 +14,10 @@
   font: inherit;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--sp-4);
   height: var(--ui-control-height);
   min-width: var(--ui-control-height);
-  padding: 0 7px;
+  padding: 0 var(--sp-6);
   border: 1px solid transparent;
   border-radius: var(--ui-radius);
   white-space: nowrap;
@@ -104,7 +102,7 @@
   gap: 0;
   padding: 0;
   border: 1px solid var(--ui-border);
-  border-radius: calc(var(--ui-radius) + 2px);
+  border-radius: var(--ui-radius);
   background: var(--ui-bg);
 }
 .ui-controls .ui-segmented button {
@@ -112,7 +110,7 @@
   border: 0;
   border-radius: inherit;
   color: var(--ui-muted);
-  padding-inline: 7px;
+  padding-inline: var(--sp-6);
 }
 .ui-controls .ui-segmented button:not(:disabled, .is-selected):hover {
   background: var(--ui-hover);
@@ -124,7 +122,7 @@
 .ui-controls .ui-segmented button.is-selected:active {
   box-shadow: none;
 }
-.ui-controls .ui-segmented button:focus-visible { outline-offset: -3px; }
+.ui-controls .ui-segmented button:focus-visible { outline-offset: -2px; }
 .ui-controls .ui-segmented button.is-selected:focus-visible {
   outline-color: var(--ui-bg);
 }

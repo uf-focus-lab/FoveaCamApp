@@ -242,11 +242,11 @@ const overlayEntries = computed(() => {
 
 const style = computed<StyleValue>(() => {
   const ret: StyleValue = {
-    marginTop: props.flush ? 0 : "max(24px, 1.6em)",
+    marginTop: props.flush ? 0 : "var(--h-caption)",
     fontSize: `min(1.2em, ${size.width / 20}px)`,
     "--theme": props.theme,
   };
-  if (props.footnote !== null) ret.marginBottom = "1.6em";
+  if (props.footnote !== null) ret.marginBottom = "var(--h-caption)";
   if (props.width !== null || props.height !== null) {
     if (props.width !== null && props.height !== null) {
       ret.width = props.width;
@@ -334,6 +334,7 @@ function mouseEdge(point: FramePointer | null) {
     @mousedown.right.prevent="overlayToggle = !overlayToggle"
   >
     <div class="title" v-if="title !== null || !!$slots.title">
+      <slot name="lead"></slot>
       <span class="title-text" :title="title ?? undefined">{{ title }}</span>
       <div class="title-slot">
         <slot name="title"></slot>
@@ -430,14 +431,15 @@ function mouseEdge(point: FramePointer | null) {
     // As wide as the column of a picture narrower than it.
     inset-inline: calc(var(--title-outset, 0px) * -1);
     bottom: 100%;
-    height: 2em;
-    line-height: 2em;
-    font-size: max(12px, 0.8em);
+    height: var(--h-caption);
+    line-height: var(--h-caption);
+    font-size: var(--fs-body);
     text-align: left;
     color: var(--text-muted);
     user-select: none;
     display: flex;
     align-items: center;
+    gap: var(--sp-4);
     white-space: nowrap;
 
     // Gives way to the status beside it.
@@ -467,7 +469,10 @@ function mouseEdge(point: FramePointer | null) {
       border: none;
       color: inherit;
       cursor: pointer;
-      padding: 0 0.5ch;
+      flex: none;
+      inline-size: var(--h-caption);
+      block-size: var(--h-caption);
+      padding: 0;
       opacity: 0.8;
       &:hover {
         opacity: 1;
@@ -504,9 +509,9 @@ function mouseEdge(point: FramePointer | null) {
     left: 0;
     right: 0;
     top: 100%;
-    height: 2em;
-    line-height: 2em;
-    font-size: 0.8em;
+    height: var(--h-caption);
+    line-height: var(--h-caption);
+    font-size: var(--fs-label);
     text-align: left;
     color: var(--text-muted);
     user-select: none;

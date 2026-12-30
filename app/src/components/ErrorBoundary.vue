@@ -97,7 +97,7 @@ function reset() {
 }
 
 h1 {
-    font-size: var(--fs-xl);
+    font-size: var(--fs-title);
     font-weight: 500;
     color: var(--text-strong);
     margin: 0 0 1rem 0;

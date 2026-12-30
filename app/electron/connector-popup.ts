@@ -10,12 +10,11 @@
 
 import { BrowserWindow, screen, type Rectangle } from "electron";
 import { wireDecode, wireEncode } from "@lib/store-codec";
-import { WINDOWS } from "@lib/windows";
+import { TITLE_BAR_HEIGHT, WINDOWS } from "@lib/windows";
 import { popupBounds, reopens, validSize, type Point, type Size } from "./popup-placement";
 import type { StoreMain } from "./store-main";
 
 export const POPUP_DOCUMENT = "connector-window";
-const TITLE_BAR_HEIGHT = 40;
 
 /** Windows whose own dialog has the focus. */
 const held = new WeakSet<BrowserWindow>();

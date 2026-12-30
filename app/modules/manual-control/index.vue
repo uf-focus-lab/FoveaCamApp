@@ -574,7 +574,7 @@ window.addEventListener("keydown", (e) => {
 <style scoped lang="scss">
 .cameras {
   --p: 0;
-  --column-chrome: 5em;
+  --column-chrome: 5.5em;
   padding: 1em 0 calc(1em + var(--p)) 0;
 }
 

@@ -808,7 +808,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     }
 
     .auto-hint {
-      font-size: var(--fs-sm);
+      font-size: var(--fs-label);
       color: var(--text-muted);
       white-space: nowrap;
       // Degenerate Auto (no calibrated magnification) is warn-colored, not silent.

@@ -239,10 +239,10 @@ function keydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.dial-control { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.dial-control { display: inline-flex; align-items: center; gap: var(--sp-4); max-width: 100%; }
 .annotations {
-  --dial-note-padding: 4px;
-  --dial-note-gap: 2px;
+  --dial-note-padding: var(--sp-4);
+  --dial-note-gap: var(--sp-2);
   --dial-unit-width: 24px;
   --dial-warning-width: 12px;
   display: grid;
@@ -286,7 +286,7 @@ function keydown(event: KeyboardEvent) {
 .annotations :deep(.unit) { inline-size: var(--dial-unit-width); padding-inline: 0; text-align: center; line-height: inherit; }
 .dial { display: block; flex: none; width: var(--ui-dial-size, 72px); aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: crosshair; }
 .dial.reversing { cursor: pointer; }
-.dial:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.dial:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
 .face { fill: var(--ui-bg); stroke: var(--ui-border); }
 .dial:hover .face, .dial.dragging .face { stroke: var(--ui-accent); }
 .tick { stroke: var(--ui-muted); stroke-width: 1.15; opacity: .55; }

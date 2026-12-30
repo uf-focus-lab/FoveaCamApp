@@ -313,7 +313,7 @@ function onDrop(e: DragEvent): void {
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   cursor: grab;
   user-select: none;
   &:active {
@@ -381,7 +381,7 @@ function onDrop(e: DragEvent): void {
   border: 1px solid var(--tint-3);
   border-radius: 3px;
   padding: 0.1em 0.7em;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   pointer-events: none;
 }
 

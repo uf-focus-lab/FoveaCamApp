@@ -39,15 +39,15 @@ function closeOnBackdrop(event: MouseEvent) {
   max-block-size: calc(100vh - 32px);
   padding: 0;
   border: 1px solid var(--ui-divider, var(--border-strong));
-  border-radius: calc(var(--ui-radius, 5px) + 2px);
+  border-radius: var(--radius);
   background: var(--ui-panel, var(--bg-panel-alt));
   color: var(--ui-text, var(--text));
   box-shadow: 0 12px 32px var(--shadow, #0008);
 }
 .ui-dialog::backdrop { background: #0006; }
-header { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--ui-divider, var(--border)); }
-h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 600; }
-.close { inline-size: var(--ui-control-height, 24px); padding: 0; }
-.body { padding: 12px; overflow: auto; }
-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 12px 12px; }
+header { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8); border-bottom: 1px solid var(--ui-divider, var(--border)); }
+h2 { flex: 1; margin: 0; font-size: var(--fs-title); font-weight: 600; }
+.close { inline-size: var(--h-control); padding: 0; }
+.body { padding: var(--sp-8); overflow: auto; }
+footer { display: flex; justify-content: flex-end; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-8); }
 </style>

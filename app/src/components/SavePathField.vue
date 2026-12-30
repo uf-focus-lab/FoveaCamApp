@@ -87,10 +87,10 @@ watch(dir, () => requestAnimationFrame(showTail));
   align-items: center;
   box-sizing: border-box;
   min-inline-size: 0;
-  block-size: var(--ui-control-height, 24px);
+  block-size: var(--ui-control-height, var(--h-control));
   padding: 0 6px 0 2px;
   border: 1px solid var(--ui-border, var(--border-strong));
-  border-radius: var(--ui-radius, 5px);
+  border-radius: var(--ui-radius, var(--radius));
   background: var(--ui-bg, var(--bg-app));
   font-variant-numeric: tabular-nums;
 }

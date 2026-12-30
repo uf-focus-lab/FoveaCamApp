@@ -12,7 +12,7 @@ import { BrowserWindow, dialog, type WebContents } from "electron";
 import path from "node:path";
 import { createSaveRun } from "@lib/save-run";
 import { resolveDefaultSavePath } from "@lib/util/fs";
-import { appById, APPS, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
+import { appById, APPS, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, TITLE_BAR_HEIGHT, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
 import { createConnectorPopup } from "./connector-popup";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
 import { showing, type Foreground } from "./foreground";
@@ -67,7 +67,7 @@ export function createWindows(deps: WindowDeps) {
     return {
       ...(spec.popup ? { frame: false, fullscreenable: false, maximizable: false, minimizable: false } : {
         titleBarStyle: "hidden" as const,
-        titleBarOverlay: { color: "#2f3241", symbolColor: "#74b1be", height: 40 },
+        titleBarOverlay: { color: "#2f3241", symbolColor: "#74b1be", height: TITLE_BAR_HEIGHT },
       }),
       backgroundColor: "black",
       icon: getIcon("icon.ico"),

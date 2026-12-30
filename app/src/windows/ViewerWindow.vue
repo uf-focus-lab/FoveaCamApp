@@ -2331,7 +2331,7 @@ function onPanelResizeUp(): void {
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-strong);
   color: var(--warn);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   .msg { flex: 1; }
   .dismiss {
     background: transparent;
@@ -2356,7 +2356,7 @@ function onPanelResizeUp(): void {
   border-radius: 0.3ch;
   padding: 0.15rem 0.6ch;
   cursor: pointer;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   display: inline-flex;
   align-items: center;
   gap: 0.4ch;

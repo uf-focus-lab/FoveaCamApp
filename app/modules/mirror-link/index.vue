@@ -1308,7 +1308,6 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 .workspace-controls {
-  // Allow up to 31px per side for the pad's readout rails.
   --pad-size: min(calc((100cqi - 2 * var(--workspace-gap)) / 2), max(7.5rem, calc(var(--tile-width) / 2 + 62px)));
   display: grid;
   grid-template-columns: var(--pad-size) minmax(0, 1fr) var(--pad-size);

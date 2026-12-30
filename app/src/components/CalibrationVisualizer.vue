@@ -121,7 +121,7 @@ const projColor = "var(--warn)";
   gap: 1.4ch;
   flex-wrap: wrap;
   color: var(--text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
 
   .li {
     display: flex;

@@ -1120,7 +1120,7 @@ onMounted(() => {
 
 .tab {
   font-family: inherit;
-  font-size: var(--fs-base);
+  font-size: var(--fs-body);
   color: var(--text-muted);
   background: none;
   border: none;
@@ -1158,7 +1158,7 @@ section {
     display: flex;
     align-items: center;
     gap: 0.6ch;
-    font-size: var(--fs-lg);
+    font-size: var(--fs-title);
     color: var(--text-dim);
     font-weight: 600;
     margin: 0 0 1rem;
@@ -1230,7 +1230,7 @@ input {
 
 .hint {
   color: var(--text-faint);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   margin: 0 0 0.6rem;
   &.err {
     color: var(--danger-text);
@@ -1308,7 +1308,7 @@ input {
     // treatment only; the swatch color itself is never tinted (stays truthful).
     color: #fff;
     font-weight: 700;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     text-shadow:
       0 0 3px rgba(0, 0, 0, 0.7),
       0 1px 2px rgba(0, 0, 0, 0.6);
@@ -1316,7 +1316,7 @@ input {
 }
 
 .card-name {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.03em;
 }
@@ -1378,7 +1378,7 @@ select {
   }
   .entry-detail {
     color: var(--text-faint);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     white-space: nowrap;
   }
 }
@@ -1445,7 +1445,7 @@ select {
   flex-shrink: 0;
 }
 .disc-chip {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   color: var(--text-faint);
   white-space: nowrap;
   padding: 0.05em 0.5em;
@@ -1464,7 +1464,7 @@ select {
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-base);
+  font-size: var(--fs-body);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;
@@ -1547,7 +1547,7 @@ select {
   }
   .ti-detail {
     color: var(--text-faint);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     white-space: nowrap;
   }
 }
@@ -1593,7 +1593,7 @@ select {
 
 .warn {
   color: var(--danger-text);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   margin: 0;
 }
 
@@ -1692,7 +1692,7 @@ select {
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-base);
+  font-size: var(--fs-body);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;
@@ -1710,7 +1710,7 @@ select {
 }
 .empty.small {
   padding: 0.6rem 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
 }
 .rec-entry {
   border: 1px solid var(--border);
@@ -1746,7 +1746,7 @@ select {
     color: var(--accent-bright);
   }
   .rec-tag {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     color: var(--text-faint);
     border: 1px solid var(--border-muted);
     border-radius: 999px;
@@ -1755,7 +1755,7 @@ select {
   // Kind badge — reads which calibration a record holds at a glance. Extrinsic
   // is the common case (muted); intrinsic is accented so it stands apart.
   .rec-kind {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     letter-spacing: 0.02em;
     border-radius: 999px;
     padding: 0 0.6ch;
@@ -1769,7 +1769,7 @@ select {
 }
 .rec-time {
   color: var(--text-faint);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
 }
 .rec-actions {
@@ -1836,7 +1836,7 @@ select {
 }
 .ti-sub {
   display: block;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   color: var(--text-faint);
 }
 .toast {
@@ -1851,6 +1851,6 @@ select {
   border: 1px solid var(--border-strong);
   color: var(--text-strong);
   box-shadow: 0 4px 16px var(--shadow);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
 }
 </style>

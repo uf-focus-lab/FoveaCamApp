@@ -8,6 +8,8 @@ For numeric plots and spatial readouts, the [chart design specification](./chart
 | --- | --- |
 | `WindowChrome.vue` | Arranges the title, optional subtitle and home button, leading controls, toolbar, and overlay. The home button emits `back-to-home`. The Electron title-bar adapter supplies native drag regions and spacing for the operating system's controls. The browser host uses the same chrome for its viewport-managed windows. |
 | `WindowControls.vue` | Presents named close, minimize, and maximize or restore buttons. The buttons emit intent. The host owns focus, placement, state transitions, and disposal. |
+| `UiRow.vue` | A label, its control (default slot) and its `value`. Without a control it is a read-out, 18 px high instead of 22. A `mark` slot stands beside the label. `--ui-row-label` on a parent gives its rows one label width. |
+| `UiPanel.vue` | A group of rows: 8 px padding, rows 2 px apart, an optional 20 px `title` row with a `head` slot, and with `line` a line below it instead of a gap. No border, tint or radius. |
 | `RangeSlider.vue` | Emits numeric value updates through `v-model`. Supports bounds, steps, readout precision, disabled state, optional drag detents, and step-aligned tick marks. A supplied `neutral` anchors the fill and enables reset. |
 | `UiDial.vue` | Edits a full-turn angle with an optional numeric readout. Pass `neutral` in the dial's native units to enable reset. |
 | `FrameView.vue` and `StreamView.vue` | Use the original frame canvas, hanging captions, overlay slots, and native fullscreen action. Addressable streams wire the project action to their projection descriptor. StreamView consumes stream payloads and delegates frame rendering to FrameView. |

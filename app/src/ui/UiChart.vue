@@ -115,7 +115,7 @@ provide(chartContext, { clipPath: `url(#${clipId})`, plot: () => plot.value, x: 
 svg { position: absolute; inset: 0; display: block; overflow: visible; }
 .guides { fill: none; stroke: var(--ui-divider, var(--border)); stroke-width: 1; }
 .guides .zero { stroke: var(--ui-border, var(--border-muted)); }
-.labels { fill: var(--ui-muted, var(--text-muted)); font: 10px var(--ui-mono, var(--font-mono)); font-variant-numeric: tabular-nums; }
+.labels { fill: var(--ui-muted, var(--text-muted)); font: var(--fs-xs) var(--ui-mono, var(--font-mono)); font-variant-numeric: tabular-nums; }
 .labels .unit { fill: var(--ui-text, var(--text)); paint-order: stroke; stroke: var(--ui-bg, var(--bg-app)); stroke-width: 3px; }
-.empty { position: absolute; display: grid; place-items: center; text-align: center; color: var(--ui-muted, var(--text-muted)); font-size: 11px; }
+.empty { position: absolute; display: grid; place-items: center; text-align: center; color: var(--ui-muted, var(--text-muted)); font-size: var(--fs-label); }
 </style>

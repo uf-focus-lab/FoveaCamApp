@@ -151,7 +151,7 @@ const STATE_LABEL: Record<string, string> = {
     border: none;
     color: var(--accent-bright);
     cursor: pointer;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     font-weight: 400;
     padding: 0 0.4ch;
     border-radius: 0.3ch;
@@ -161,7 +161,7 @@ const STATE_LABEL: Record<string, string> = {
 }
 .note {
   color: var(--warn);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   margin-bottom: 0.5rem;
 }
 .jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.55rem; }
@@ -169,8 +169,8 @@ const STATE_LABEL: Record<string, string> = {
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--fs-sm); }
-  .state { color: var(--text-faint); font-size: var(--fs-sm); }
+  .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--fs-label); }
+  .state { color: var(--text-faint); font-size: var(--fs-label); }
   .abort {
     background: transparent;
     border: none;
@@ -203,7 +203,7 @@ const STATE_LABEL: Record<string, string> = {
   .fill { height: 100%; background: var(--accent); }
 }
 .sub {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   color: var(--text-muted);
   .err { color: var(--danger-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; max-width: 100%; }
 }

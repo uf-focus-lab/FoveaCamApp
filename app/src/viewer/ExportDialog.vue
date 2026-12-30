@@ -258,7 +258,7 @@ async function confirm(): Promise<void> {
   border-radius: 8px;
   box-shadow: 0 8px 32px var(--shadow);
   color: var(--text);
-  font-size: var(--fs-base);
+  font-size: var(--fs-body);
 }
 .export-modal {
   width: 30rem;
@@ -273,7 +273,7 @@ async function confirm(): Promise<void> {
   padding: 0.9rem 1.1rem;
   border-bottom: 1px solid var(--border);
   .title { font-weight: 600; }
-  .stream { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-sm); }
+  .stream { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-label); }
 }
 .missing {
   padding: 1.1rem;
@@ -301,7 +301,7 @@ async function confirm(): Promise<void> {
     border: 1px solid var(--border-muted);
     border-radius: 0.3ch;
     padding: 0.25rem 0.4rem;
-    font-size: var(--fs-base);
+    font-size: var(--fs-body);
   }
   input.invalid { border-color: var(--danger-strong); }
 }
@@ -316,7 +316,7 @@ async function confirm(): Promise<void> {
     border: none;
     color: var(--accent-bright);
     cursor: pointer;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     padding: 0;
   }
 }
@@ -332,18 +332,18 @@ async function confirm(): Promise<void> {
   .hint {
     grid-column: 2;
     color: var(--text-faint);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
     margin-top: 0.2rem;
   }
   .global-note {
     color: var(--text-faint);
     font-style: normal;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-label);
   }
 }
 .meta .out {
   color: var(--text-dim);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-label);
   code { font-family: var(--font-mono); color: var(--text-strong); }
 }
 .actions {
@@ -359,7 +359,7 @@ async function confirm(): Promise<void> {
     padding: 0.35rem 0.9rem;
     border-radius: 0.3ch;
     cursor: pointer;
-    font-size: var(--fs-base);
+    font-size: var(--fs-body);
     border: none;
     background: transparent;
     &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

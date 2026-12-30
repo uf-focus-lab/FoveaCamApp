@@ -151,6 +151,5 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 8px 16px;
-  --range-slider-height: 24px;
 }
 </style>

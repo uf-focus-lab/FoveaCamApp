@@ -115,7 +115,7 @@ const frequencyHint = computed(() => {
 .short b { color:var(--warn); }
 .short-mark { margin-inline-start:3px; vertical-align:-2px; }
 .hidden { visibility:hidden; }
-.parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }
+.parameters :deep(.range-slider-control) { margin:0; font-size:.78em; }
 @media (max-width: 520px) {
   .parameters { grid-template-columns: minmax(0, 1fr); }
   .direction-row { flex-direction: column; align-items: stretch; }

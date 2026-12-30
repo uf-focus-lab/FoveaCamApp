@@ -223,15 +223,15 @@ function keydown(event: KeyboardEvent) {
   display: flex;
   box-sizing: border-box;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-4);
   height: var(--ui-control-height);
   line-height: var(--ui-control-line-height);
-  padding: 0 7px;
+  padding: 0 var(--sp-6);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius);
   background: var(--ui-bg);
 }
-.well:focus-within { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.well:focus-within { outline: 2px solid var(--ui-focus); outline-offset: 0; }
 .number[data-disabled='true'] { opacity: .55; }
 .number[data-readonly='true'] .well { color: var(--ui-muted); }
 .number[data-variant='invisible'] { width: fit-content; max-width: 100%; }

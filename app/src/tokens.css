@@ -1,5 +1,5 @@
 /* -------------------------------------------------------------------------
- * FoveaCamApp — design tokens (single source of truth for color + type)
+ * FoveaCamApp — design tokens (single source of truth for color, type and spacing)
  *
  * Proposal P1 (semantic color tokens) + P9 (font token), grounded in
  * docs/spec/application/design-language.md. This file is the CONTRACT the rest of the
@@ -30,12 +30,26 @@
     /* The one canonical monospace stack. Kills the re-declared literals and
        ErrorBoundary's foreign Consolas/Monaco stack. */
     --font-mono: "Cascadia Code", "Courier New", Courier, monospace;
-    /* Minimal size scale harvested from the survey's recurring sizes. */
-    --fs-xs: 10px;      /* floor for dense figure labels and captions */
-    --fs-sm: 0.8em;     /* overlay/label small text */
-    --fs-base: 1em;
-    --fs-lg: 1.4rem;    /* section headings */
-    --fs-xl: 2rem;      /* page/crash headings */
+    --fs-xs: 10px;      /* plot tick labels only */
+    --fs-label: 11px;   /* labels, units, captions, table cells */
+    --fs-body: 12px;    /* values and the text of controls */
+    --fs-title: 13px;   /* panel titles, the read-outs one glances at */
+
+    /* ---- Spacing -------------------------------------------------------- */
+    --sp-2: 2px;        /* between rows of one group */
+    --sp-4: 4px;        /* label to control, control to control */
+    --sp-6: 6px;        /* text to the edge of its own control */
+    --sp-8: 8px;        /* panel padding, page margin, tile gutter */
+    --sp-12: 12px;      /* between sections without a line */
+
+    /* ---- Heights -------------------------------------------------------- */
+    --h-control: 22px;
+    --h-row: 18px;       /* a label and its read-out */
+    --h-table-row: 14px;
+    --h-caption: 20px;   /* a tile's caption, a panel's title */
+
+    /* ---- Shape ---------------------------------------------------------- */
+    --radius: 3px;       /* controls; tiles and panels have none */
 
     /* ---- Surfaces (dark ramp) ----------------------------------------- */
     --bg-canvas: black;      /* stream / video backdrop */

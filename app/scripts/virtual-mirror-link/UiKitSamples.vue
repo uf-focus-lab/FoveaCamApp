@@ -84,7 +84,7 @@ const dialog = ref(new URLSearchParams(location.search).has("dialog"));
 }
 .row { display: flex; align-items: center; gap: 8px; }
 .gap { inline-size: 16px; }
-.sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; --range-slider-height: 24px; }
+.sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
 .charts { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
 .chart { block-size: 180px; }
 </style>

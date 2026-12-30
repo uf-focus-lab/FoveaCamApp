@@ -5,6 +5,7 @@
 // `foveaBridge.onFullscreenChange`, and the chrome adjusts the
 // traffic-light inset + drag regions on BOTH transitions.
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
+import { TITLE_BAR_HEIGHT } from "@lib/windows";
 import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
 import WindowChrome from "../ui/WindowChrome.vue";
 import ConnectorItem from "../connector/ConnectorItem.vue";
@@ -49,19 +50,16 @@ const demoChrome = inject(demoChromeMode, undefined);
 const rect = ref<Partial<DOMRect>>(getRect());
 const fullscreen = ref(false);
 
-// Base bar height when the Window Controls Overlay reports nothing usable.
-const BASE_HEIGHT = 40;
-
 // Keep the bar VISIBLE in full screen (VSCode-style). On macOS full screen
-// `getTitlebarAreaRect()` reports `height: 0`, which `?? 40` would not catch
+// `getTitlebarAreaRect()` reports `height: 0`, which `??` would not catch
 // (only null/undefined), collapsing the bar to 0px — so guard with
-// `|| BASE_HEIGHT`. Full screen → fixed base height, full-width (no
-// traffic-light reserve). Windowed → overlay height (`|| BASE_HEIGHT` so a
+// `|| TITLE_BAR_HEIGHT`. Full screen → fixed base height, full-width (no
+// traffic-light reserve). Windowed → overlay height (`|| TITLE_BAR_HEIGHT` so a
 // transient 0 during the transition falls back) plus its top offset.
 const height = computed(() => {
   if (demoChrome === "content") return 0;
   if (demoChrome === "toolbar") return demoChromeHeight;
-  return fullscreen.value ? BASE_HEIGHT : (rect.value?.height || BASE_HEIGHT) + (rect.value?.top ?? 0);
+  return fullscreen.value ? TITLE_BAR_HEIGHT : (rect.value?.height || TITLE_BAR_HEIGHT) + (rect.value?.top ?? 0);
 });
 
 watch(height, (h) => emit("height", h), { immediate: true });
@@ -75,23 +73,21 @@ const leftInset = computed(() =>
 );
 
 function style(): Record<string, string> {
-  if (demoChrome) return { height: height.value + "px", fontSize: demoChromeHeight * 0.4 + "px" };
+  if (demoChrome) return { height: height.value + "px" };
   // Full screen: fixed base height, full-width, no top reserve (same guard as
   // the `height` computed). Windowed: overlay geometry, with `|| BASE`
   // so a transient 0 during the transition doesn't collapse the bar.
   if (fullscreen.value) {
     return {
-      height: BASE_HEIGHT + "px",
+      height: TITLE_BAR_HEIGHT + "px",
       paddingTop: "0px",
-      fontSize: BASE_HEIGHT * 0.4 + "px",
     };
   }
-  const { height: h = BASE_HEIGHT, top = 0 } = rect.value;
-  const base = h || BASE_HEIGHT;
+  const { height: h = TITLE_BAR_HEIGHT, top = 0 } = rect.value;
+  const base = h || TITLE_BAR_HEIGHT;
   return {
     height: base + top + "px",
     paddingTop: top + "px",
-    fontSize: base * 0.4 + "px",
   };
 }
 
@@ -162,6 +158,7 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   width: 100%;
+  font-size: var(--fs-title);
 
   .overlay {
     position: absolute;

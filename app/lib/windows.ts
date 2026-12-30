@@ -11,6 +11,9 @@
 // welcome-count / lifecycle rules in the spec.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#windows
 
+/** Of the bar the page draws and of the system's controls over it. */
+export const TITLE_BAR_HEIGHT = 32;
+
 export type WindowClass =
   | "welcome"
   | "app"

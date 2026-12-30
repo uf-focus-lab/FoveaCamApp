@@ -154,7 +154,7 @@ const axes = [
 <style scoped>
 .controls { container-type:inline-size; }
 .parameters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.35em 1em; min-width:0; }
-.parameters :deep(.range-slider-control) { min-width:0; margin:0; --range-slider-hit:2px; font-size:.78em; }
+.parameters :deep(.range-slider-control) { min-width:0; margin:0; font-size:.78em; }
 .timing { display:flex; align-items:center; gap:.4em; min-width:0; }
 .timing :deep(.range-slider-control) { flex:1; }
 .timing-label { font-size:.92em; }

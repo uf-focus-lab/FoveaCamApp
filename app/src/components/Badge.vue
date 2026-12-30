@@ -18,9 +18,10 @@ defineProps<{
 <style scoped lang="scss">
 .badge {
     display: inline-block;
-    padding: 0.2em 0.3em;
-    border-radius: 0.3em;
-    font-size: 0.8em;
+    padding: 0 var(--sp-4);
+    border-radius: var(--radius);
+    font-size: var(--fs-label);
+    line-height: 13px;
     font-weight: normal;
     color: var(--theme);
     border: 1.5px solid var(--theme);

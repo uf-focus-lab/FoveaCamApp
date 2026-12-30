@@ -70,10 +70,10 @@ function confirm(event: MouseEvent) {
 </template>
 
 <style scoped>
-.confirm-trigger { inline-size: var(--ui-control-height, 24px); padding: 0; }
+.confirm-trigger { inline-size: var(--ui-control-height, var(--h-control)); padding: 0; }
 .confirm-trigger.is-danger:not(:disabled):hover { color: var(--ui-danger, var(--danger-text)); }
 .confirm-area { cursor: pointer; }
-.confirm-area:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.confirm-area:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
 .confirm-action.is-danger { background: var(--danger); border-color: transparent; color: white; }
 .confirm-action.is-danger:hover { background: color-mix(in srgb, var(--danger), white 12%); }
 </style>

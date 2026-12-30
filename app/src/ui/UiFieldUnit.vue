@@ -24,18 +24,18 @@ const alternate = computed(() => props.swappable && isAngleUnit(props.unit)
 .unit {
   flex: none;
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: var(--fs-label);
   white-space: nowrap;
 }
 button.unit {
   appearance: none;
   background: transparent;
   border: 0;
-  inline-size: calc(3ch + 8px);
-  padding: 1px 3px;
-  border-radius: 3px;
+  inline-size: calc(3ch + var(--sp-8));
+  padding: 0 var(--sp-4);
+  border-radius: var(--ui-radius);
   text-align: center;
 }
 button.unit:not(:disabled):hover { background: var(--ui-hover); color: var(--ui-text); }
-button.unit:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+button.unit:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
 </style>

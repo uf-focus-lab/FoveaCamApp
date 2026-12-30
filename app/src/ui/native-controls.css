@@ -20,7 +20,7 @@
 .native-controls .ui-control { cursor: pointer; }
 .native-controls .ui-control:disabled { cursor: not-allowed; opacity: .48; }
 .native-controls .ui-control[aria-busy="true"] { cursor: progress; }
-.native-controls .ui-control:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
-.native-controls .ui-segmented .ui-control:focus-visible { outline-offset: -3px; }
+.native-controls .ui-control:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
+.native-controls .ui-segmented .ui-control:focus-visible { outline-offset: -2px; }
 .native-controls .ui-segmented .ui-control.is-selected:focus-visible { outline-color: var(--ui-bg); }
 .native-controls .step-mark:not(.major) { opacity: .4; }

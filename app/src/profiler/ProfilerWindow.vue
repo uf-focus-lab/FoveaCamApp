@@ -380,7 +380,7 @@ watch(activeTab, (t) => {
   >
     <!-- Snapshot controls live on the title bar (no separate in-body header).
          Icon-only buttons (FontAwesome,
-         matching the recorder's title-bar chrome) sized for the ~40px bar;
+         matching the recorder's title-bar chrome) sized for the bar;
          the export result (written path / failure) shows in the
          SnapshotOverlay popup, not inline. -->
     <div class="bar-actions">
@@ -717,7 +717,7 @@ watch(activeTab, (t) => {
 
 <style scoped lang="scss">
 // Snapshot controls in the title bar's actions slot (slot content compiles in
-// this component's scope, so these stay scoped styles). Sized for the ~40px
+// this component's scope, so these stay scoped styles). Sized for the
 // bar: compact padding, small monospace type matching the profiler body.
 .bar-actions {
   display: flex;

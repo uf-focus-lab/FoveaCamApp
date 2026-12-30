@@ -106,12 +106,12 @@ onBeforeUnmount(() => {
   margin: 0;
   inline-size: max-content;
   max-inline-size: min(230px, calc(100vw - 8px));
-  padding: 4px 6px;
+  padding: var(--sp-4) var(--sp-6);
   border: 1px solid var(--ui-divider);
   border-radius: var(--ui-radius);
   background: var(--ui-panel);
   color: var(--ui-danger);
-  font-size: 11px;
+  font-size: var(--fs-label);
   line-height: 1.35;
   overflow-wrap: anywhere;
   pointer-events: none;

@@ -45,13 +45,7 @@ const readout = computed(() => `${props.modelValue.toFixed(props.digits)}${props
   --tint-2: var(--ui-surface);
   --tint-4: var(--ui-border);
   --theme: var(--ui-focus);
-  --range-slider-height: var(--ui-control-height);
-  --range-slider-hit: 0px;
   --range-slider-focus-rail: 6px;
-  --range-slider-radius: var(--ui-radius);
-  --range-slider-border-shadow: inset 0 0 0 1px var(--tint-4);
-  --range-slider-outline-offset: 0px;
-  --range-slider-inline-padding: 8px;
   --range-slider-marker-height: 5px;
   --range-slider-marker-half-width: 5px;
   min-width: 0;

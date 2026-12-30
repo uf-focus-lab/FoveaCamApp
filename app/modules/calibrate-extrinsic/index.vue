@@ -442,13 +442,13 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 <style scoped lang="scss">
 .cameras {
   --p: 0; // drawer-height bottom reserve (bound inline from drawer_height)
-  --column-chrome: 7em;
+  --column-chrome: 8em;
   align-items: stretch;
   min-height: 100%;
   padding: 0.5em 0 calc(30px + var(--p)) 0; // the closed drawer's handle stays clear
 
   &.preview {
-    --column-chrome: 8em;
+    --column-chrome: 9em;
     padding-top: 3.5em; // the back bar stands over it
   }
 }
