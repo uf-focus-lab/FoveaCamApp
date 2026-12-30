@@ -12,7 +12,7 @@ You may find the full license in project root directory.
   - "single"  — full per-camera panel (the original view);
   - "linked"  — an L/R camera while the Fovea Pair link holds: preview + Role
                 (editing Role is how you unlink) + read-only value rows;
-  - "pair"    — the Fovea Pair panel: one set of controls writing to BOTH
+  - "pair"    — the Fovea Pair strip: one set of controls writing to BOTH
                 cameras (`setPair`/`setPairPixelFormat`), bound to the LEFT
                 camera's snapshot as the representative readback, gated behind
                 the unify prompt while the two configs diverge.
@@ -25,18 +25,20 @@ import {
   computed,
   ref,
   shallowRef,
-  type Directive,
   type Ref,
-  type WritableComputedRef,
 } from "vue";
+import Badge from "@src/components/Badge.vue";
 import StreamView from "@src/components/StreamView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
+import UiRow from "@src/ui/UiRow.vue";
 import UiSelect from "@src/ui/UiSelect.vue";
 import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
-import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
+import ParameterRow, { type ModeOption, type Parameter } from "./ParameterRow.vue";
+import { CAMERA_CONTROLS, ROLE, THEME, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type {
@@ -111,34 +113,15 @@ function logExp(us: number) {
 }
 logExp.inverse = (v: number) => Math.pow(10, v);
 
-type ModeOption = { value: string | boolean | undefined; label: string };
-type Control = {
-  key: string;
-  label: string;
-  available: () => boolean;
-  mode: { model: WritableComputedRef<any>; options: ModeOption[]; title: string };
-  manual: () => boolean;
-  slider: WritableComputedRef<number>;
-  min: () => number;
-  max: () => number;
-  step: number;
-  detents: () => number[] | undefined;
-  readout: () => string;
-  /** Units the click-to-type input accepts (= the readout's units). */
-  editUnits: string;
-  editValue: () => number;
-  commit: (value: number) => void;
-};
-
 const AUTO_OPTIONS: ModeOption[] = [
   { value: "Off", label: "Manual" },
-  { value: "Once", label: "Auto (once)" },
-  { value: "Continuous", label: "Auto (cont.)" },
+  { value: "Once", label: "Auto once" },
+  { value: "Continuous", label: "Auto" },
 ];
 
 const FLICKER_HZ = [50, 60, 100, 120];
 
-const frameRate: Control = {
+const frameRate: Parameter = {
   key: "frame_rate",
   label: "Frame Rate",
   available: () => !!view.value?.frame_rate_available,
@@ -181,7 +164,7 @@ function exposureDetents(): number[] {
   return [...new Set(us)].map(logExp);
 }
 
-const exposure: Control = {
+const exposure: Parameter = {
   key: "exposure",
   label: "Exposure",
   available: () => !!view.value?.exposure_auto_available,
@@ -216,9 +199,9 @@ function dbControl(
   key: "gain" | "black_level",
   label: string,
   availableKey: "gain_auto_available" | "black_level_available",
-): Control {
+): Parameter {
   const range = () => view.value?.[`${key}_range`];
-  const ctl: Control = {
+  const ctl: Parameter = {
     key,
     label,
     available: () => !!view.value?.[availableKey],
@@ -246,7 +229,7 @@ function dbControl(
   return ctl;
 }
 
-const controls: Control[] = [
+const controls: Parameter[] = [
   frameRate,
   exposure,
   dbControl("gain", "Gain", "gain_auto_available"),
@@ -255,10 +238,8 @@ const controls: Control[] = [
 
 // The pair panel edits everything EXCEPT frame rate: per-camera frame_rate is
 // meaningless for the hardware-triggered foveas — the trigger cadence derives
-// from exposure (see the Trigger Budget row).
-const editControls = computed<Control[]>(() =>
-  variant === "pair" ? controls.filter((c) => c.key !== "frame_rate") : controls,
-);
+// from exposure (see the trigger budget).
+const available = computed(() => controls.filter((c) => c.available() && (variant !== "pair" || c.key !== "frame_rate")));
 
 const role = field("role");
 const ROLE_OPTIONS = [
@@ -277,7 +258,15 @@ function during(busy: Ref<boolean>, command: Promise<unknown>) {
   return command.finally(() => { busy.value = false; });
 }
 
+const FORMAT_BUSY = "Changing the pixel format; the preview resumes shortly";
 const formatBusy = ref(false);
+const format = computed(() => ({
+  modelValue: view.value?.pixel_format,
+  label: "Pixel format",
+  options: (view.value?.pixel_format_options ?? []).map((value) => ({ value, label: value })),
+  disabled: formatBusy.value || testing.value,
+  title: "Sensor readout format; changing it briefly pauses the preview. 12-bit packed (e.g. BayerRG12p) reads full sensor depth to cut debayer quantization noise.",
+}));
 function changePixelFormat(format: string) {
   if (formatBusy.value || format === view.value?.pixel_format) return;
   return during(formatBusy, variant === "pair"
@@ -326,6 +315,7 @@ const budgetTitle = computed(() => {
   const b = pair.value?.budget;
   if (!b) return "";
   return (
+    `${budgetText.value}\n` +
     `Trigger pulse covers the slower eye's exposure (${(b.pulseUs / 1000).toFixed(2)} ms). ` +
     `The minimum interval between triggers (${b.minIntervalMs.toFixed(2)} ms) adds the camera-reported ` +
     `readout floor and a fixed ${(TRIGGER_FRAME_MARGIN_US / 1000).toFixed(1)} ms overhead margin. ` +
@@ -405,170 +395,17 @@ const triggerReadout = computed<TriggerReadout>(() => {
       };
 });
 
-// Click-to-type readout: the input replaces the value span in the same box
-// (layout-stable). Enter/blur commit, Escape cancels.
-const editing = ref<string | null>(null);
-const draft = ref("");
-const vFocus: Directive<HTMLInputElement> = {
-  mounted: (el) => {
-    el.focus();
-    el.select();
-  },
-};
-function beginEdit(c: Control) {
-  if (!c.manual()) return;
-  editing.value = c.key;
-  draft.value = String(Number(c.editValue().toFixed(3)));
-}
-// Keyboard exits (Enter/Esc) hand focus back to the slider root so arrow-key
-// flow continues; a blur commit doesn't — the user deliberately left.
-function refocusSlider(e?: Event) {
-  (e?.target as HTMLElement | null)
-    ?.closest<HTMLElement>(".control-value-row")
-    ?.querySelector<HTMLElement>('[role="slider"]')
-    ?.focus();
-}
-function commitEdit(c: Control, e?: Event) {
-  if (editing.value !== c.key) return;
-  editing.value = null;
-  const n = Number(draft.value);
-  if (draft.value.trim() !== "" && Number.isFinite(n)) c.commit(n);
-  refocusSlider(e);
-}
-function cancelEdit(e?: Event) {
-  editing.value = null;
-  refocusSlider(e);
-}
 </script>
 
 <template>
-  <section class="view ui-controls native-controls" :class="{ 'pair-panel': variant === 'pair' }">
-    <header v-if="variant !== 'pair'" class="camera-heading">
-      <h3>{{ view?.role === 'L' ? 'Fovea Left' : view?.role === 'R' ? 'Fovea Right' : view?.role === 'C' ? 'Wide Angle' : 'Unassigned camera' }}</h3>
-      <p>{{ view?.description || 'Camera' }}</p>
-      <p class="serial">Serial {{ serial }}</p>
-    </header>
-    <StreamView
-      v-if="variant !== 'pair'"
-      class="stream"
-      :title="view?.description"
-      :feed="framePayload"
-      width="100%"
-      theme="white"
-    />
-    <header v-if="variant === 'pair'" class="pair-heading">
-      <h3>Fovea Pair</h3>
-      <span class="pair-badge" title="Edits apply to both cameras · a change of role unlinks">Linked · L + R</span>
-    </header>
-
-    <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
-    <div v-if="variant === 'linked' && view" class="options">
-      <h4>
-        <span class="label">Role <StateGlyph state="idle" icon="link" title="Controlled by Fovea Pair" /></span>
-        <UiSelect v-model="role" class="inline" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
-          title="Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair" />
-      </h4>
-      <dl class="readouts" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
-        <template v-if="view.pixel_format">
-          <dt>Pixel Format</dt>
-          <dd>{{ view.pixel_format }}</dd>
-        </template>
-        <template v-for="c in controls" :key="c.key">
-          <template v-if="c.available()">
-            <dt>{{ c.label }}</dt>
-            <dd>{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</dd>
-          </template>
-        </template>
-      </dl>
-    </div>
-
-    <div v-else-if="view" class="options">
-      <h4 v-if="variant !== 'pair'">
-        <span class="label">Role <StateGlyph :class="{ hidden: !pairBlocked }" state="warning" :title="pairBlocked ?? undefined" /></span>
-        <UiSelect v-model="role" class="inline" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
-          title="Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel." />
-      </h4>
-      <!-- Divergent pair: explicit unify choice before any linked edit. -->
-      <template v-if="variant === 'pair' && divergent.length">
-        <div class="unify">
-          <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
-          <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
-            @click="unify(pair!.left)">Use Left settings</UiButton>
-          <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
-            @click="unify(pair!.right)">Use Right settings</UiButton>
-        </div>
-      </template>
-      <template v-else>
-      <template v-if="view.pixel_format_options?.length">
-        <h4>
-          <span class="label">Pixel Format <StateGlyph :class="{ hidden: !formatBusy }" state="pending" title="Changing the pixel format; the preview resumes shortly" /></span>
-          <UiSelect class="inline" :model-value="view.pixel_format" label="Pixel format" :disabled="formatBusy || testing"
-            :options="view.pixel_format_options.map((value) => ({ value, label: value }))"
-            title="Sensor readout format; changing it briefly pauses the preview. 12-bit packed (e.g. BayerRG12p) reads full sensor depth to cut debayer quantization noise."
-            @update:model-value="changePixelFormat($event!)" />
-        </h4>
-      </template>
-      <div class="image-controls">
-      <template v-for="c in editControls" :key="c.key">
-        <div v-if="c.available()" class="control">
-          <h4>
-            <span>{{ c.label }}</span>
-            <UiSelect v-model="c.mode.model.value" class="inline" :label="`${c.label} mode`" :options="c.mode.options" :title="c.mode.title" />
-          </h4>
-          <div class="control-value-row">
-          <RangeSlider
-            v-model="c.slider.value"
-            :min="c.min()"
-            :max="c.max()"
-            :step="c.step"
-            :detents="c.detents()"
-            :disabled="!c.manual()"
-            :aria-label="c.label"
-            :aria-valuetext="c.readout()"
-          >
-            <span class="slider-hint">{{ c.manual() ? 'Adjust' : 'Automatic' }}</span>
-          </RangeSlider>
-            <!-- Keep the exact editor beside the slider so assistive technology
-                 exposes both controls independently. -->
-            <input
-              v-if="editing === c.key"
-              v-focus
-              v-model="draft"
-              class="value"
-              :aria-label="`${c.label} exact value in ${c.editUnits}`"
-              :title="`Exact value in ${c.editUnits}; Enter commits, Esc cancels`"
-              @mousedown.stop
-              @keydown.stop
-              @keydown.enter="commitEdit(c, $event)"
-              @keydown.esc="cancelEdit($event)"
-              @blur="commitEdit(c)"
-            />
-            <button
-              v-else
-              type="button"
-              class="value"
-              :disabled="!c.manual()"
-              :aria-label="`Edit ${c.label} exact value, ${c.readout()}`"
-              @keydown.stop
-              :class="{ editable: c.manual() }"
-              :title="c.manual() ? 'Click to type an exact value' : undefined"
-              @mousedown.stop
-              @click="beginEdit(c)"
-            >
-              {{ c.readout() }}
-            </button>
-          </div>
-        </div>
-      </template>
-      </div>
-      <div v-if="variant === 'pair'" class="diagnostics">
-      <template v-if="variant === 'pair' && pair?.budget">
-        <h4><span>Trigger Budget</span></h4>
-        <p class="hint budget" :title="budgetTitle">{{ budgetText }}</p>
-      </template>
-      <template v-if="variant === 'pair' && pair">
-        <h4><span>Trigger</span></h4>
-        <div class="trigger-test">
+  <UiPanel v-if="variant === 'pair'" class="ui-controls native-controls" title="Fovea Pair" line>
+    <template #head>
+      <span class="linked" title="Edits apply to both cameras · a change of role unlinks"><UiIcon name="link" :size="12" />L + R</span>
+      <template v-if="view && !divergent.length">
+        <UiSelect v-if="view.pixel_format_options?.length" v-bind="format" @update:model-value="changePixelFormat($event!)" />
+        <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
+        <div v-if="pair" class="trigger">
+          <span class="label">Trigger</span>
           <UiButton
             :pending="testing" :disabled="formatBusy || unifyBusy"
             title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
@@ -580,178 +417,115 @@ function cancelEdit(e?: Event) {
             aria-live="polite"
             :class="triggerReadout.tone"
             :title="`${triggerReadout.text} · ${triggerReadout.title}`"
-          >
-            {{ triggerReadout.text }}
-          </span>
+          >{{ triggerReadout.text }}</span>
+          <span v-if="pair.budget" class="budget" :title="budgetTitle">{{ pair.budget.maxRateHz.toFixed(1) }} Hz</span>
         </div>
       </template>
+    </template>
+    <!-- Divergent pair: explicit unify choice before any linked edit. -->
+    <div v-if="view && divergent.length" class="unify">
+      <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
+      <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
+        @click="unify(pair!.left)">Use Left settings</UiButton>
+      <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
+        @click="unify(pair!.right)">Use Right settings</UiButton>
+    </div>
+    <div v-else-if="view" class="parameters">
+      <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
+    </div>
+  </UiPanel>
+
+  <section v-else class="camera ui-controls native-controls">
+    <StreamView class="stream" :title="view?.description ?? 'Camera'" :feed="framePayload" width="100%" theme="white">
+      <template #lead>
+        <Badge :color="view?.role && THEME[view.role]" :title="view?.role ? ROLE[view.role] : 'Unassigned camera'">{{ view?.role ?? "–" }}</Badge>
+      </template>
+      <template #title><span class="serial" :title="`Serial ${serial}`">{{ serial }}</span></template>
+    </StreamView>
+
+    <div v-if="view" class="rows">
+      <UiRow label="Role">
+        <template #mark>
+          <StateGlyph v-if="variant === 'linked'" state="idle" icon="link" title="Controlled by Fovea Pair" />
+          <StateGlyph v-else :class="{ hidden: !pairBlocked }" state="warning" :title="pairBlocked ?? undefined" />
+        </template>
+        <UiSelect v-model="role" class="choice" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
+          :title="variant === 'linked'
+            ? 'Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair'
+            : 'Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel.'" />
+      </UiRow>
+
+      <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
+      <div v-if="variant === 'linked'" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
+        <UiRow v-if="view.pixel_format" label="Pixel Format"><template #value>{{ view.pixel_format }}</template></UiRow>
+        <UiRow v-for="c in available" :key="c.key" :label="c.label">
+          <template #value>{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</template>
+        </UiRow>
       </div>
-      <UiButton v-if="variant === 'single'" class="reset-config" variant="danger"
-        title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @click="reset">Reset Config</UiButton>
+
+      <template v-else>
+        <UiRow v-if="view.pixel_format_options?.length" label="Pixel Format">
+          <template #mark><StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" /></template>
+          <UiSelect class="choice" v-bind="format" @update:model-value="changePixelFormat($event!)" />
+        </UiRow>
+        <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
+        <UiButton class="reset-config" variant="danger"
+          title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @click="reset">Reset Config</UiButton>
       </template>
     </div>
   </section>
 </template>
 
 <style scoped lang="scss">
-.view {
+.camera { min-inline-size: 0; }
+.stream { aspect-ratio: 4 / 3; }
+.serial { color: var(--text-faint); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+
+.rows, .parameters {
+  --ui-row-label: 12ch;
+}
+.rows, .parameters > *, .trigger { padding-inline-end: var(--sp-4); }
+.rows {
   display: flex;
   flex-direction: column;
-  justify-content: flex-start;
-  gap: 1em;
+  gap: var(--sp-2);
+  max-inline-size: 504px;
+  margin-block-start: var(--sp-4);
 }
-
-// Drawer-standard column idiom (disparity-scope drawer): h4 header row =
-// group name + inline mode select; controls below; spacing over borders.
-.options {
-  h4 {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin: 0.75em 0 0.25em;
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 0.8em;
-    letter-spacing: 0.02em;
-
-    &:first-child {
-      margin-top: 0;
-    }
-  }
-
-  .inline { text-transform: none; letter-spacing: 0; }
-}
-
-// Readout / inline editor share one right-aligned box inside the slider slot
-// so swapping them never reflows the row.
-.value {
-  min-width: 11ch;
-  box-sizing: border-box;
-  text-align: right;
-  pointer-events: auto;
-}
-button.value.editable {
-  cursor: text;
-}
-input.value {
-  width: 11ch;
-  height: 1.6em;
-  font: inherit;
-  color: inherit;
-  background: var(--tint-1);
-  border: 1px solid var(--tint-3);
-  border-radius: 4px;
-  padding: 0 0.4ch;
-}
-
-.reset-config { display: flex; margin: 1.25em 0 0 auto; }
-
-.hint {
-  margin: 0.5em 0 0;
-  font-size: 0.8em;
-  opacity: 0.6;
-}
-
-.pair-heading {
-  h3 {
-    margin: 0;
-    font-size: 1em;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-  .hint {
-    margin-top: 0.25em;
-  }
-}
-
-// Linked-column read-only rows: same visual weight as a slider readout.
-.readouts {
+.parameters {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0.35em 1ch;
-  margin: 0;
-
-  dt {
-    opacity: 0.7;
-  }
-  dd {
-    margin: 0;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-8);
+  & > * { max-inline-size: 504px; }
 }
-
-.unify {
-  display: flex;
-  align-items: center;
-  gap: 1ch;
-  margin-top: 0.5em;
-
-  .ui-button { flex: 1; }
-}
-
-.options .ui-button { font-size: 0.8em; }
-.label { display: inline-flex; align-items: center; gap: 0.6ch; }
+.choice { inline-size: 112px; }
+.reset-config { align-self: flex-end; }
 .hidden { visibility: hidden; }
 
-.hint.budget {
-  cursor: help;
-  font-variant-numeric: tabular-nums;
-}
+.linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--accent-bright); font-size: var(--fs-label); }
+.unify { display: flex; align-items: center; gap: var(--sp-4); }
 
-.trigger-test {
+// Over the last column of cameras.
+.trigger {
   display: flex;
   align-items: center;
-  gap: 1ch;
+  gap: var(--sp-4);
+  inline-size: calc((100% - (var(--columns) - 1) * var(--sp-8)) / var(--columns));
+  margin-inline-start: auto;
 
-  & > :deep(button) { flex: none; }
-  .verdict {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.8em;
-    font-variant-numeric: tabular-nums;
-    cursor: help;
-
-    &.muted {
-      opacity: 0.6;
-    }
-    &.ok {
-      color: var(--ok);
-    }
-    &.warn {
-      color: var(--warn);
-    }
-    &.danger {
-      color: var(--danger-text);
-    }
-  }
+  .label { color: var(--text-muted); font-size: var(--fs-label); }
+  .budget { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 }
-</style>
+.verdict {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-label);
 
-<style scoped lang="scss">
-.view { min-width: 0; padding: 16px; border: 1px solid var(--tint-3); border-radius: 8px; background: var(--tint-1); gap: 14px; box-sizing: border-box; }
-.camera-heading { h3 { margin: 0 0 4px; font-size: 1em; } p { margin: 3px 0; font-size: .82em; } .serial { opacity: .65; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } }
-.stream { width: 100%; min-width: 0; }
-.pair-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; }
-.pair-badge { font-size: .75em; color: var(--accent); }
-.pair-panel .options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px 28px; }
-.pair-panel .options > h4 { grid-column: 1 / -1; max-width: 480px; width: 100%; }
-.pair-panel .image-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
-.pair-panel .diagnostics { border-left: 1px solid var(--tint-3); padding-left: 22px; }
-.options h4 { gap: 10px; line-height: 1.5; font-size: .8em; text-transform: none; }
-.options .inline { max-width: 65%; }
-.control { min-width: 0; }
-.control-value-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 10px 0 18px; }
-.control-value-row :deep(.range-slider-control) { margin: 0; }
-.slider-hint { font-size: .75em; opacity: .6; }
-button.value { background: var(--tint-1); color: inherit; font: inherit; font-size: .85em; border: 1px solid var(--tint-4); border-radius: 4px; padding: 3px 5px; cursor: text; }
-button.value:disabled { border-color: transparent; cursor: default; }
-button.value:focus-visible { outline: 2px solid var(--accent); }
-.hint { line-height: 1.5; opacity: .8; }
-.readouts { font-size: .85em; line-height: 1.5; dd { overflow-wrap: anywhere; } }
-.unify { grid-column: 1 / -1; }
-@media (max-width: 1150px) { .pair-panel .image-controls { grid-template-columns: 1fr; gap: 0; } }
-@media (max-width: 650px) { .view { padding: 14px; } .pair-panel .options { grid-template-columns: 1fr; } .pair-panel .diagnostics { border-left: 0; border-top: 1px solid var(--tint-3); padding: 14px 0 0; } }
+  &.muted { color: var(--text-muted); }
+  &.ok { color: var(--ok); }
+  &.warn { color: var(--warn); }
+  &.danger { color: var(--danger-text); }
+}
 </style>

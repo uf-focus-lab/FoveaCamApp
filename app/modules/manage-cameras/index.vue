@@ -45,9 +45,14 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
   </main>
 </template>
 
-<style scoped lang="scss">
-.camera-workspace { box-sizing: border-box; width: 100%; max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
-.cameras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
-@media (max-width: 1050px) { .cameras { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 650px) { .camera-workspace { padding: 12px; gap: 14px; } .cameras { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
+<style scoped>
+.camera-workspace { --columns: 3; }
+.cameras {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: var(--sp-8);
+  align-items: start;
+  padding: var(--sp-8);
+}
+@media (max-width: 1100px) { .camera-workspace { --columns: 2; } }
 </style>

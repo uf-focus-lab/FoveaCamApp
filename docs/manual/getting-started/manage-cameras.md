@@ -6,7 +6,7 @@ Manage Cameras is the utility where you set up the rig's cameras: see what is co
 
 ## What you see
 
-Open **Manage Cameras** from the Welcome launcher (Utilities) or the **Apps** menu. The window shows one column per connected camera, side by side. Each column has a live preview at the top and, below it, the camera's controls in compact groups: each group is a small uppercase header row with the group's name on the left and its mode dropdown (or selector) on the right, and the group's slider directly below — no boxes around anything.
+Open **Manage Cameras** from the Welcome launcher (Utilities) or the **Apps** menu. The window shows one column per connected camera, side by side. Each column has a live preview at the top, under one line with the camera's role letter, model and serial, and below it one row per setting: the setting's name, its mode dropdown, its slider and its value.
 
 If a camera is listed but held by another process, the app shows an error — **Camera <serial> is in use by another process.** Make sure no other app or tool is holding that camera, then reopen Manage Cameras to rescan.
 
@@ -22,7 +22,7 @@ Every camera column offers the following, from top to bottom. Sliders that a giv
 
 ### Role
 
-The **Role** dropdown (in the group's header row) tells the rest of the app what this camera is:
+The **Role** dropdown tells the rest of the app what this camera is:
 
 - **[ NONE ]** — unassigned.
 - **Fovea Left** — the left fovea camera.
@@ -33,18 +33,18 @@ Roles are how the stereo and tracking apps know which camera is which, so assign
 
 ### Fovea Pair
 
-The moment one camera holds **Fovea Left** and another holds **Fovea Right**, the two are **linked** and a shared **Fovea Pair** panel appears as the first column. The left and right fovea cameras are hardware-triggered together — one trigger pulse exposes both — so their imaging settings must match; the pair panel makes that structural instead of something you maintain by hand:
+The moment one camera holds **Fovea Left** and another holds **Fovea Right**, the two are **linked** and a shared **Fovea Pair** strip appears above the columns. The left and right fovea cameras are hardware-triggered together — one trigger pulse exposes both — so their imaging settings must match; the pair panel makes that structural instead of something you maintain by hand:
 
 - **One set of controls for both cameras.** Exposure, Gain, Black Level (with their auto modes), and Pixel Format move to the pair panel; every edit there is applied to **both** cameras together and saved into **both** cameras' configurations (there is no separate "pair" config — each camera's saved config stays complete on its own, so calibration and the other apps read exactly what they always did).
 - **The L/R columns collapse.** While linked, each fovea camera's own column shows its live preview, its **Role** dropdown, and read-only value rows. **Changing either camera's Role is how you unlink** — set it to [ NONE ] (or another role) and the full per-camera controls come back.
 - **Frame Rate is not part of the pair panel.** A per-camera frame-rate setting is meaningless for a hardware-triggered camera — the trigger decides when frames happen. The linked columns still show the current readout.
 - **One camera per role.** If two cameras claim the same fovea role, the link cannot form — a warning above the columns says which role is duplicated; fix the Roles and the pair panel appears.
 
-**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left's** or **Use Right's**. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear.
+**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left settings** or **Use Right settings**. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear.
 
-**Trigger Budget.** At the bottom of the pair panel, a readout row shows what the current exposure settings imply for the trigger: **"Max trigger rate ≈ N Hz (exposure X ms + margins)"** — or "readout floor X ms" when the camera's readout, not the exposure, is what binds the rate. The trigger pulse must cover the slower eye's exposure, and the interval between triggers adds the camera-reported readout floor plus a small fixed overhead margin (hover the row for the exact terms). The tracking apps derive their trigger pulse and pacing from these same settings — exposure is authoritative; lengthen the pair's exposure and the achievable trigger rate drops accordingly. The per-triple settle hold ([Settings](../workflows/settings.md#per-triple-settings)) adds on top when a tracking app drives the trigger.
+**Trigger budget.** The rate at the right end of the pair strip is the highest trigger rate the current exposure settings allow. Its tooltip names what binds it, the exposure or the camera's readout, and the margins. The trigger pulse must cover the slower eye's exposure, and the interval between triggers adds the camera-reported readout floor plus a small fixed overhead margin. The tracking apps derive their trigger pulse and pacing from these same settings — exposure is authoritative; lengthen the pair's exposure and the achievable trigger rate drops accordingly. The per-triple settle hold ([Settings](../workflows/settings.md#per-triple-settings)) adds on top when a tracking app drives the trigger.
 
-**Trigger.** A **test** button and a verdict readout. Pressing **test** fires two real triggers on **both** fovea cameras and checks a frame actually arrives from each: first a **software** trigger (which exercises the camera → frame path with no wiring involved), then — if a controller is connected and no app holds the mirrors — one **hardware** pulse through the trigger cabling (the controller drives each camera's trigger input, camera **Line3**, through its GPIO cable). The mirror drivers turn on for the hardware pulses, with both mirrors holding still. The center camera runs free and is never triggered. It briefly pauses the previews and restores free-run afterwards. Read the verdict:
+**Trigger.** The **Test triggers** button and a verdict readout. Pressing it fires two real triggers on **both** fovea cameras and checks a frame actually arrives from each: first a **software** trigger (which exercises the camera → frame path with no wiring involved), then — if a controller is connected and no app holds the mirrors — one **hardware** pulse through the trigger cabling (the controller drives each camera's trigger input, camera **Line3**, through its GPIO cable). The mirror drivers turn on for the hardware pulses, with both mirrors holding still. The center camera runs free and is never triggered. It briefly pauses the previews and restores free-run afterwards. Read the verdict:
 
 - **untested** — the test has not run this session.
 - **OK · sw+hw trigger** — every tested camera produced a frame from both a software and a hardware trigger; the trigger **input** chain is healthy (MCU → trigger line → exposure → frame). The strobe-return line (camera **Line2** back to the controller) is only proven by a live trigger-sync engage.
@@ -67,17 +67,17 @@ The slider carries snap ticks at **50, 60, 100, and 120 FPS** (those within the 
 
 ### Exposure
 
-The **Exposure** group has a mode dropdown — **Manual**, **Auto (once)**, or **Auto (cont.)** — and a logarithmic slider (readout in ms). The slider is active only in **Manual**; the two auto modes let the camera set exposure itself (once, or continuously).
+The **Exposure** group has a mode dropdown — **Manual**, **Auto once**, or **Auto** (continuous) — and a logarithmic slider (readout in ms). The slider is active only in **Manual**; the two auto modes let the camera set exposure itself (once, or continuously).
 
 Snap ticks sit at the anti-flicker exposures — **1/50 s (20 ms), 1/60 s (≈16.67 ms), 1/100 s (10 ms), 1/120 s (≈8.33 ms)** — and at each round decade (0.1 ms, 1 ms, 10 ms, …) inside the camera's range. Exposing for exactly one mains half-period is what kills the rolling brightness bands under 50/60 Hz artificial light, and the ticks make those values land precisely. Click-to-type takes the value in **milliseconds**.
 
 ### Gain
 
-The **Gain** group works the same way: **Manual** / **Auto (once)** / **Auto (cont.)** and a slider (in dB), active only in **Manual**.
+The **Gain** group works the same way: **Manual** / **Auto once** / **Auto** and a slider (in dB), active only in **Manual**.
 
 ### Black Level
 
-Where supported, the **Black Level** group offers the same **Manual** / **Auto (once)** / **Auto (cont.)** modes and a slider.
+Where supported, the **Black Level** group offers the same **Manual** / **Auto once** / **Auto** modes and a slider.
 
 ### Reset Config
 
@@ -102,13 +102,13 @@ Assigning both fovea roles links the two cameras into the [Fovea Pair](#fovea-pa
 ### To tune the fovea pair
 
 1. Assign **Fovea Left** and **Fovea Right** so the **Fovea Pair** panel appears.
-2. If prompted that the configs differ, pick **Use Left's** or **Use Right's**.
+2. If prompted that the configs differ, pick **Use Left settings** or **Use Right settings**.
 3. Edit **Exposure**, **Gain**, **Black Level**, or **Pixel Format** in the pair panel — both cameras follow together, and both linked columns' readouts confirm it.
-4. Check the **Trigger Budget** row: it shows the maximum trigger rate the chosen exposure allows.
+4. Check the trigger budget at the right end of the strip: it shows the maximum trigger rate the chosen exposure allows.
 
 ### To tune exposure, gain, or frame rate
 
-1. Set the group's mode dropdown to **Manual**.
+1. Set the setting's mode dropdown to **Manual**.
 2. Drag the slider until the preview and readout look right, or click the readout and type an exact value.
 3. Repeat for other controls. Values are saved as you change them.
 

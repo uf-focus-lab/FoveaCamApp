@@ -157,8 +157,8 @@ the two foveas capture frames:
   other eye, within a staleness bound.
 - **Trigger sync** — both foveas expose **simultaneously**, each pair off one
   hardware trigger pulse, so every measurement is a true stereo pair at a
-  uniform rate. The rate derives from the fovea pair's exposure — the same
-  budget the **Trigger Budget** row in
+  uniform rate. The rate derives from the fovea pair's exposure — the
+  trigger budget that
   [Manage Cameras](../getting-started/manage-cameras.md#fovea-pair) reads out. While the
   trigger is engaged the per-camera **Frame Rate** setting has no effect (the
   trigger decides when frames happen); to raise the rate, shorten the pair's
