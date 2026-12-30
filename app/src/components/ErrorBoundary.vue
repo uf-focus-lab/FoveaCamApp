@@ -5,13 +5,13 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
 import { ref, onErrorCaptured, shallowRef } from "vue";
-import { isCommandFailure } from "@lib/orchestrator/command-failure";
+import { inTray } from "@lib/orchestrator/command-failure";
 const error = shallowRef<Error | null>(null);
 const errorInfo = ref<string>("");
 // Capture errors from child components
 onErrorCaptured((err: Error, instance, info) => {
-    // The error tray has a refused command. The page it came from stays, unless the command was part of its setup.
-    if (isCommandFailure(err) && instance?.$.isMounted) return false;
+    // The page of a refused command stays where the error tray shows the refusal, unless the command was part of its setup.
+    if (inTray(err) && instance?.$.isMounted) return false;
     console.error("Error captured by ErrorBoundary:", err);
     console.error("Error info:", info);
     console.error("Component instance:", instance);

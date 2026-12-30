@@ -11,7 +11,7 @@
 // arg) (Promise). The renderer holds only echoes, so windows stay consistent for free.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#client
 
-import { markCommandFailure } from "./command-failure";
+import { markReported } from "./command-failure";
 import { sameValue, type PatchAnswer, type PatchSet } from "./state-patch";
 import { assignment, stateWriter } from "./state-writes";
 import {
@@ -988,8 +988,9 @@ export function useSession<C extends Contract>(
     // `void session.call(...)` never becomes an unhandled rejection.
     // `bindField`/`usePidOverride` (`void session.call`) inherit this for free.
     p.catch((err) => {
-      markCommandFailure(err);
-      if (!expected.includes(err?.code)) reportToTray(name, `${what}: ${errMessage(err)}`);
+      if (expected.includes(err?.code)) return;
+      markReported(err);
+      reportToTray(name, `${what}: ${errMessage(err)}`);
     });
     return p;
   }

@@ -7,6 +7,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { computed, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import { alarmText } from "@lib/hardware-alarm";
+import { showsReports } from "@lib/orchestrator/command-failure";
 import CopyButton from "@src/connector/CopyButton.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
@@ -23,6 +24,7 @@ import {
   type ErrorReport,
 } from "@lib/orchestrator/client";
 
+showsReports();
 const alarm = useHardwareAlarm();
 watch(() => alarm.value && alarmText(alarm.value), text => { if (text) reportToTray("hardware", text); });
 

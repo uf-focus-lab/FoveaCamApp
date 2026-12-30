@@ -26,6 +26,7 @@ import "../components/dead-session.css";
 import { overlay } from "../components/Overlay.vue";
 import ErrorTray from "../components/ErrorTray.vue";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
+import { inTray } from "@lib/orchestrator/command-failure";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faArrowRotateLeft, faBug, faCamera, faTelevision, faChartLine } from "./icons";
@@ -39,6 +40,12 @@ const props = defineProps<{ appId: string }>();
 const meta = appRegistry[props.appId];
 const moduleComponent = meta ? defineAsyncComponent(meta.loader) : null;
 const session = meta?.session ?? null;
+/** One row for each failure: a refused command has its own, from the session client. */
+function reportFailure(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!inTray(error)) reportToTray(session ?? props.appId, message);
+  return message;
+}
 const resetting = ref(false);
 
 async function resetSubApp() {
@@ -46,7 +53,7 @@ async function resetSubApp() {
   try {
     await window.foveaBridge.resetSubApp();
   } catch (error) {
-    reportToTray(session ?? props.appId, error instanceof Error ? error.message : String(error));
+    reportFailure(error);
   } finally {
     resetting.value = false;
   }
@@ -120,7 +127,7 @@ async function toggleCapture() {
       await capture.capture();
       window.foveaBridge.openDebugWindow(session, "capture");
     } catch (error) {
-      reportToTray(session, error instanceof Error ? error.message : String(error));
+      reportFailure(error);
     }
     return;
   }
@@ -156,9 +163,7 @@ async function quickSaveCapture() {
     const path = await capture.quickSave();
     showCaptureNotice(`Capture saved: ${path}`);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    showCaptureNotice(`Capture could not be saved: ${message}`, true);
-    reportToTray(session ?? "capture", message);
+    showCaptureNotice(`Capture could not be saved: ${reportFailure(error)}`, true);
   } finally {
     quickSaving.value = false;
   }

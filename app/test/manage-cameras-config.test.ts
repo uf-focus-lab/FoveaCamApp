@@ -6,7 +6,7 @@ import type { Session } from "@lib/orchestrator/client";
 import { manageCameras, type CameraView } from "@modules/manage-cameras/contract";
 import { defineSession } from "@orchestrator/runtime";
 import { mount } from "./helpers/render-tree";
-import { mounted, refuse, serveWindow } from "./helpers/served-window";
+import { mounted, mountTray, refuse, serveWindow } from "./helpers/served-window";
 
 vi.mock("@src/components/StreamView.vue", () => ({ default: { render: () => null } }));
 
@@ -22,6 +22,7 @@ const scope = effectScope();
 
 beforeAll(async () => {
   page = await serveWindow(served);
+  await mountTray();
   session = scope.run(() => page.client.useSession(manageCameras, "manage-cameras"))!;
   Boundary = (await import("@src/components/ErrorBoundary.vue")).default;
   CameraConfig = (await import("@modules/manage-cameras/CameraConfig.vue")).default;
