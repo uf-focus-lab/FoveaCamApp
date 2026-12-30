@@ -387,9 +387,9 @@ void rings() {
   auto applied = g.apply("a", {.nodes = {{"s", src(1, true)}, {"r", rel("s")}}});
   CHECK(!applied["s"].shmName.empty() && applied["r"].shmName.empty());
   auto &hub = Pipe::PipeHub::instance();
-  CHECK(has(thrown([&] { hub.publisher("r").connect(); }), "has no ring to read"));
+  CHECK(has(thrown([&] { hub.publisher("r")->connect(); }), "has no ring to read"));
   CHECK(has(thrown([&] { hub.drop("s"); }), "graph node's output"));
-  hub.publisher("s").connect(60);
+  hub.publisher("s")->connect(60);
   CHECK(eventually([&] { return node(g, "s")->last == 1; }));
   const auto old = g.find("s")->output;
   applied = g.apply("a", {.nodes = {{"s", src(1)}}});
