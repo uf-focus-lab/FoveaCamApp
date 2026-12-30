@@ -67,7 +67,11 @@ function save() {
 </template>
 
 <style scoped>
-.save-controls { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--border); }
+.save-controls { flex: none; display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--border); }
 .path { flex: 1 1 var(--w-side); }
 .ext { color: var(--text-faint); }
+@media (max-width: 700px) {
+  .save-controls { flex-wrap: wrap; }
+  .path { flex-basis: 100%; }
+}
 </style>

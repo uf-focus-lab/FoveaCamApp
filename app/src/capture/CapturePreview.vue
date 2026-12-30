@@ -235,7 +235,9 @@ function save(directory: string, sequence: string, img_format: string) {
   max-inline-size: 40%;
   color: var(--danger-text);
   white-space: nowrap;
+  & > :first-child { flex: none; }
   & > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 700px) { flex-basis: 100%; max-inline-size: none; }
 }
 
 .meta-container,
