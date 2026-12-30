@@ -11,6 +11,7 @@ function runFrame() {
 }
 const page = { hidden: false };
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   frames = new Map();
   let id = 0;
   page.hidden = false;
