@@ -51,6 +51,7 @@ The moment one camera holds **Fovea Left** and another holds **Fovea Right**, th
 - **OK · sw trigger** — software passed on every tested camera, but the hardware leg was skipped: no controller was connected, or another app holds the mirrors (the warning tray names it).
 - **L: camera** / **R: camera** — that camera produced no frame even from a software trigger: the fault is the camera or its stream path, not the wiring.
 - **L: wiring** / **R: wiring** — software passed but the hardware pulse produced no frame: the MCU pulse is not reaching that camera. Check that camera's GPIO cable and its `J_CAM` socket on the controller board (see [The rig](../../spec/controller/rig.md#cameras)).
+- **L: no pulse** / **R: no pulse** — software passed but the controller fired no hardware pulse; nothing is known of the wiring. The warning tray says why.
 - **L: no probe** / **R: no probe** — the test could not observe that camera's frames (its pipe is parked); not a failure — re-run with the preview open.
 
 This is the same fault the tracking apps trip automatically at engage (see [Disparity Scope](../workflows/disparity-scope.md)); run it here first when a synced-capture session refuses to engage.

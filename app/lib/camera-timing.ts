@@ -13,9 +13,6 @@
 // `armTrigger`; `holdTriggeredCameras` composes both.
 // spec: docs/spec/application/mirror-link.md#exposure-windows
 
-/** Earliest a new exposure opens after it is requested. */
-export const EXPOSE_LEAD_NS = 10_000_000n;
-
 /** The subset of a leased `Camera` the override touches. */
 export interface TimingCamera {
   frame_rate_enable: boolean;

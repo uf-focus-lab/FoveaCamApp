@@ -3,10 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, phaseOf, revisionInForce, stepBack,
+  EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, phaseOf, revisionInForce, stepBack,
   type EyeRun, type Flown,
 } from "@modules/mirror-link/eye-run";
-import { EXPOSE_LEAD_NS } from "@lib/camera-timing";
 import type { EyeScanPlan } from "@modules/mirror-link/scan-program";
 
 const plan = (hz: number, amp = 1, fastest?: { periodUs: number }) => ({
