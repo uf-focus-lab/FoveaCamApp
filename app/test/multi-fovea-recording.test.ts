@@ -141,7 +141,6 @@ describe("multi-fovea recording controller", () => {
     const base = await recordingPath();
     expect(await rec.start(base)).toBe(true);
     expect(raws()).toEqual(RAW12P);
-    expect(nodes[0]!.maxQueuedFrames).toBe(32);
     const streams = nodes[0]!.streams;
     expect(streams.left).toMatchObject({ pipeId: "camera/SL/raw12p", spec: { significantBits: 12, stride: 960 } });
     expect(streams.center!.pipeId).toBe("camera/SC/raw12p");

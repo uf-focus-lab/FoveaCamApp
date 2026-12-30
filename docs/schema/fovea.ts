@@ -115,7 +115,7 @@ export const FINALIZE_METADATA_NAME = "fovea:finalize";
 export const WIDE_CAMERA_METADATA_NAME = "fovea:wide-camera";
 
 export const DEFAULT_CHUNK_BYTES = 256 * 1024;
-export const DEFAULT_MAX_QUEUED_FRAMES = 8;
+export const DEFAULT_MAX_QUEUED_FRAMES = 32;
 
 export const RAW_FRAME_SCHEMA_DATA = JSON.stringify({
   description:
