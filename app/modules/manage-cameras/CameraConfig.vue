@@ -26,6 +26,7 @@ import {
   ref,
   shallowRef,
   type Directive,
+  type Ref,
   type WritableComputedRef,
 } from "vue";
 import StreamView from "@src/components/StreamView.vue";
@@ -270,16 +271,19 @@ const ROLE_OPTIONS = [
 /** Why two claimed fovea roles do not make a pair, on the cameras that claim one. */
 const pairBlocked = computed(() => view.value?.role === "L" || view.value?.role === "R" ? session.telemetry.pair_blocked : null);
 
+/** Marks `busy` until the command ends; the error tray has its refusal. */
+async function during(busy: Ref<boolean>, command: Promise<unknown>) {
+  busy.value = true;
+  await command.catch(() => {});
+  busy.value = false;
+}
+
 const formatBusy = ref(false);
-async function changePixelFormat(format: string) {
+function changePixelFormat(format: string) {
   if (formatBusy.value || format === view.value?.pixel_format) return;
-  formatBusy.value = true;
-  try {
-    if (variant === "pair") await session.call("setPairPixelFormat", { format });
-    else await session.call("setPixelFormat", { serial: camSerial.value, format });
-  } finally {
-    formatBusy.value = false;
-  }
+  void during(formatBusy, variant === "pair"
+    ? session.call("setPairPixelFormat", { format })
+    : session.call("setPixelFormat", { serial: camSerial.value, format }));
 }
 
 function reset() {
@@ -302,14 +306,8 @@ const divergentLabels = computed(() =>
 // Unify runs seconds when pixel formats differ (two sequential reconfigure
 // flows) — the buttons must show it and refuse re-entry.
 const unifyBusy = ref(false);
-async function unify(source: string) {
-  if (unifyBusy.value) return;
-  unifyBusy.value = true;
-  try {
-    await session.call("unifyPair", { source });
-  } finally {
-    unifyBusy.value = false;
-  }
+function unify(source: string) {
+  if (!unifyBusy.value) void during(unifyBusy, session.call("unifyPair", { source }));
 }
 
 const budgetText = computed(() => {
@@ -340,15 +338,10 @@ const budgetTitle = computed(() => {
 const triggerTest = computed(() =>
   variant === "pair" ? session.telemetry.trigger_test : null,
 );
-const testing = ref(false);
-async function runTriggerTest() {
+const testing = computed(() => session.telemetry.trigger_testing);
+function runTriggerTest() {
   if (testing.value || formatBusy.value || unifyBusy.value) return;
-  testing.value = true;
-  try {
-    await session.call("testTrigger", undefined);
-  } finally {
-    testing.value = false;
-  }
+  void session.call("testTrigger", undefined);
 }
 
 type TriggerReadout = { text: string; tone: "muted" | "ok" | "warn" | "danger"; title: string };

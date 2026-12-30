@@ -452,14 +452,14 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         await (format ? applyPixelFormat(to, format) : Promise.resolve()).finally(publishViews);
       },
       async testTrigger() {
-        // Server-side in-flight latch (the renderer's `testing` ref is
-        // per-window): a second call rides the running test.
+        // A second call rides the running test.
         triggerTestRun ??= (async () => {
           let motion: MotionLease | null = null;
           try {
             const pair = pairEntries();
             if (!pair) return;
             testing = [pair.left, pair.right];
+            s.telemetry({ trigger_testing: true });
             declare();
             const held = holdMirrors();
             motion = "motion" in held ? held.motion : null;
@@ -475,6 +475,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
           } finally {
             await motion?.release();
             testing = [];
+            s.telemetry({ trigger_testing: false });
             declare();
             triggerTestRun = null;
           }

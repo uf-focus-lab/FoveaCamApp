@@ -120,6 +120,8 @@ export const manageCameras = defineContract({
     /** Latest fovea-pair trigger self-test verdicts (§Trigger test), or null
      *  (never run this session / reset on idle). */
     trigger_test: null as TriggerTestResult | null,
+    /** The self-test runs, whoever started it. */
+    trigger_testing: false as boolean,
   },
   // Preview channels are dynamic, one per serial (e.g. `frame(serial)`).
   frames: [] as const,

@@ -12,7 +12,16 @@ function node(tag: string): Node {
     getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
   };
   Object.defineProperty(self, "parentElement", { get: () => self.parent });
+  if (tag === "select") asSelect(self);
   return markRaw(self);
+}
+/** What `v-model` uses of a `<select>`: its options, one of them selected. */
+function asSelect(self: Node): void {
+  let index = -1;
+  Object.defineProperty(self, "options", { get: () => self.children.filter(({ tag }) => tag === "option").map((option, i) => ({
+    value: option.props.value, get selected() { return i === index; }, set selected(on: boolean) { if (on) index = i; },
+  })) });
+  Object.defineProperty(self, "selectedIndex", { get: () => index, set: (to: number) => { index = to; } });
 }
 const { createApp } = createRenderer<Node, Node>({
   createElement: node, createText: () => node("#text"), createComment: () => node("#comment"),
