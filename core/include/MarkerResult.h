@@ -23,6 +23,4 @@ struct MarkerDetectionResult : Shared<MarkerDetectionResult> {
   std::vector<MarkerDetection> detections;
   explicit MarkerDetectionResult(const Arv::Frame::Ptr &frame)
       : frame(frame), size(frame->width(), frame->height()), stampNs(int64_t(frame->device_timestamp)) {}
-  /** Without a frame, for tests. */
-  MarkerDetectionResult(cv::Size size, int64_t stampNs) : size(size), stampNs(stampNs) {}
 };

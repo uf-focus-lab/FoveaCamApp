@@ -82,9 +82,8 @@ struct PoseSample {
   bool exposed = false;
   double controllerUs = 0;
   Vec2 volts;
-  std::optional<Vec2> angles; // null for an eye without a model
   Vec2 commandVolts;
-  std::optional<Vec2> commandAngles;
+  std::optional<Vec2> commandAngles; // null for an eye without a model
   double rangeVolts = 0; // of the eye's lane
   std::shared_ptr<const SteeringMap> steering;
 };
