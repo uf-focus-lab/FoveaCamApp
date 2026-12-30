@@ -3,7 +3,7 @@
 //
 // One preference document per app: a fixed set of named keys, each read back
 // through its normalizer and saved whole, once, 300 ms after the last change.
-// A key edited before the document loads keeps the edit.
+// What was edited before a read of the document ends holds, field by field; the rest is the document's.
 
 /** One persisted key: how to read it, write it, and clean a stored value. */
 export type PersistedKey<T = any> = {
@@ -18,11 +18,13 @@ export interface PreferenceStore {
 }
 
 export interface Persisted<K extends string> {
-  /** Applies the stored document; the first call reads it, later calls share that read. */
+  /** Reads the stored document and takes it, but for what was edited since it was last read or written. */
   load(): Promise<void>;
+  /** Loads once more, now that no other process writes the document, and writes from then on. */
+  open(): Promise<void>;
   /** Saves these keys, or every key, once the edits pause. */
   save(...keys: K[]): void;
-  /** Writes what is still waiting to be saved. */
+  /** Writes what is still waiting to be saved, once opened. */
   flush(): void;
 }
 
@@ -34,6 +36,14 @@ interface StateSession<S> {
 
 /** Whether two plain values are the same data. */
 export const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** `saved`, with each field of `now` that is no longer what it was `before`. */
+function withEdits(saved: unknown, before: unknown, now: unknown): unknown {
+  if (same(now, before)) return saved;
+  if (![saved, before, now].every(value => value && typeof value === "object" && !Array.isArray(value))) return now;
+  const [from, was, is] = [saved, before, now] as Record<string, unknown>[];
+  return { ...from, ...Object.fromEntries(Object.keys(is).map(key => [key, withEdits(from[key], was[key], is[key])])) };
+}
 
 /** Session state keys as persisted keys. */
 export function stateKeys<S, K extends keyof S & string>(
@@ -56,35 +66,49 @@ export function persistKeys<K extends string>(
   keys: Record<K, PersistedKey>,
   onError: (e: unknown) => void = () => {},
 ): Persisted<K> {
-  const edited = new Set<K>();
   const names = Object.keys(keys) as K[];
+  /** Each key's value as last read or written, before that as it started. */
+  const disk = Object.fromEntries(names.map(key => [key, structuredClone(keys[key].get())])) as Record<string, unknown>;
   const unsaved = new Set<K>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const flush = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (!unsaved.size) return;
+    if (!opened || reads || !unsaved.size) return;
     const fields = Object.fromEntries([...unsaved].map(key => [key, keys[key].get()]));
     unsaved.clear();
+    Object.assign(disk, structuredClone(fields));
     void store.update(path, fields).catch(onError);
   };
   const save = (...which: K[]) => {
-    for (const key of which.length ? which : names) {
-      edited.add(key);
-      unsaved.add(key);
-    }
+    for (const key of which.length ? which : names) unsaved.add(key);
     if (timer) clearTimeout(timer);
     timer = setTimeout(flush, SAVE_DELAY_MS);
   };
-  let loaded: Promise<void> | null = null;
+  let opened = false;
+  /** Reads under way; nothing is written until they are taken. */
+  let reads = 0, loaded = Promise.resolve();
   const apply = (doc: unknown) => {
     const stored = (doc && typeof doc === "object" ? doc : {}) as Record<string, unknown>;
     for (const key of names) {
-      if (edited.has(key) || stored[key] === undefined) continue;
-      keys[key].set(keys[key].normalize(stored[key], keys[key].get()));
+      if (stored[key] === undefined) continue;
+      const now = keys[key].get(), saved = keys[key].normalize(stored[key], now);
+      const next = withEdits(saved, disk[key], now);
+      if (!same(next, now)) keys[key].set(next);
+      disk[key] = structuredClone(saved);
     }
   };
-  return { load: () => loaded ??= store.read(path, {}).then(apply, onError), save, flush };
+  const load = () => {
+    reads++;
+    return loaded = loaded.then(() => store.read(path, {})).then(apply).catch(onError).then(() => {
+      if (!--reads && !timer) flush();
+    });
+  };
+  const open = () => {
+    opened = true;
+    return load();
+  };
+  return { load, open, save, flush };
 }
 
 /** Persists session state keys, saving each client edit normalized. */

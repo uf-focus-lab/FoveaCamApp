@@ -443,7 +443,8 @@ file): the Fovea Pair panel's **Trigger** test fires a SOFTWARE trigger
 (`armTrigger` with `TriggerSource=Software` + `camera.softwareTrigger()`) then,
 if a controller is connected and the mirrors are free, ONE hardware pulse per camera:
 the test leases both mirrors, holds them where they are, and sends
-`motion.expose({cameras: [role], pulseUs})` with `pulseUs = max(exposure µs, 5000)`,
+`motion.expose({cameras: [role], pulseUs, atNs})`, 50 ms ahead
+(one without a time is late before the planner schedules it, and nothing repeats a late one), with `pulseUs = max(exposure µs, 5000)`,
 restoring free-run after each leg even on throw (retried once; a
 still-failing restore reports at ERROR — frozen-preview class). Frame arrival is the
 `camera/<serial>/convert` producer's native-probe output `count` diffed across the
@@ -455,7 +456,8 @@ exposure cannot false-fail. A dead probe row (producer parked) verdicts
 `"unavailable"`, never `"fail"`. Verdicts ride `trigger_test: { at, L, R }` telemetry
 (reset on idle; the command holds a server-side in-flight latch); a software fail
 indicts the camera/stream path, a software-pass + hardware-fail isolates the trigger
-wiring — the same fault the passive gate trips at engage. The hardware leg proves the
+wiring — the same fault the passive gate trips at engage. It blames the wiring only when the pulse's
+own exposure record says that the controller fired it (`triggerNs`); otherwise the verdict is `"not-fired"`. The hardware leg proves the
 trigger INPUT chain only (MCU→Line3→exposure→frame); the strobe RETURN line
 (Line2→MCU) is only proven by a live trigger-sync engage (strobe edges in the
 exposure records).

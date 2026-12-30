@@ -85,12 +85,13 @@ export type FoveaPairView = {
  *  trigger) and the HARDWARE leg (one real MCU pulse on camera `Line3` —
  *  proves the trigger INPUT chain only; the `Line2` strobe RETURN line is only
  *  proven by a live trigger-sync engage). `sw: "fail"` indicts the camera/stream path;
- *  `sw: "ok"` + `hw: "fail"` isolates the trigger wiring; `"no-controller"` =
+ *  `sw: "ok"` + `hw: "fail"` isolates the trigger wiring: the controller fired the pulse and no frame came;
+ *  `"not-fired"` = the controller fired none, so nothing is known of the wiring; `"no-controller"` =
  *  the hardware leg could not run (no controller, or another app holds a mirror); `"unavailable"` = the convert producer's
  *  frame probe is dead (pipe parked) — not a pass or a fail. */
 export type TriggerTestVerdict = {
   sw: "ok" | "fail" | "skipped" | "unavailable";
-  hw: "ok" | "fail" | "no-controller" | "unavailable";
+  hw: "ok" | "fail" | "not-fired" | "no-controller" | "unavailable";
 };
 
 /** Latest fovea-pair trigger self-test result, or null (never run / reset on

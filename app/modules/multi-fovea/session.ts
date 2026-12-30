@@ -53,6 +53,8 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
     ],
     async open(rig, s) {
       rig.scope.defer(() => preferences.flush());
+      await preferences.open();
+      if (rig.scope.cancelled) return null;
       const triple = await rig.cameras();
       return triple && openVisit(rig, triple, s, finished);
     },

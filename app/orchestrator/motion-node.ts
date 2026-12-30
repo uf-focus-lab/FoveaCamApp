@@ -175,7 +175,7 @@ export interface MotionLease {
   /** Largest |command| on either axis of each lane's accepted program, volts, with that program's revision; null when released. */
   commandPeaks(): Record<Lane, { volts: number; revision: number }> | null;
   /** One-off or repeating; returns the request ID carried by its exposure records. */
-  expose(request: ExposeRequest): number;
+  expose(request: TimedExposure): number;
   /** Stops one of the lease's requests; triggers not yet on the controller are dropped. */
   cancelExposure(requestId: number): void;
   /** Returns the update ID carried by exposure records. */
@@ -204,6 +204,9 @@ export interface MotionLease {
   /** Rests the eyes, drops the lease's tracks and ends its actuation lease. */
   release(): Promise<void>;
 }
+
+/** A single exposure names its time: one opening at once would be late by the time it is scheduled. */
+export type TimedExposure = ExposeRequest & ({ atNs: bigint | number } | { everyUs: number });
 
 /** One eye's side of a pose. */
 export function eyePose(pose: Pose | null | undefined, eye: Lane): EyePose | null {
@@ -837,7 +840,7 @@ class MotionLeaseImpl implements MotionLease {
     return lanes ? { L: peak(0), R: peak(1) } : null;
   }
 
-  expose(request: ExposeRequest): number {
+  expose(request: TimedExposure): number {
     const motion = this.live();
     this.own(request.cameras.flatMap(camera => CAMERA_EYE[camera] ?? []));
     this.engage();
