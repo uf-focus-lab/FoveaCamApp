@@ -184,6 +184,8 @@ struct VisitRequest {
 // while its lanes are on their path, unless `always`; with `throughTransfers`
 // it starts there, or at once beside such a request of its cameras that has,
 // and then fires on through the transfers between scans.
+// A single trigger opens at `atNs`; a repeating one without it starts at the
+// first slot it can take.
 struct ExposeRequest {
   uint8_t cameras = 0;
   uint32_t pulseUs = 0;
