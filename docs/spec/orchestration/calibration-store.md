@@ -131,6 +131,8 @@ Source: `app/orchestrator/sessions/controller.ts`, contract `controller`
   reassigned bits, per role the bound and open serial, BIND result and
   reassigned flag), `store` (revision, digest, safe mode, ignored, records with
   status, bound, host copy and local-record flags).
+- Each new state of a store that was read is kept as `["controller-last-seen", <serial>]` (time, firmware,
+  revision, validity), for the Welcome window, which opens no controller.
 - Commands: `refreshStore`, `readRecord(id)`, `reassignCamera({role, serial})`,
   `restoreStore`, `formatStore`.
 - Recordings carry the binding revision and reassigned bits of the connected

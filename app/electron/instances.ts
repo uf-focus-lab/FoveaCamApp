@@ -14,7 +14,8 @@ import { MessageChannelMain, utilityProcess, type WebContents } from "electron";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { CameraIdentities, CameraIdentitiesMessage, InstanceToMain, MainToInstance, WindowCaller } from "@lib/orchestrator/instance-messages";
-import type { ProbeCamera } from "@lib/orchestrator/probe";
+import type { ProbeCamera, ProbeController } from "@lib/orchestrator/probe";
+import { readRigStatus, type RigStatus } from "@lib/rig-status";
 import { isStoreClientMessage } from "@lib/store-client";
 import type { AgentInstanceRequests } from "./agent-integration";
 import type { ConnectorHub } from "./connector-hub";
@@ -207,6 +208,19 @@ export function createInstances(deps: InstanceDeps) {
   let probe: Electron.UtilityProcess | null = null;
   let probeQuitting = false;
   let probedCameras: ProbeCamera[] | null = null;
+  let probedController: ProbeController | null = null;
+  let rigStatus: RigStatus | null = null;
+  let rigReads = 0;
+  /** Reads the stores after each post of the probe; the first one after an app closed is always sent. */
+  async function updateRigStatus(): Promise<void> {
+    const read = ++rigReads;
+    try {
+      const status = await readRigStatus(storeMain.reader, probedCameras ?? [], probedController);
+      if (read === rigReads) broadcast("rig:status", rigStatus = status);
+    } catch (error) {
+      console.error("[probe] rig status not read:", error);
+    }
+  }
   function spawnProbe(): void {
     if (probe || probeQuitting) return;
     const probeProc = utilityProcess.fork(path.join(dir, "probe.js"), [], {
@@ -217,9 +231,16 @@ export function createInstances(deps: InstanceDeps) {
     const probeStore = storeMain.attachProcess((m) => probeProc.postMessage(m));
     probeProc.on("message", (data: unknown) => {
       if (isStoreClientMessage(data)) return probeStore.handleMessage(data);
-      const msg = data as { type?: "probe:cameras"; cameras?: ProbeCamera[] } | CameraIdentitiesMessage;
+      const msg = data as { type?: "probe:cameras"; cameras?: ProbeCamera[] }
+        | { type: "probe:controller"; controller: ProbeController | null } | CameraIdentitiesMessage;
       if (msg?.type === "camera:identities") cameraIdentities = msg.identities;
-      else if (msg?.type === "probe:cameras") broadcast("probe:cameras", probedCameras = msg.cameras ?? []);
+      else if (msg?.type === "probe:cameras") {
+        broadcast("probe:cameras", probedCameras = msg.cameras ?? []);
+        void updateRigStatus();
+      } else if (msg?.type === "probe:controller") {
+        probedController = msg.controller;
+        void updateRigStatus();
+      }
     });
     probeProc.on("exit", (code) => {
       probe = null;
@@ -323,5 +344,5 @@ export function createInstances(deps: InstanceDeps) {
     event.sender.postMessage("orchestrator:port", null, [port2, rings.port2]);
   });
 
-  return { registry, exits: () => exits.snapshot(), endCurrent, spawnProbe, killProbe, probedCameras: () => probedCameras };
+  return { registry, exits: () => exits.snapshot(), endCurrent, spawnProbe, killProbe, probedCameras: () => probedCameras, rigStatus: () => rigStatus };
 }

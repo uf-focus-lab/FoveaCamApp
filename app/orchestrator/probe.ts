@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 //
 // Camera-enumeration probe: a small persistent utilityProcess (its own tiny entry, no
-// session graph) that loads core, lists the devices every ~2s, and posts the list to main
-// for the status-only Welcome window. It opens a camera only once after it is plugged in, to
+// session graph) that loads core, lists the cameras and serial ports every ~2s, and posts what
+// it finds to main for the status-only Welcome window. It opens a camera only once after it is plugged in, to
 // read what it is, so it holds no hardware and gates nothing. Main PAUSES it while a hardware app instance is
 // alive (Aravis is per-process exclusive) and RESUMES it at Welcome.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#probe
@@ -15,9 +15,11 @@ import { rigAllowed } from "./hardware-gate.js";
 import { getCameraKey } from "@lib/camera-config";
 import { allowOpens, cancelOpens, listCameraInfo } from "./camera.js";
 import { read } from "./store-hub.js";
-import { shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
+import { controller as contract } from "@lib/orchestrator/contracts.js";
+import { listedController, shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
 
 const INTERVAL_MS = 2000;
+const PORT_LIST_MS = 1000;
 
 let paused = false;
 let inFlight = false;
@@ -40,7 +42,36 @@ async function enumerate(): Promise<ProbeCamera[]> {
   return Promise.all((await listCameraInfo()).map(async (info) => ({ ...info, role: await roleOf(info) })));
 }
 
+let ports: Promise<void> | null = null;
+let lastController = "";
+
+/** `null`: the listing failed, or did not answer in time. */
+function postController(found: ReturnType<typeof listedController> | null): void {
+  const state = JSON.stringify(found);
+  if (paused || state === lastController) return;
+  lastController = state;
+  process.parentPort.postMessage({ type: "probe:controller", controller: found });
+}
+
+/** Lists the serial ports on a worker thread and opens none. A listing that hangs is left alone and
+ *  no second one starts. */
+function lookForController(): void {
+  if (paused || ports || !rigAllowed()) return;
+  const late = setTimeout(() => postController(null), PORT_LIST_MS);
+  ports = import("serialport")
+    .then(async ({ SerialPort }) => postController(listedController(await SerialPort.list(), contract.state)))
+    .catch((error) => {
+      console.error("[probe] port listing failed:", error);
+      postController(null);
+    })
+    .finally(() => {
+      clearTimeout(late);
+      ports = null;
+    });
+}
+
 async function tick(): Promise<void> {
+  lookForController();
   if (paused || inFlight) return;
   inFlight = true;
   try {
@@ -65,6 +96,7 @@ process.parentPort.on("message", (e) => {
   if (data?.type === "probe:pause") {
     paused = true;
     last = undefined;
+    lastController = "";
     cancelOpens();
   } else if (data?.type === "probe:resume") {
     paused = false;

@@ -1,0 +1,141 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<!--
+  The rig as it stands: its model, lit where the probe found a part, and a card for each part in a
+  corner of its own, tied to the part by a line. Without the model or WebGL: the `fallback` picture, and
+  the cards beside it.
+  spec: docs/spec/application/windows.md#welcome
+-->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { THEME } from "@lib/camera-config";
+import type { Card, Found, PartId } from "@lib/rig-cards";
+import Badge from "../components/Badge.vue";
+import StateGlyph from "../components/StateGlyph.vue";
+import UiIcon from "../ui/UiIcon.vue";
+import UiPanel from "../ui/UiPanel.vue";
+import UiRow from "../ui/UiRow.vue";
+import { leaderStart, type Point } from "./leader";
+import { rigModel } from "./model";
+import type { RigScene } from "./scene";
+
+const props = defineProps<{ cards: Card[] }>();
+
+const view = useTemplateRef<HTMLElement>("view");
+const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
+const cardElements = useTemplateRef<HTMLElement[]>("cardElements");
+const model = rigModel();
+const flat = ref(!model);
+const hot = ref<PartId | null>(null);
+const anchors = shallowRef<Record<PartId, Point> | null>(null);
+const scene = shallowRef<RigScene | null>(null);
+
+const found = computed(() => Object.fromEntries(props.cards.map((card) => [card.part, card.found])) as Record<PartId, Found>);
+const tone = (part: PartId) => (part === "controller" ? "var(--accent-bright)" : THEME[part]);
+
+const leaders = computed(() => {
+  const at = anchors.value;
+  if (!at || flat.value) return [];
+  return props.cards.flatMap(({ part }) => {
+    const card = cardElements.value?.find((element) => element.dataset.part === part);
+    const to = at[part];
+    const from = card && leaderStart({ x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight }, to);
+    return from ? [{ part, from, to }] : [];
+  });
+});
+
+function dropScene(): void {
+  scene.value?.dispose();
+  scene.value = null;
+  flat.value = true;
+}
+
+let gone = false;
+const resize = new ResizeObserver(([entry]) => scene.value?.resize(entry!.contentRect.width, entry!.contentRect.height));
+onMounted(async () => {
+  if (!model) return;
+  try {
+    const [{ createRigScene }, file] = await Promise.all([import("./scene"), model()]);
+    const made = await createRigScene(canvas.value!, file, { drawn: (next) => { anchors.value = next; }, lost: dropScene });
+    if (gone) return made.dispose();
+    scene.value = made;
+    made.setFound(found.value);
+    resize.observe(view.value!);
+  } catch (error) {
+    console.warn("[welcome] no 3D view:", error);
+    flat.value = true;
+  }
+});
+onBeforeUnmount(() => {
+  gone = true;
+  resize.disconnect();
+  scene.value?.dispose();
+});
+watch(found, (next) => scene.value?.setFound(next));
+watch(hot, (next) => scene.value?.setHot(next));
+
+function hover(event: PointerEvent): void {
+  if (!event.buttons) hot.value = scene.value?.pick({ x: event.offsetX, y: event.offsetY }) ?? null;
+}
+</script>
+
+<template>
+  <div ref="view" class="rig-view" :class="{ flat }">
+    <canvas v-show="!flat" ref="canvas" @pointermove="hover" @pointerleave="hot = null" @dblclick="scene?.reset()"></canvas>
+    <div v-if="flat" class="picture"><slot name="fallback" /></div>
+    <svg class="leaders" aria-hidden="true">
+      <g v-for="{ part, from, to } in leaders" :key="part" :class="{ hot: part === hot }" :style="{ color: tone(part) }">
+        <line :x1="from.x" :y1="from.y" :x2="to.x" :y2="to.y" />
+        <circle :cx="to.x" :cy="to.y" r="3" :class="{ hollow: !found[part] }" />
+      </g>
+    </svg>
+    <article v-for="card in cards" :key="card.part" ref="cardElements" :data-part="card.part" class="card"
+      :class="[card.part, { hot: card.part === hot, found: card.found, missing: card.found === false }]" :style="{ '--tone': tone(card.part) }"
+      @pointerenter="hot = card.part" @pointerleave="hot = null">
+      <UiPanel :title="card.name">
+        <template #head>
+          <Badge v-if="card.part !== 'controller'" :color="tone(card.part)">{{ card.part }}</Badge>
+          <StateGlyph class="state" :title="card.title" :icon="card.found === false ? 'unlink' : undefined"
+            :state="card.found === null ? 'idle' : card.found ? 'ok' : 'warning'" />
+        </template>
+        <UiRow v-for="row in card.rows" :key="row.label" :label="row.label" :title="row.title">
+          <template v-if="row.state || row.seen" #mark>
+            <StateGlyph v-if="row.state" :state="row.state" :size="11" />
+            <span v-if="row.seen" class="seen" role="img" :aria-label="row.title"><UiIcon name="history" :size="11" /></span>
+          </template>
+          <template #value>{{ row.value }}</template>
+        </UiRow>
+      </UiPanel>
+    </article>
+  </div>
+</template>
+
+<style scoped>
+.rig-view { position: relative; flex: 1; min-block-size: 0; overflow: hidden; }
+canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+.leaders { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; pointer-events: none; }
+.leaders line { stroke: currentColor; stroke-width: 1; opacity: 0.6; }
+.leaders circle { fill: currentColor; stroke: currentColor; }
+.leaders circle.hollow { fill: var(--bg-app); }
+.leaders .hot line { stroke-width: 2; opacity: 1; }
+/* Four corners: no two cards meet and none leaves the view, whichever way the rig is turned. */
+.card {
+  position: absolute;
+  inline-size: 36%;
+  max-inline-size: var(--w-slider);
+  border: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+}
+.card.R { left: var(--sp-8); top: var(--sp-8); }
+.card.controller { right: var(--sp-8); top: var(--sp-8); }
+.card.C { left: var(--sp-8); bottom: var(--sp-8); }
+.card.L { right: var(--sp-8); bottom: var(--sp-8); }
+.card.hot { border-color: var(--tone); }
+.card.missing { color: var(--text-faint); }
+/* The cards in a column beside the picture; what is found has its colour. */
+.rig-view.flat { display: grid; grid-template-columns: 1fr min(36%, var(--w-slider)); align-content: center; gap: var(--sp-4) var(--sp-8); padding-inline: var(--sp-8); overflow-y: auto; }
+.flat .picture { grid-area: 1 / 1 / span 4; display: grid; place-items: center; min-inline-size: 0; }
+.flat .card { position: static; grid-column: 2; inline-size: auto; border-inline-start-width: 2px; }
+.flat .card.found { border-inline-start-color: var(--tone); }
+.state { margin-inline-start: auto; }
+.seen { display: inline-grid; color: var(--text-faint); }
+</style>

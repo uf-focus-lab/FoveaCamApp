@@ -376,7 +376,7 @@ describe("the controller's copy", () => {
     await application.write();
     r.controller.enabled = false;
     // Another computer, with a store of its own.
-    const elsewhere = new ControllerStore(r.controller, { hostCopy: { load: async () => ({}), save: async () => {}, loadLastBinding: async () => null, saveLastBinding: async () => {}, loadPending: async () => null, savePending: async () => {} }, now: r.fake.clock.now, sleep: r.fake.clock.sleep });
+    const elsewhere = new ControllerStore(r.controller, { hostCopy: { load: async () => ({}), save: async () => {}, loadLastBinding: async () => null, saveLastBinding: async () => {}, saveLastSeen: async () => {}, loadPending: async () => null, savePending: async () => {} }, now: r.fake.clock.now, sleep: r.fake.clock.sleep });
     r.fake.clock.advance(1000);
     await elsewhere.save([{ kind: "rig", subject: "rig", cameraSerial: 0, id: "ab".repeat(16), payload: slots.find(s => s.kind === "rig")!.decoded!.payload } as never]);
     const store = await r.connect();

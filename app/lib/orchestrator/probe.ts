@@ -19,10 +19,17 @@ export type ProbeCamera = {
   role?: string;
 };
 
-/** What the probe posts to main (and main forwards to Welcome). */
-export type ProbeSnapshot = {
-  cameras: ProbeCamera[];
-};
+/** The controller as its port is listed; the serial number files its records. */
+export type ProbeController = { found: boolean; serial: string | null };
+
+/** The controller among the listed ports, by the ids an app opens it by. No port is opened. */
+export function listedController(
+  ports: readonly { vendorId?: string; productId?: string; serialNumber?: string }[],
+  { vendorId, productId }: { vendorId: string; productId: string },
+): ProbeController {
+  const port = ports.find((p) => p.vendorId === vendorId && p.productId === productId);
+  return { found: !!port, serial: port?.serialNumber ?? null };
+}
 
 /** Stable identity key for a probed camera (serial is the device identity). */
 const keyOf = (c: ProbeCamera): string => c.serial;
@@ -57,16 +64,4 @@ export function welcomeStatus(cameras: ProbeCamera[], probing: boolean): string 
   const n = cameras.length;
   if (n === 0) return "no cameras";
   return `connected — ${n} camera${n > 1 ? "s" : ""}`;
-}
-
-/** Sort probed cameras for a stable Welcome list: by role (L, C, R first, in
- *  that order), then serial — so the list doesn't reshuffle every tick. */
-export function sortedCameras(cameras: ProbeCamera[]): ProbeCamera[] {
-  const roleRank: Record<string, number> = { L: 0, C: 1, R: 2 };
-  return [...cameras].sort((a, b) => {
-    const ra = a.role !== undefined ? (roleRank[a.role] ?? 3) : 4;
-    const rb = b.role !== undefined ? (roleRank[b.role] ?? 3) : 4;
-    if (ra !== rb) return ra - rb;
-    return a.serial < b.serial ? -1 : a.serial > b.serial ? 1 : 0;
-  });
 }

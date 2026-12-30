@@ -58,3 +58,12 @@ __pycache__/
 
 # Pinned isolated production install used by packaging.
 !scripts/packaging/runtime/package-lock.json
+
+# CAD geometry is private and never committed (app/assets/rig-model/README.md).
+*.glb
+*.gltf
+*.stl
+*.step
+*.stp
+*.3mf
+app/assets/rig-model/parts.json

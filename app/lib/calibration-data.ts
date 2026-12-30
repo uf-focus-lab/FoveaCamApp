@@ -326,7 +326,7 @@ export function deleteCalibrationEntry(store: CalStore, entry: CalEntry): Promis
  *  BOTH per-kind directories. Non-record files (`.raw` artifacts, any leftover
  *  legacy `<cameraKey>` doc) are filtered by the 32-hex id shape + an `inner`
  *  presence check. */
-export async function enumerateRecords(store: CalStore): Promise<CalibrationRecord[]> {
+export async function enumerateRecords(store: Pick<CalStore, "list" | "read">): Promise<CalibrationRecord[]> {
   const recs: (CalibrationRecord | null)[] = [];
   for (const dir of RECORD_STORES) {
     const ids = (await store.list(dir)).filter(isRecordId);

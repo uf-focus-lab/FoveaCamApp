@@ -1,14 +1,12 @@
 // Camera-enumeration probe pure helpers:
-// list diffing (main forwards to Welcome only on a real change), the status-
-// only Welcome status derivation (no more "orchestrator down"), and stable
-// sorting. Vue-free / Electron-free — the same helpers the probe process, main,
+// list diffing (main forwards to Welcome only on a real change) and the status-
+// only Welcome status derivation (no more "orchestrator down"). Vue-free / Electron-free — the same helpers the probe process, main,
 // and the Welcome renderer share.
 
 import { describe, expect, it } from "vitest";
 import {
   cameraListChanged,
   shouldPostCameras,
-  sortedCameras,
   welcomeStatus,
   type ProbeCamera,
 } from "../lib/orchestrator/probe";
@@ -71,23 +69,5 @@ describe("welcomeStatus", () => {
     expect(welcomeStatus([], true)).toBe("no cameras");
     expect(welcomeStatus([cam("A")], true)).toBe("connected — 1 camera");
     expect(welcomeStatus([cam("A"), cam("B")], true)).toBe("connected — 2 cameras");
-  });
-});
-
-describe("sortedCameras", () => {
-  it("orders L, C, R first then unroled, serial-broken ties", () => {
-    const out = sortedCameras([
-      cam("z", { role: "R" }),
-      cam("m"),
-      cam("a", { role: "L" }),
-      cam("b", { role: "C" }),
-    ]);
-    expect(out.map((c) => c.serial)).toEqual(["a", "b", "z", "m"]);
-  });
-
-  it("does not mutate the input", () => {
-    const input = [cam("b"), cam("a")];
-    sortedCameras(input);
-    expect(input.map((c) => c.serial)).toEqual(["b", "a"]);
   });
 });

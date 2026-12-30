@@ -12,13 +12,13 @@ Start FoveaCam Duo the way you launch any desktop application. On first open you
 
 The Welcome window has two panes.
 
-**Left — status.** The FoveaCam Duo logo fills the pane, with the live camera list and a status row below it. The Welcome window is **status-only** — it opens no cameras of its own, so entering an app is instant (there is nothing to release first). The camera list and status come from a small background process that only *enumerates* connected devices; it never opens a camera.
+**Left — the rig.** A model of the rig that you can turn: drag to orbit, scroll to zoom, double click to go back. A part is lit when it is connected and a pale ghost when it is not. Each has a card: the camera's model, serial number, the calibration in force and whether the controller was last seen with the same one. (A build without the model shows a picture of the rig, with the same cards beside it.) Point at a card to find its part, or at a part to find its card. The controller itself is only looked for, not asked: a row with a clock is as an app last saw it, and pointing at it gives the date. The Welcome window is **status-only** — it opens no cameras of its own, so entering an app is instant (there is nothing to release first). What is connected comes from a small background process that only *enumerates* connected devices; it runs no camera and leaves the controller alone.
 
 Along the bottom is the status row:
 
 - A status dot and text. The text reads **connected — N cameras** (green dot) when cameras are found, or **no cameras** when none are detected. (There is no longer an "orchestrator down" state — the launcher does not depend on the working engine, which only exists while an app is open.)
-- Above it, each detected camera is listed with its role (L / C / R, when assigned), vendor/model, and serial.
-- When the connected cameras form a complete L / C / R triple that has a **nickname** set (in [Settings → Device config](../workflows/settings.md#nickname)), that nickname is shown above the camera list — a quick confirmation of which bench you're on. It updates live if you edit the nickname while Welcome is open.
+- Beside it, the serial of each connected camera that has no role of its own yet (set it in [Manage Cameras](./manage-cameras.md)).
+- When the connected cameras form a complete L / C / R triple that has a **nickname** set (in [Settings → Device config](../workflows/settings.md#nickname)), that nickname is shown at the right — a quick confirmation of which bench you're on. It updates live if you edit the nickname while Welcome is open.
 
 **Right — the launcher.** Buttons are grouped under three headings:
 
