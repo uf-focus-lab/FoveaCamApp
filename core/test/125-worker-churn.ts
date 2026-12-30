@@ -42,7 +42,8 @@ if (!isMainThread) {
     process.exit(0);
   }
 } else if (process.argv[2] === "churn") {
-  const { Testing } = await import("core");
+  const { Testing, installCrashHandler } = await import("core");
+  installCrashHandler(); // a crash prints its backtrace
   Testing.enableFakeCamera();
   const dir = mkdtempSync(join(tmpdir(), "worker-churn-"));
   await Promise.all(Array.from({ length: LANES }, async (_, lane) => {
