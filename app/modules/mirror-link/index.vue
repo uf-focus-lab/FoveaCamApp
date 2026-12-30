@@ -102,7 +102,7 @@ type Eye = typeof eyes[number];
 let lastScanEye: Eye = "L";
 const patterns = [
   { value: "ellipse", label: "Ring" },
-  { value: "zigzag", label: "Snake" },
+  { value: "zigzag", label: "Snake", title: "Rows across the target; no decoder reads it" },
   { value: "sawtooth", label: "Sawtooth" },
 ] as const;
 const patternLabel = (mode: ScanMode) => patterns.find(option => option.value === mode)?.label ?? "Scan";
@@ -799,7 +799,10 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.L.output_invert"
           :theme="THEME.L"
         >
-          <template #title><MotionStatusTag :status="halted" /></template>
+          <template #title>
+            <MotionStatusTag :status="halted" />
+            <span v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" class="ring-status" :class="statusL.tone" :title="statusL.title">{{ statusL.text }}</span>
+          </template>
           <template #suffix><CameraFault role="L" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
           <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
@@ -807,14 +810,6 @@ const statusR = computed(() => ringStatus("R"));
           <DecoderFramePointer @hover="frameHover.L = $event"
             @inspect="(point, event) => inspectDecoder('L', cellAtFrame('L', point), event)" />
         </StreamView>
-        <div
-          :style="{ visibility: decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse' ? 'visible' : 'hidden' }"
-          class="ring-row"
-          :class="statusL.tone"
-          :title="statusL.title"
-        >
-          {{ statusL.text }}
-        </div>
       </div>
       <div class="view">
         <StreamView
@@ -913,7 +908,10 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.R.output_invert"
           :theme="THEME.R"
         >
-          <template #title><MotionStatusTag :status="halted" /></template>
+          <template #title>
+            <MotionStatusTag :status="halted" />
+            <span v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" class="ring-status" :class="statusR.tone" :title="statusR.title">{{ statusR.text }}</span>
+          </template>
           <template #suffix><CameraFault role="R" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
           <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />
@@ -921,14 +919,6 @@ const statusR = computed(() => ringStatus("R"));
           <DecoderFramePointer @hover="frameHover.R = $event"
             @inspect="(point, event) => inspectDecoder('R', cellAtFrame('R', point), event)" />
         </StreamView>
-        <div
-          :style="{ visibility: decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse' ? 'visible' : 'hidden' }"
-          class="ring-row"
-          :class="statusR.tone"
-          :title="statusR.title"
-        >
-          {{ statusR.text }}
-        </div>
       </div>
     </div>
     <div class="workspace-controls">
@@ -1062,12 +1052,11 @@ const statusR = computed(() => ringStatus("R"));
   </div>
   <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
     <div class="drawer-fill control-grid ui-controls native-controls">
-      <UiPanel class="decoder-column" title="L Decoder" aria-label="L decoder">
+      <UiPanel v-if="!hasZigzag('L')" class="decoder-column" title="L Decoder" aria-label="L decoder">
         <template #head>
-          <UiSegmented v-if="!hasZigzag('L')" class="actions" allow-empty label="L decoder" :options="decoderOptions"
+          <UiSegmented class="actions" allow-empty label="L decoder" :options="decoderOptions"
             :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
         </template>
-        <span v-if="hasZigzag('L')" class="unavailable">Unavailable for Snake</span>
         <UiRow v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse'"
           label="Signal" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
           <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
@@ -1095,7 +1084,7 @@ const statusR = computed(() => ringStatus("R"));
       </UiPanel>
       <UiPanel class="pattern-section" aria-label="Scan controls">
         <div class="scan-profiles">
-          <div v-for="side in eyes" :key="side" class="scan-profile">
+          <div v-for="side in eyes" :key="side" class="scan-profile" :class="{ snake: hasZigzag(side) }">
             <UiRow :label="side === 'L' ? 'Left' : 'Right'">
               <UiSegmented :label="`${side} scan pattern`" :options="patterns"
                 :model-value="profiles[side].scan_mode"
@@ -1118,12 +1107,11 @@ const statusR = computed(() => ringStatus("R"));
           </div>
         </div>
       </UiPanel>
-      <UiPanel class="decoder-column" title="R Decoder" aria-label="R decoder">
+      <UiPanel v-if="!hasZigzag('R')" class="decoder-column" title="R Decoder" aria-label="R decoder">
         <template #head>
-          <UiSegmented v-if="!hasZigzag('R')" class="actions" allow-empty label="R decoder" :options="decoderOptions"
+          <UiSegmented class="actions" allow-empty label="R decoder" :options="decoderOptions"
             :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
         </template>
-        <span v-if="hasZigzag('R')" class="unavailable">Unavailable for Snake</span>
         <UiRow v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse'"
           label="Signal" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
           <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
@@ -1152,6 +1140,7 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </Drawer>
   <dialog ref="vergenceDialog" class="vergence-dialog ui-controls native-controls" aria-label="Auto Vergence settings" @click="closeOnBackdrop" @close="restoreVergenceFocus">
+    <div>
     <UiPanel title="Alignment">
       <template #head>
         <UiButton class="actions" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
@@ -1203,8 +1192,8 @@ const statusR = computed(() => ringStatus("R"));
         <span>Auto Vergence Timeout</span>
         <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
       </RangeSlider>
-      <!-- The shared vergence tuning block — Disparity Scope's. -->
     </UiPanel>
+    </div>
     <UiPanel title="Gains" hint="How fast each quantity closes its error">
       <template #head>
         <UiButton class="actions" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
@@ -1242,16 +1231,18 @@ const statusR = computed(() => ringStatus("R"));
 <style scoped lang="scss">
 // Three columns: a picture above, and below it an eye's pad or, in the middle, the actions.
 .mirror-workspace {
-  --controls: 168px; // the actions, the gains and the toggles
-  --beside: calc(2 * var(--sp-8) + 2 * var(--h-caption));
-  --tile: max(160px, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
+  // The actions over two status lines; the name of an eye, its two gains and two toggles.
+  --controls: calc(var(--h-control) + 2 * var(--h-table-row) + 2 * var(--sp-4) + var(--h-table-row) + 4 * (var(--sp-2) + var(--h-control)));
+  --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
+  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
   --pad: min(var(--tile), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
-  --wide: max(var(--tile), 400px);
+  --wide: max(var(--tile), 2 * var(--w-slider-min) + var(--w-label));
   --gutter: max(var(--sp-8), min((var(--wide) + var(--pad) + 2 * var(--sp-8) - 2 * var(--tile)) / 2, (100vw - 2 * var(--sp-8) - 3 * var(--tile)) / 2));
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
+  row-gap: var(--sp-4);
 }
 .cameras, .workspace-controls {
   display: grid;
@@ -1270,14 +1261,14 @@ const statusR = computed(() => ringStatus("R"));
   justify-self: center;
 }
 
-// The ring's read-out under each fovea. It keeps its row, so nothing moves when the text comes and goes.
-.ring-row {
-  block-size: var(--h-caption);
-  font: var(--fs-label)/var(--h-caption) var(--font-mono);
+// The ring's read-out, in the title row of its fovea.
+.ring-status {
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-muted);
+  font: var(--fs-label)/var(--h-caption) var(--font-mono);
   &.ok { color: var(--text-bright); }
   &.warn { color: var(--warn); }
 }
@@ -1297,9 +1288,9 @@ const statusR = computed(() => ringStatus("R"));
     :deep(.button-label) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   }
   .scan-status, .vergence-status {
-    block-size: 28px;
+    block-size: calc(2 * var(--h-table-row));
     font-size: var(--fs-label);
-    line-height: 14px;
+    line-height: var(--h-table-row);
     display: flex;
     gap: var(--sp-4);
     // First, where no change of the text moves it.
@@ -1310,7 +1301,7 @@ const statusR = computed(() => ringStatus("R"));
   .failed {
     flex: none;
     display: grid;
-    grid: repeat(2, 14px) / auto-flow max-content;
+    grid: repeat(2, var(--h-table-row)) / auto-flow max-content;
     column-gap: var(--sp-8);
     margin-inline-end: var(--sp-8);
     color: var(--danger-text);
@@ -1400,29 +1391,41 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 .join-profiles { z-index: 1; }
 
 // The drawer: a decoder an eye, and the scans between them.
-.control-grid {
+.control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
+.decoder-column { flex: 0 0 var(--w-decoder); }
+.pattern-section { flex: 1 1 0; }
+.scan-profiles { display: flex; gap: var(--sp-4); }
+.scan-profile {
+  flex: 1 1 0;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr) 216px;
-  > * + * { border-inline-start: 1px solid var(--border); }
+  align-content: start;
+  gap: var(--sp-4);
+  min-inline-size: 0;
+  // Room for two sliders beside the scope.
+  &.snake { flex-basis: min(2 * var(--w-slider-min) + var(--w-scope) + 2 * var(--sp-4), 56%); flex-grow: .4; }
 }
-.scan-profiles { display: grid; grid-template-columns: minmax(0, 1fr) var(--h-control) minmax(0, 1fr); gap: var(--sp-4); }
-.scan-profile { display: grid; align-content: start; gap: var(--sp-4); min-inline-size: 0; }
-.scan-profile:first-child { grid-column: 1; }
-.scan-profile:nth-child(2) { grid-column: 3; grid-row: 1; }
-.unavailable { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+.scan-profile:first-child { order: -1; }
+.scan-profile:nth-child(2) { order: 1; }
+.scan-divider { flex: none; }
 .actions { margin-inline-start: auto; }
 @media (max-width: 1000px) {
-  .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pattern-section { grid-column: 1 / -1; grid-row: 1; }
+  .control-grid { flex-wrap: wrap; }
+  .pattern-section { flex-basis: 100%; order: -1; }
+  .decoder-column { flex: 1; }
 }
 
 .dofs { display: grid; gap: var(--sp-2); }
 .vergence-dialog {
   position: fixed;
-  inset: calc(100vh - var(--page-height) + var(--sp-8)) var(--sp-8) auto auto;
-  margin: 0;
-  inline-size: 256px;
+  // At the bottom, over the gains: the pictures it is set by stay in sight, and so do Start and Stop.
+  inset: auto 0 var(--sp-8);
+  z-index: 13; // over the drawer
+  margin: 0 auto;
+  inline-size: min(100vw - 2 * var(--sp-8), 2 * (var(--w-slider) + 2 * var(--sp-8)));
   max-block-size: 85vh;
+  &[open] { display: flex; }
+  > * { flex: 1 1 0; }
+  > * + * { border-inline-start: 1px solid var(--border); }
   overflow-y: auto;
   padding: 0;
   border: 1px solid var(--border);

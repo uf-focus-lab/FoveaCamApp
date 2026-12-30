@@ -52,6 +52,13 @@
     --w-label: 80px;     /* 12 characters */
     --w-select: 100px;   /* who sets the value */
     --w-choice: 112px;
+    --w-number: 64px;
+    --w-short: 48px;
+    --w-slider-min: 160px;
+    --w-picture-min: 160px;
+    --w-side: 280px;
+    --w-scope: 188px;
+    --w-decoder: 216px;
     --w-slider: 240px;   /* at most; 160 at least */
 
     /* ---- Shape ---------------------------------------------------------- */

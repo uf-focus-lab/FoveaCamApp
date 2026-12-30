@@ -40,7 +40,7 @@ defineProps<{ open: boolean }>();
 
 .edge-button {
   cursor: pointer;
-  inline-size: 36px;
+  inline-size: var(--w-short);
   block-size: var(--h-caption);
   border-radius: var(--radius) var(--radius) 0 0;
   background: color-mix(in srgb, var(--bg-chrome) 40%, transparent);

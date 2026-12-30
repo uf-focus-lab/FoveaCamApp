@@ -101,10 +101,15 @@ const frequencyHint = computed(() => {
 /* What is asked for, and beside it what is flown. */
 .scan-pattern { container-type: inline-size; min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); }
 .settings, .outcome { display: grid; align-content: start; gap: var(--sp-4); min-inline-size: 0; }
-.settings { flex: 8 1 280px; }
-.outcome { grid-template-columns: minmax(0, 188px); flex: 1 1 174px; }
-.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.settings { flex: 8 1 var(--w-side); }
+.outcome { grid-template-columns: minmax(0, var(--w-scope)); flex: 1 1 var(--w-slider-min); }
+.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: var(--sp-2) var(--sp-4); }
 .direction-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
+@container (inline-size < 280px) {
+  .parameters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .direction-options { order: 1; }
+  .direction-row > :nth-child(2) { order: 2; }
+}
 .check-row { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; }
 .direction-options { margin-inline-start: auto; }
 .frequency-value { font-variant-numeric: tabular-nums; }
@@ -112,7 +117,7 @@ const frequencyHint = computed(() => {
 /* Each number under its label; one glyph slot ends the row. */
 .flight-row {
   display: grid; grid-template-columns: repeat(4, max-content) 12px; justify-content: space-between; column-gap: var(--sp-4);
-  font-size: var(--fs-label); line-height: 14px; white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums;
+  font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums;
   .flown { display: contents; }
   :deep(b) { display: block; }
   :deep(.state-glyph:not(.short-mark)) { grid-area: 1 / 5; align-self: end; }

@@ -24,7 +24,7 @@ import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
-import { distanceToVerge } from "@lib/stereo";
+import { distanceToVerge, vergeToVergence } from "@lib/stereo";
 import { refusalOf } from "@lib/mirror-refusal";
 import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
@@ -181,6 +181,8 @@ const pidRef = (dof: Dof) => useLocalEcho(
   { same: (a, b) => Math.abs(a - b) < 1e-6, settleMs: 1000 },
 );
 const pidVerge = pidRef("verge");
+const commandedVergence = computed(() => degrees(vergeToVergence(pidVerge.value)));
+const VERGE_TITLE = "Convergence control, the square root of baseline over distance (no unit; 0 is parallel), and the angle between the mirrors that it commands";
 const pidPanX = pidRef("panX");
 const pidPanY = pidRef("panY");
 const pidVshift = pidRef("v_shift");
@@ -363,10 +365,10 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         </template>
       </StreamView>
       <div class="report">
-        <span>Vergence</span>
-        <span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span>
-        <span>Depth</span>
-        <span class="value depth">{{ depthText }} m</span>
+        <span class="name">Vergence</span>
+        <span class="value" title="Vergence">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span>
+        <span class="name">Depth</span>
+        <span class="value depth" title="Depth">{{ depthText }} m</span>
         <div class="state">
           <!-- A halt stands in the title row of both eyes. -->
           <StateGlyph :class="{ hidden: !mark || halted }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
@@ -448,53 +450,50 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         </RangeSlider>
       </ClaimBadge>
     </UiPanel>
-    <div>
-      <UiPanel title="Display">
-        <UiRow
-          label="Zoom Ratio"
-          :title="
-            state.zoom > 0
-              ? 'Explicit zoom drives both the sliced-view crop and the ' +
-                'template-match magnification (takes priority over ' +
-                'the per-triple override and the measured value)'
-              : triple_override !== null
-                ? `Auto — using this triple's stored zoom override ` +
-                  `(${triple_override.toFixed(2)}x); set a value here to override it`
-                : telemetry.match_magnification !== null
-                  ? `Auto — using the calibration-measured magnification ` +
-                    `(${telemetry.match_magnification.toFixed(2)}x); set a value to override`
-                  : 'Auto — no override or calibrated magnification available (falls back to 1); set a value'
-          "
-        >
-          <!-- Auto hint expands to the LEFT; the input stays anchored so
-               toggling zoom 0↔value never reflows a neighbor. -->
-          <template #default>
-            <span
-              v-if="state.zoom === 0"
-              class="auto-hint"
-              :class="{
-                uncal: triple_override === null && telemetry.match_magnification === null,
-              }"
-              >{{ auto_hint }}</span
-            >
-            <UiNumberField v-model="state.zoom" class="zoom" label="Zoom, 0 is auto" :min="0" :max="100" :step="0.1" :digits="2" />
-          </template>
-        </UiRow>
-      </UiPanel>
-      <UiPanel title="Capture Mode">
-        <!-- The choice stays enabled: the session decides when it takes effect. -->
-        <UiSegmented
-          v-model="captureMode"
-          :options="CAPTURE_OPTIONS"
-          wide
-          :pending="capturePending"
-          label="Capture mode"
-        />
-        <UiRow label="Status">
-          <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
-        </UiRow>
-      </UiPanel>
-    </div>
+    <UiPanel title="Display">
+      <UiRow
+        label="Zoom Ratio"
+        :title="
+          state.zoom > 0
+            ? 'Explicit zoom drives both the sliced-view crop and the ' +
+              'template-match magnification (takes priority over ' +
+              'the per-triple override and the measured value)'
+            : triple_override !== null
+              ? `Auto — using this triple's stored zoom override ` +
+                `(${triple_override.toFixed(2)}x); set a value here to override it`
+              : telemetry.match_magnification !== null
+                ? `Auto — using the calibration-measured magnification ` +
+                  `(${telemetry.match_magnification.toFixed(2)}x); set a value to override`
+                : 'Auto — no override or calibrated magnification available (falls back to 1); set a value'
+        "
+      >
+        <!-- Auto hint expands to the LEFT; the input stays anchored so
+             toggling zoom 0↔value never reflows a neighbor. -->
+        <template #default>
+          <span
+            v-if="state.zoom === 0"
+            class="auto-hint"
+            :class="{
+              uncal: triple_override === null && telemetry.match_magnification === null,
+            }"
+            >{{ auto_hint }}</span
+          >
+          <UiNumberField v-model="state.zoom" label="Zoom, 0 is auto" :min="0" :max="100" :step="0.1" :digits="2" />
+        </template>
+      </UiRow>
+      <UiRow label="Capture Mode" />
+      <!-- The choice stays enabled: the session decides when it takes effect. -->
+      <UiSegmented
+        v-model="captureMode"
+        :options="CAPTURE_OPTIONS"
+        wide
+        :pending="capturePending"
+        label="Capture mode"
+      />
+      <UiRow label="Status">
+        <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
+      </UiRow>
+    </UiPanel>
     <UiPanel title="Gains" hint="Share of the measured error taken per step">
       <template #head>
         <UiButton class="actions" variant="quiet" icon="reset" :title="gainsClaim ?? 'Reset to defaults'" aria-label="Reset the gains" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))" />
@@ -535,9 +534,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           />
         </span>
       </template>
-      <RangeSlider v-model="pidVerge" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+      <RangeSlider v-model="pidVerge" :title="VERGE_TITLE" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Verge</span>
-        <span>{{ degrees(pidVerge).toFixed(2) }}&deg;</span>
+        <span>{{ pidVerge.toFixed(3) }} &middot; {{ commandedVergence.toFixed(2) }}&deg;</span>
       </RangeSlider>
       <RangeSlider v-model="pidPanX" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Pan X</span>
@@ -552,19 +551,18 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         <span>{{ degrees(pidVshift).toFixed(2) }}&deg;</span>
       </RangeSlider>
     </UiPanel>
+    <!-- On the lines of the sliders beside it. -->
     <UiPanel title="Loop">
-      <UiRow label="Status">
-        <template #value><span class="loop-status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')"><StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
+      <template #head><span class="loop-status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')"><StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
           :title="mark?.title" /><StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
           icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span></template>
-      </UiRow>
-      <UiRow label="Pan X"><template #value>{{ degrees(pidPanX).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow label="Pan Y"><template #value>{{ degrees(pidPanY).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow label="Verge"><template #value>{{ degrees(pidVerge).toFixed(4) }}&deg;</template></UiRow>
-      <UiRow label="Distance (cmd)">
+      <UiRow aligned label="Angle (cmd)" :title="`Angle between the mirrors that Verge ${pidVerge.toFixed(4)} commands; Vergence under the picture is the modelled one`"><template #value>{{ commandedVergence.toFixed(3) }}&deg;</template></UiRow>
+      <UiRow aligned label="Pan X"><template #value>{{ degrees(pidPanX).toFixed(3) }}&deg;</template></UiRow>
+      <UiRow aligned label="Pan Y"><template #value>{{ degrees(pidPanY).toFixed(3) }}&deg;</template></UiRow>
+      <UiRow aligned label="V-Shift"><template #value>{{ degrees(pidVshift).toFixed(3) }}&deg;</template></UiRow>
+      <UiRow aligned label="Distance (cmd)">
         <template #value>{{ telemetry.commanded_distance !== Infinity ? `${(telemetry.commanded_distance / 1000).toFixed(3)} m` : "∞" }}</template>
       </UiRow>
-      <UiRow label="V-Shift"><template #value>{{ degrees(pidVshift).toFixed(3) }}&deg;</template></UiRow>
     </UiPanel>
     <UiPanel title="Tracker">
       <template #head>
@@ -573,9 +571,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       <!-- Tracker engine — swaps on the fly; always shows the ACTIVE engine (spec §tracker). -->
       <UiRow label="Type"><UiSegmented v-model="state.tracker_type" :options="TRACKER_OPTIONS" label="Tracker type" /></UiRow>
       <UiRow label="Kernel" inline>
-        <UiNumberField v-model="kernel_w" class="kernel" label="Kernel width" bounded :min="8" :max="4096" :step="1" :digits="0" />
+        <UiNumberField v-model="kernel_w" label="Kernel width" bounded :min="8" :max="4096" :step="1" :digits="0" />
         <span>&times;</span>
-        <UiNumberField v-model="kernel_h" class="kernel" label="Kernel height" bounded :min="8" :max="4096" :step="1" :digits="0" />
+        <UiNumberField v-model="kernel_h" label="Kernel height" bounded :min="8" :max="4096" :step="1" :digits="0" />
       </UiRow>
       <UiRow label="Status">
         <template #value>
@@ -602,13 +600,13 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 <style scoped>
 .cameras {
   --pad-column: calc(2 * var(--sp-8) + var(--h-caption));
-  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + 2 * var(--h-row) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + var(--h-caption) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
-/* Under the pictures: numbers, and below them the state of the loop. */
+/* Under the pictures: the numbers, then the state of the loop. */
 .report {
-  display: grid;
-  grid-template-columns: auto 7ch auto minmax(0, 1fr);
-  grid-auto-rows: var(--h-row);
+  container: report / inline-size;
+  display: flex;
+  block-size: var(--h-caption);
   align-items: center;
   column-gap: var(--sp-4);
   inline-size: 100%;
@@ -618,14 +616,16 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
   white-space: nowrap;
   user-select: none;
 }
-.report .value { color: var(--text); font-size: var(--fs-title); font-variant-numeric: tabular-nums; text-align: right; }
-.state { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-4); }
+.report .value { color: var(--text); font-size: var(--fs-title); font-variant-numeric: tabular-nums; text-align: right; min-inline-size: 7ch; }
+.report .depth { min-inline-size: 8ch; }
+/* The units tell the two numbers apart. */
+@container report (inline-size < 320px) { .name { display: none; } }
+.state { flex: 1; min-inline-size: 0; margin-inline-start: var(--sp-4); display: flex; align-items: center; gap: var(--sp-4); }
 .status { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
 .override { display: grid; color: var(--warn); }
 .actions { display: flex; gap: var(--sp-2); margin-inline-start: auto; }
-.zoom { inline-size: 64px; }
-.kernel { inline-size: 48px; }
 .auto-hint { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+.loop-status { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .loop-status :deep(.state-glyph) { margin-inline-end: var(--sp-4); vertical-align: middle; }
 .hidden { visibility: hidden; }
 .muted { color: var(--text-muted); }

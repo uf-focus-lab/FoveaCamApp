@@ -36,6 +36,7 @@ import FrameCursor from "@src/components/FrameCursor.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
 import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
@@ -76,6 +77,8 @@ const cursor = shallowRef<(Rect & { buttons: number }) | null>(null);
 const is_drag = computed(() => cursor.value !== null);
 
 const setpoint_select = ref<number | null>(null);
+/** Points, or why there are none. */
+const listed = computed(() => !Array.isArray(points.output) || points.output.length > 0);
 const setpoint_hover = ref<number | null>(null);
 const setpoint = computed(() => {
   const { output } = points;
@@ -385,7 +388,7 @@ window.addEventListener("keydown", (e) => {
         />
       </StreamView>
       <div class="view-row ui-controls native-controls">
-        <UiRow label="Zoom" inline><input v-model.lazy.number="state.zoom" class="zoom" aria-label="Zoom" /></UiRow>
+        <UiRow label="Zoom" inline><UiNumberField v-model="state.zoom" label="Zoom" bounded :min="1" /></UiRow>
         <UiRow class="view-choice" label="View" inline>
           <UiSelect v-model="state.view" class="view-select" label="View" :options="VIEW_OPTIONS" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title" />
         </UiRow>
@@ -426,14 +429,6 @@ window.addEventListener("keydown", (e) => {
   <Drawer v-model="drawer_height">
     <UiPanel>
       <SetPointsEditor :points="points" />
-    </UiPanel>
-    <UiPanel>
-      <SetPointsList
-        :points="points"
-        :unit="['°', '°', Scale.millimeters]"
-        v-model:select="setpoint_select"
-        v-model:hover="setpoint_hover"
-      />
     </UiPanel>
     <UiPanel>
       <RangeSlider
@@ -500,6 +495,15 @@ window.addEventListener("keydown", (e) => {
         </RangeSlider>
       </template>
     </UiPanel>
+    <!-- Last, so that its coming and going moves no control. -->
+    <UiPanel v-if="listed">
+      <SetPointsList
+        :points="points"
+        :unit="['°', '°', Scale.millimeters]"
+        v-model:select="setpoint_select"
+        v-model:hover="setpoint_hover"
+      />
+    </UiPanel>
   </Drawer>
   <RemoteCanvasTeleport>
     <template v-if="state.remote_content === 'L+R'">
@@ -526,23 +530,10 @@ window.addEventListener("keydown", (e) => {
 .view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
 .view-choice { flex: 1; }
 .view-select { flex: 1; min-inline-size: 0; }
-.zoom {
-  box-sizing: border-box;
-  inline-size: 48px;
-  block-size: var(--h-control);
-  padding: 0 var(--sp-6);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--radius);
-  background: var(--ui-bg);
-  color: inherit;
-  font: inherit;
-  text-align: right;
-}
-.zoom:focus-visible { outline: 2px solid var(--ui-focus); }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 .shots { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
-.remote { inline-size: 112px; }
+.remote { inline-size: var(--w-choice); }
 .muted { color: var(--text-muted); }
 .warn { color: var(--warn); }
 .fault { color: var(--danger-text); }

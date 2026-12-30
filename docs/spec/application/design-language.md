@@ -198,7 +198,8 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-6` | text to the edge of its own control |
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
-| `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, the slider at most (160 at least) |
+| `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, a number, the slider at most |
+| `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160, `--w-scope` 188, `--w-decoder` 216, `--w-side` 280 px | a small box; the least width of a slider and of a picture; the scan scope, a decoder's column, a side panel |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
@@ -206,7 +207,9 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 
 A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
 
-`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius or font size, and on a page that sizes or restyles a control of `app/src/ui`. Files that were built before these values are counted in `scripts/spacing-debt.json`, where a number may only fall; the survey below describes them.
+`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a multiple of a step above 12 px as spacing, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. Sizes under 20 px are marks, sizes in `ch` count characters, and the plots and pictures listed in the script have their own sizes. Files that were built before these values are counted in `scripts/spacing-debt.json`, where a number may only fall; the survey below describes them.
+
+In a drawer every row, a panel's title and a read-out included, stands on one 24 px pitch, and a drawer is as high as its controls: a text box or a list in it takes the height that they set.
 
 - **Unit soup, but with a dominant idiom:** horizontal rhythm is overwhelmingly `ch`
   (monospace-column-aware — `0.5ch`, `1ch`, `0.8ch` for gaps/padding), vertical rhythm is

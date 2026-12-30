@@ -566,8 +566,8 @@ function captureMetrics() {
   const canvases = [...document.querySelectorAll(inspectSide ? ".frozen-frame canvas" : ".cameras .stream canvas")];
   const painted = canvases.length >= (inspectSide ? 1 : 3)
     && canvases.every(canvas => canvas.width && canvas.height && pixelOf(canvas)[3]);
-  const sections = [...document.querySelectorAll(".decoder-column")];
-  if (!painted || (ui.drawerHeight > 0 && !inspectSide && sections.length < 2)) {
+  const sections = ["L", "R"].map((eye) => document.querySelector(`.decoder-column[aria-label="${eye} decoder"]`));
+  if (!painted || (ui.drawerHeight > 0 && !inspectSide && !document.querySelector(".control-grid"))) {
     setTimeout(captureMetrics, 20);
     return;
   }

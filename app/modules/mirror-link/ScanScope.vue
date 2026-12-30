@@ -11,8 +11,11 @@ const props = defineProps<{ state: ScanProfile; scope?: ScanScopeTelemetry | nul
 const emit = defineEmits<{ patch: [ScopePatch] }>();
 const svg = shallowRef<SVGSVGElement | null>(null);
 const drawn = new ElementSize(svg);
-/** The labels stay 10 px high at any width of the drawing. */
-const labelSize = computed(() => 10 * 360 / (drawn.width || 360));
+/** Drawing units of the plot with its ticks, and of the five digits left of it. The labels stay 10 px
+ *  high at any width, so in a narrow drawing they take more of its units. */
+const LABEL_PX = 10, PLOT = 331, DIGITS_PX = 5 * .6 * LABEL_PX;
+const viewWidth = computed(() => Math.max(360, PLOT / (1 - DIGITS_PX / Math.max(drawn.width || 360, 2 * DIGITS_PX))));
+const labelSize = computed(() => LABEL_PX * viewWidth.value / (drawn.width || 360));
 const clipId = `scope-plot-${getCurrentInstance()!.uid}`;
 const dragging = ref(false);
 const activeHandle = ref<string | null>(null);
@@ -55,7 +58,7 @@ function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
 }
 function move(e: PointerEvent) {
   if (!held || e.pointerId !== held.pointer || !held.width) return;
-  const patch = scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep);
+  const patch = scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * viewWidth.value / 308 * 2 * held.period, held.sweep);
   requested.value = movedMarkers(held.markers, held.profile, patch, held.sweep);
   reshape.push(patch);
 }
@@ -78,7 +81,7 @@ onUnmounted(() => stop());
 </script>
 <template>
   <div class="scope" :class="{ dragging, readonly }">
-    <svg ref="svg" viewBox="0 0 360 137" :style="{ '--label-size': `${labelSize}px` }" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
+    <svg ref="svg" :viewBox="`${360 - viewWidth} 0 ${viewWidth} 137`" :style="{ '--label-size': `${labelSize}px` }" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
       <defs><clipPath :id="clipId"><rect x="34" y="10" width="308" height="108" /></clipPath></defs>
       <path d="M37 5h8" class="trace trace-x" /><text x="48" y="8">X°</text>
       <g :transform="`translate(${10 + 1.4 * labelSize} 0)`"><path d="M37 5h8" class="trace trace-y" /><text x="48" y="8">Y°</text></g>

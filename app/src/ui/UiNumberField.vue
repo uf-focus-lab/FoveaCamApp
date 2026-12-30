@@ -11,9 +11,12 @@ const props = defineProps<{
   initialDraft?: string;
   label: string;
   min: number;
-  max: number;
-  digits: number;
-  step: number;
+  /** Without it any number from `min` up is taken. */
+  max?: number;
+  /** Without them a number is kept and shown as it was typed. */
+  digits?: number;
+  /** Without it the arrow keys do nothing. */
+  step?: number;
   wrap?: boolean;
   disabled?: boolean;
   readonly?: boolean;
@@ -50,21 +53,25 @@ function inSourceUnit(value: number) {
   return isAngleUnit(source) && isAngleUnit(target) ? convertAngle(value, target, source) : value;
 }
 
+const topMax = computed(() => props.max ?? Infinity);
+const rounded = (value: number) => props.digits === undefined ? value : round(value, props.digits);
+const fixed = (value: number, digits?: number) => digits === undefined ? String(value) : value.toFixed(digits);
+
 const min = computed(() => inDisplayUnit(props.min));
-const sourceMax = computed(() => props.wrap
-  ? (Math.ceil(props.max * 10 ** props.digits) - 1) / 10 ** props.digits
-  : props.max);
+const sourceMax = computed(() => props.wrap && props.digits !== undefined
+  ? (Math.ceil(topMax.value * 10 ** props.digits) - 1) / 10 ** props.digits
+  : topMax.value);
 const displayMax = computed(() => inDisplayUnit(sourceMax.value));
 const displayDigits = computed(() => {
   const source = sourceUnit.value;
   const target = unit.value;
-  return isAngleUnit(source) && isAngleUnit(target) ? angleDisplayDigits(props.digits, source, target) : props.digits;
+  return props.digits !== undefined && isAngleUnit(source) && isAngleUnit(target) ? angleDisplayDigits(props.digits, source, target) : props.digits;
 });
 const valueCapacity = computed(() => {
-  const bounds = [props.min, props.max];
+  const bounds = [props.min, topMax.value].filter(Number.isFinite);
   const source = sourceUnit.value;
-  const lengths = bounds.map(value => value.toFixed(props.digits).length);
-  if (props.swappableUnit && isAngleUnit(source)) {
+  const lengths = bounds.map(value => fixed(value, props.digits).length);
+  if (props.swappableUnit && props.digits !== undefined && isAngleUnit(source)) {
     const target = otherAngleUnit(source);
     const digits = angleDisplayDigits(props.digits, source, target);
     lengths.push(...bounds.map(value => convertAngle(value, source, target).toFixed(digits).length));
@@ -77,11 +84,11 @@ function format(value: number) {
 }
 
 function numeral(value: number) {
-  return clamp(value, min.value, displayMax.value).toFixed(displayDigits.value);
+  return fixed(clamp(value, min.value, displayMax.value), displayDigits.value);
 }
 
 const displayedModel = computed(() => props.showOutOfRange
-  ? props.modelValue.toFixed(displayDigits.value) : format(props.modelValue));
+  ? fixed(props.modelValue, displayDigits.value) : format(props.modelValue));
 const isEdited = computed(() => draft.value !== displayedModel.value);
 const valueText = computed(() => !displayedModel.value ? props.placeholder : unit.value ? `${displayedModel.value} ${unit.value}` : displayedModel.value);
 
@@ -97,7 +104,7 @@ function validate(next: number | undefined) {
   const upper = converted ? Math.max(displayMax.value, Number(numeral(displayMax.value))) : displayMax.value;
   if (next < lower || next > upper) {
     const suffix = unit.value ? ` ${unit.value}` : '';
-    return `Use ${numeral(min.value)}–${numeral(displayMax.value)}${suffix}.`;
+    return displayMax.value === Infinity ? `Use ${numeral(min.value)}${suffix} or more.` : `Use ${numeral(min.value)}–${numeral(displayMax.value)}${suffix}.`;
   }
   return '';
 }
@@ -117,7 +124,7 @@ function input() {
   if (!props.live || editingDisabled.value) return;
   const next = parseDecimal(draft.value);
   if (next === undefined || validate(next)) return;
-  const value = inDisplayUnit(clamp(round(inSourceUnit(next), props.digits), props.min, sourceMax.value));
+  const value = inDisplayUnit(clamp(rounded(inSourceUnit(next)), props.min, sourceMax.value));
   // A draft finer than `digits` shows what the model took, so the field never shows a value it did not emit.
   if (Number(format(value)) !== next) draft.value = format(value);
   if (value === props.modelValue) return;
@@ -143,10 +150,10 @@ function commit() {
 }
 
 function update(next: number) {
-  const bounded = props.wrap
+  const bounded = props.wrap && props.digits !== undefined
     ? wrap(round(next, props.digits), props.min, round(sourceMax.value + 10 ** -props.digits, props.digits))
-    : clamp(next, props.min, props.max);
-  accept(inDisplayUnit(clamp(round(bounded, props.digits), props.min, sourceMax.value)));
+    : clamp(next, props.min, topMax.value);
+  accept(inDisplayUnit(clamp(rounded(bounded), props.min, sourceMax.value)));
 }
 
 function accept(value: number) {
@@ -170,11 +177,12 @@ function swapUnit() {
 function keydown(event: KeyboardEvent) {
   if (editingDisabled.value) return;
   if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-    const delta = arrowDelta(event, props.step, 10 ** -props.digits)!;
+    if (props.step === undefined) return;
+    const delta = arrowDelta(event, props.step, props.digits === undefined ? props.step : 10 ** -props.digits)!;
     const value = isEdited.value ? parseDecimal(draft.value) : undefined;
     const base = value !== undefined && !validate(value) ? value : props.modelValue;
     event.preventDefault();
-    update(round(inSourceUnit(base), props.digits) + delta);
+    update(rounded(inSourceUnit(base)) + delta);
   } else if (event.key === 'Enter') {
     event.preventDefault();
     commit();
@@ -186,7 +194,7 @@ function keydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="number" :data-variant="variant" :data-invalid="!!error" :data-disabled="disabled" :data-readonly="readonly"
+  <div class="number ui-number" :data-variant="variant" :data-invalid="!!error" :data-disabled="disabled" :data-readonly="readonly"
     :style="variant === 'invisible' ? { '--ui-field-value-capacity': valueCapacity } : undefined">
     <div class="well">
       <UiFieldValidation :id="uid" :message="error" :invalid="Boolean(error)" />
@@ -202,7 +210,7 @@ function keydown(event: KeyboardEvent) {
         :aria-label="label"
         :aria-valuenow="modelValue"
         :aria-valuemin="min"
-        :aria-valuemax="displayMax"
+        :aria-valuemax="displayMax === Infinity ? undefined : displayMax"
         :aria-valuetext="valueText"
         :aria-invalid="!!error"
         :aria-describedby="error ? uid : undefined"

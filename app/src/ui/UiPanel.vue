@@ -27,7 +27,7 @@ defineProps<{ title?: string; /** What the title says when hovered. */ hint?: st
   display: flex;
   align-items: center;
   gap: var(--sp-8);
-  block-size: var(--h-caption);
+  block-size: var(--panel-head, var(--h-caption));
 }
 h3 { margin: 0; font-size: var(--fs-title); font-weight: 600; white-space: nowrap; }
 </style>

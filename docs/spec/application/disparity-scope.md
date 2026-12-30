@@ -174,7 +174,8 @@ Also `Vergence.h`, a pure law. It integrates what the two eyes share and builds 
 about the ray to the target, rather than steering four angles that noise lets drift apart.
 
 - **DOF.** `pan` = common-mode ray correction x/y (rad); `verge` = inverse-√depth
-  parameter (0 ⇒ ∞); `v_shift` = vertical half-shift between the foveas (rad).
+  parameter, without a unit (0 ⇒ ∞), which commands the angle `2·atan(verge²/2)` between the eyes; the
+  drawer shows both; `v_shift` = vertical half-shift between the foveas (rad).
 - **Error decomposition** (`dL = aT − aL`, `dR = aT − aR`): `pan = (dL+dR)/2`;
   `verge = aR.x − aL.x = 2b(1/Z − 1/z)`; `v_shift = (aR.y − aL.y)/2`. The `v_shift`
   sign is opposite the common-vertical (`pan.y`) one: `v_shift` drives the foveas in

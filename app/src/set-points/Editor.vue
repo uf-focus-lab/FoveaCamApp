@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SetPoints from "@src/set-points";
+import UiTextArea from "@src/ui/UiTextArea.vue";
 import { computed } from "vue";
 const props = defineProps<{
   points: SetPoints;
@@ -10,24 +11,5 @@ const error = computed(() =>
 </script>
 
 <template>
-  <textarea v-model="points.raw" :class="{ error }" rows="7" aria-label="Set points, one a line"></textarea>
+  <UiTextArea v-model="points.raw" :invalid="!!error" label="Set points, one a line" />
 </template>
-
-<style scoped>
-textarea {
-  display: block;
-  flex: auto;
-  box-sizing: border-box;
-  inline-size: 100%;
-  padding: var(--sp-4);
-  color: inherit;
-  font: var(--fs-body)/var(--h-row) var(--font-mono);
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  resize: none;
-}
-textarea:focus { outline: 2px solid var(--accent-bright); }
-textarea.error { outline: 2px solid var(--danger-text); }
-textarea.error:focus { outline-color: var(--warn); }
-</style>

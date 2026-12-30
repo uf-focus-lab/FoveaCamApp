@@ -65,6 +65,8 @@
 @media (prefers-reduced-motion: reduce) {
   .ui-controls .ui-spinner { animation: none; }
 }
+/* A control in a title or caption, over a picture or in a row of a table. */
+.ui-controls .ui-small { --ui-control-height: var(--h-caption); }
 .ui-controls .ui-toggle { padding: 0 1px; }
 .ui-controls .ui-toggle-track {
   width: 31px;
@@ -129,6 +131,8 @@
 .ui-controls .ui-segmented button.is-selected:focus-visible {
   outline-color: var(--ui-bg);
 }
+.ui-controls .ui-toggle.ui-small .ui-toggle-track { width: 24px; height: 13px; padding: 1px; }
+.ui-controls .ui-toggle.ui-small .ui-toggle-track span { width: 9px; height: 9px; }
 @media (forced-colors: active) {
   .ui-controls .ui-segmented button.is-selected {
     forced-color-adjust: none;

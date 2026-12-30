@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSliderEntry, readoutWidth, stepDigits } from "@src/ui/slider-step";
+import { arrowHint, parseSliderEntry, readoutWidth, stepDigits } from "@src/ui/slider-step";
 
 describe("editable slider entry", () => {
   it("parses, rounds to the readout and clamps to the bounds", () => {
@@ -20,6 +20,12 @@ describe("editable slider entry", () => {
   it("reserves room for the widest readout", () => {
     expect(readoutWidth(-25, 25, 1)).toBe(5);
     expect(readoutWidth(1, 64, 0)).toBe(2);
+  });
+
+  it("names the arrow steps down to the last digit shown", () => {
+    expect(arrowHint(100, 0)).toBe("Arrow keys step 100, Shift 10, Shift+Alt 1");
+    expect(arrowHint(1, 0)).toBe("Arrow keys step 1");
+    expect(arrowHint(0.1, 2)).toBe("Arrow keys step 0.1, Shift 0.01");
   });
 
   it("derives the readout digits from the step", () => {

@@ -81,5 +81,13 @@ export function readoutWidth(min: number, max: number, digits: number): number {
   return Math.max(min.toFixed(digits).length, max.toFixed(digits).length);
 }
 
-/** How a slider shows and edits a value whose units are not those of its track. */
-export type SliderEntry = { readout: string; value: number; units: string; commit: (value: number) => void };
+/** The arrow steps of a slider, from the coarsest to the finest that its digits show. */
+export function arrowHint(step: number, digits: number): string {
+  const steps = ["", "Shift ", "Shift+Alt "].map((keys, i) => ({ keys, step: sliderStep(step, 10 ** -i, digits) }));
+  return "Arrow keys step " + steps.filter((each, i) => !i || each.step < steps[i - 1].step).map((each) => each.keys + each.step).join(", ");
+}
+
+/** How a slider shows and edits a value that its track does not hold as it is. */
+export type SliderEntry = { readout: string; value: number; units: string; commit: (value: number) => void;
+  /** The value has the units of the track, so an arrow key's step can be named. */ trackUnits?: boolean;
+  /** Why a typed value is not taken: the editor stays open and marked. */ refuse?: (value: number) => string | undefined };

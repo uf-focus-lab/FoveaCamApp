@@ -131,8 +131,14 @@ function activate(e: MouseEvent) {
 .drawer-button.grab-area { position: static; flex: none; transform: none; }
 .drawer-scroll { min-block-size: 0; overflow: auto; }
 /* Columns side by side from the left, a line between them. `drawer-fill` takes a row of its own. */
-.drawer-content { display: flex; flex-wrap: wrap; }
-.drawer-content > :deep(*) { flex: 1 1 calc(160px + 2 * var(--sp-8)); min-inline-size: 0; max-inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
+.drawer-content {
+  /* Every row of every column on one pitch. */
+  --panel-head: var(--h-control);
+  --readout-row: var(--h-control);
+  display: flex;
+  flex-wrap: wrap;
+}
+.drawer-content > :deep(*) { flex: 1 1 calc(var(--w-slider-min) + 2 * var(--sp-8)); min-inline-size: 0; max-inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
 .drawer-content > :deep(.drawer-fill) { flex-basis: 100%; max-inline-size: none; }
 .drawer-content > :deep(* + *) { border-inline-start: 1px solid var(--border); }
 </style>

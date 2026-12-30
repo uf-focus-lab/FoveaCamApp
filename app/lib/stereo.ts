@@ -104,6 +104,11 @@ export function vergeToDistance(verge: number, baseline: number) {
   return verge > 0 ? baseline / (verge * verge) : Infinity;
 }
 
+/** The angle (rad) between the mirrors that a verge commands: `2·atan(baseline / 2z)` at its distance `z`. */
+export function vergeToVergence(verge: number) {
+  return verge > 0 ? 2 * Math.atan((verge * verge) / 2) : 0;
+}
+
 /**
  * Realized convergence distance from the two foveas' actual horizontal pointing
  * angles (triangulation). This is the distance the mirrors are *currently* fixated

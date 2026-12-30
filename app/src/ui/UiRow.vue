@@ -18,10 +18,10 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
   align-items: center;
   gap: var(--sp-4);
   min-inline-size: 0;
-  max-inline-size: calc(var(--w-label) + var(--w-select) + var(--w-slider) + 2 * var(--sp-4));
+  max-inline-size: var(--row-max, calc(var(--w-label) + var(--w-select) + var(--w-slider) + 2 * var(--sp-4)));
   block-size: var(--h-control);
 }
-.ui-row--readout:not(.ui-row--aligned) { block-size: var(--h-row); }
+.ui-row--readout:not(.ui-row--aligned) { block-size: var(--readout-row, var(--h-row)); }
 /* Its digits end where those inside a slider do. */
 .ui-row--aligned { padding-inline-end: var(--sp-6); }
 .ui-row-label {
@@ -45,6 +45,7 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
   min-inline-size: 0;
 }
 .ui-row-control :slotted(.ui-select) { inline-size: var(--w-choice); }
+.ui-row-control :slotted(.ui-number) { flex: 0 1 var(--w-number); }
 .ui-row-value {
   flex: none;
   margin-inline-start: auto;

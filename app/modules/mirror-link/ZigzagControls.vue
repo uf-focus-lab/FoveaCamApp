@@ -125,7 +125,7 @@ const axes = [
 
 <style scoped>
 .controls { display: grid; gap: var(--sp-4); }
-.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: var(--sp-2) var(--sp-4); }
 .frame-timing, .option { font-size: var(--fs-label); white-space: nowrap; }
 .frame-timing { min-inline-size: 23ch; font-variant-numeric: tabular-nums; }
 .option { display: flex; align-items: center; gap: var(--sp-4); }

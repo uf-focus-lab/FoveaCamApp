@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
 import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
-import { arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, type SliderEntry } from "./slider-step";
+import { arrowHint, arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, type SliderEntry } from "./slider-step";
 
 defineOptions({ inheritAttrs: false });
 
@@ -61,9 +61,9 @@ const props = defineProps({
   unit: { type: String, default: undefined },
   /** Readout decimals; defaults to maxFractionDigits, else the step's decimals. */
   digits: { type: Number, default: undefined },
-  /** Double-click the readout, press Enter, or type a number to edit in place. */
+  /** Click the readout, press Enter, or type a number to edit in place. */
   editable: { type: Boolean, default: false },
-  /** For a track in other units than its value (a logarithmic one): the text at the right, and what a click on it edits. */
+  /** For a track in other units than its value (a logarithmic one): the text at the right, and what editing it sets. */
   entry: { type: Object as PropType<SliderEntry>, default: undefined },
 });
 const emit = defineEmits(["update:modelValue", "reset"]);
@@ -81,6 +81,9 @@ const entryText = computed(() => props.entry ? String(Number(props.entry.value.t
 const readoutChars = computed(() => props.entry ? props.entry.readout.length : readoutWidth(props.min, props.max, readoutDigits.value));
 
 const draft = ref<string | null>(null);
+/** Why the typed value was not taken, until it is edited again. */
+const refusal = ref<string>();
+watch(draft, () => { refusal.value = undefined; });
 const editor = useTemplateRef<HTMLInputElement>("editor");
 
 function startEdit(initial?: string) {
@@ -93,19 +96,21 @@ function startEdit(initial?: string) {
   });
 }
 
-function finishEdit(commit: boolean) {
+/** A blur commits too, and leaves the focus where it goes: Tab takes one press. */
+function finishEdit(commit: boolean, refocus = true) {
   if (draft.value === null) return;
-  if (props.entry) {
-    const typed = Number(draft.value);
-    if (commit && draft.value.trim() && Number.isFinite(typed)) props.entry.commit(typed);
-    draft.value = null;
-    element.value?.focus({ preventScroll: true });
-    return;
-  }
-  const value = commit ? parseSliderEntry(draft.value, props.min, props.max, readoutDigits.value, props.clamp) : null;
+  const text = draft.value;
+  const typed = text.trim() ? Number(text) : NaN;
+  refusal.value = commit && Number.isFinite(typed) ? props.entry?.refuse?.(typed) : undefined;
+  if (refusal.value) return;
   draft.value = null;
-  if (value !== null) emit("update:modelValue", value);
-  element.value?.focus({ preventScroll: true });
+  if (commit && props.entry) {
+    if (Number.isFinite(typed)) props.entry.commit(typed);
+  } else if (commit) {
+    const value = parseSliderEntry(text, props.min, props.max, readoutDigits.value, props.clamp);
+    if (value !== null) emit("update:modelValue", value);
+  }
+  if (refocus) element.value?.focus({ preventScroll: true });
 }
 
 function editorKeydown(e: KeyboardEvent) {
@@ -116,11 +121,8 @@ function editorKeydown(e: KeyboardEvent) {
   e.preventDefault();
 }
 
-function focusReadout(e: PointerEvent) {
-  if (!canEdit.value) return;
-  e.stopPropagation();
-  focusFromPointer(e);
-}
+const editHint = computed(() => !canEdit.value ? undefined
+  : ["Click to type an exact value", (!props.entry || props.entry.trackUnits) && arrowHint(props.step, readoutDigits.value)].filter(Boolean).join("\n"));
 
 const trackWidth = ref(0);
 watch([element, () => props.tickMarks !== "none" || !!props.detents?.length], ([el, marked], _, onCleanup) => {
@@ -200,6 +202,9 @@ const dragging = ref(false);
 const pointerFocused = ref(false);
 const keyboardActive = ref(false);
 let activePointer: number | undefined;
+/** Where a press on the readout began, until it moves: then it drags, else it edits. */
+let pressedAt: { x: number; y: number } | undefined;
+const DRAG_PX = 3;
 const slide = frameLatest((value: number) => emit("update:modelValue", value));
 
 function updateFromPointer(e: PointerEvent) {
@@ -218,17 +223,26 @@ function trackMove(e: PointerEvent) {
     endDrag();
     return;
   }
+  if (pressedAt) {
+    if (Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) < DRAG_PX) return;
+    pressedAt = undefined;
+    dragging.value = true;
+  }
   updateFromPointer(e);
 }
 
 function trackEnd(e: PointerEvent) {
-  if (e.pointerId === activePointer) endDrag();
+  if (e.pointerId !== activePointer) return;
+  const edits = !!pressedAt && e.type === "pointerup";
+  endDrag();
+  if (edits) startEdit();
 }
 
 function endDrag() {
   if (activePointer === undefined) return;
   const pointer = activePointer;
   activePointer = undefined;
+  pressedAt = undefined;
   const el = element.value;
   if (el?.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
   dragging.value = false;
@@ -252,13 +266,14 @@ function track(e: PointerEvent) {
   if (draft.value !== null) return;
   if (activePointer !== undefined || !focusFromPointer(e)) return;
   activePointer = e.pointerId;
-  dragging.value = true;
+  if (canEdit.value && e.target instanceof Element && e.target.closest(".edit-target")) pressedAt = { x: e.clientX, y: e.clientY };
+  else dragging.value = true;
   if (e.isTrusted) element.value?.setPointerCapture(e.pointerId);
   window.addEventListener("pointermove", trackMove);
   window.addEventListener("pointerup", trackEnd);
   window.addEventListener("pointercancel", trackEnd);
   window.addEventListener("blur", endDrag);
-  updateFromPointer(e);
+  if (!pressedAt) updateFromPointer(e);
 }
 
 function blur(e: FocusEvent) {
@@ -357,12 +372,13 @@ function handleKeydown(e: KeyboardEvent) {
         <slot>
           <span v-if="label !== undefined || entry" class="label">{{ label }}</span>
           <span v-if="label !== undefined || entry" class="readout" :class="{ 'edit-target': canEdit }"
-            :title="entry && canEdit ? 'Click to type an exact value' : undefined"
-            :style="{ minWidth: readoutChars + 'ch' }" @pointerdown="focusReadout" @click="entry && draft === null && startEdit()" @dblclick="startEdit()">
+            :title="editHint"
+            :style="{ minWidth: readoutChars + 'ch' }">
             <input v-if="draft !== null" ref="editor" v-model="draft" class="editor" inputmode="decimal"
               :aria-label="entry ? `${attrs['aria-label'] ?? label} exact value in ${entry.units}` : label"
-              :title="entry && `Exact value in ${entry.units}; Enter commits, Esc cancels`" :style="{ width: readoutChars + 'ch' }"
-              @keydown="editorKeydown" @blur="finishEdit(true)" @pointerdown.stop @dblclick.stop />
+              :class="{ 'ui-refused': refusal }" :aria-invalid="refusal ? true : undefined"
+              :title="refusal ?? (entry && `Exact value in ${entry.units}; Enter commits, Esc cancels`)" :style="{ width: readoutChars + 'ch' }"
+              @keydown="editorKeydown" @blur="finishEdit(true, false)" @pointerdown.stop />
             <template v-else>{{ readout }}</template><span v-if="unit" class="unit">{{ unit }}</span>
           </span>
         </slot>
@@ -542,7 +558,6 @@ function handleKeydown(e: KeyboardEvent) {
     block-size: 100%;
     align-items: center;
     pointer-events: auto;
-    cursor: text;
   }
   .unit { opacity: .7; }
   .editor {

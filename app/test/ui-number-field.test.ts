@@ -68,3 +68,16 @@ it("titles a toggle with its label unless given a title", async () => {
   expect(await title({})).toBe("Rectify");
   expect(await title({ title: "Unavailable" })).toBe("Unavailable");
 });
+
+it("keeps a number as typed when it has no digits, and has no bound that it was not given", async () => {
+  const f = await field({ bounded: true, min: 1, max: undefined, digits: undefined, step: undefined }, 9);
+  expect(f.text).toBe("9");
+  f.type("250.125");
+  await f.key("Enter");
+  expect(f.model.value).toBe(250.125);
+  await f.key("ArrowUp");
+  expect(f.model.value).toBe(250.125);
+  f.type("0.5");
+  await f.key("Enter");
+  expect(f.model.value).toBe(1);
+});

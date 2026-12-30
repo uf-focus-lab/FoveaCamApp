@@ -13,6 +13,7 @@ import {
   vergenceToDistance,
   distanceToVerge,
   vergeToDistance,
+  vergeToVergence,
   type FoveaIntrinsics,
 } from "@lib/stereo";
 
@@ -117,5 +118,16 @@ describe("vergenceToDistance (exact symmetric inverse)", () => {
       expect(realized).toBeCloseTo(z, 6);
       expect(distanceToVerge(realized, B)).toBeCloseTo(verge, 8);
     }
+  });
+});
+
+describe("vergeToVergence", () => {
+  it("is the angle between the eyes at the distance the verge commands", () => {
+    for (const verge of [0.05, 0.1834, 0.5]) {
+      const { l, r } = inverseTriangulate({ x: 0, y: 0 }, B, vergeToDistance(verge, B));
+      expect(vergeToVergence(verge)).toBeCloseTo(l.x - r.x, 12);
+    }
+    expect((vergeToVergence(0.1834) * 180) / Math.PI).toBeCloseTo(1.93, 2);
+    expect(vergeToVergence(0)).toBe(0);
   });
 });
