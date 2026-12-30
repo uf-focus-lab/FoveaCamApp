@@ -199,7 +199,7 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
 | `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, a number, the slider at most |
-| `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160, `--w-scope` 188, `--w-decoder` 216, `--w-side` 280 px | a small box; the least width of a slider and of a picture; the scan scope, a decoder's column, a side panel |
+| `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160, `--w-side` 280 px | a small box; the least width of a slider and of a picture; a side panel |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
@@ -207,7 +207,7 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 
 A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
 
-`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a multiple of a step above 12 px as spacing, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. The height of a row and a line is a token at any size; widths, squares and icons under 20 px are marks, and sizes in `ch` count characters. The script names each plot that has its own size by its selector, and the widths where a page or a container turns over. There is no list of exceptions. The survey below describes the pages before these values.
+`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a margin, padding or gap that is a sum or a multiple of steps or takes a height or a width, on a multiple of a width, on a `var(` in a media or container query, on `--fs-xs` away from the numbers of an axis, on a width token that fewer than four files use, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. The height of a row and a line is a token at any size; widths, squares and icons under 20 px are marks, and sizes in `ch` count characters. A bar that stands over a page is reserved under its own name (`--foot`, `--top`, `--bar`). The script names each plot that has its own size by its selector, and the widths where a page or a container turns over. There is no list of exceptions. The survey below describes the pages before these values.
 
 In a drawer every row, a panel's title and a read-out included, stands on one 24 px pitch, and a drawer is as high as its controls: a text box or a list in it takes the height that they set.
 
@@ -227,7 +227,7 @@ In a drawer every row, a panel's title and a read-out included, stands on one 24
   ignore it and use a plain flex `.view`.
 - **`camera-row.css`** (`app/src/layouts/`): three equal, top-aligned columns of a picture over a
   pad or a second picture, 8 px apart, as large as the page's width and height allow; the pads take the height left. A page gives only
-  what stands besides a picture and its pad (`--pad-column`) and besides two pictures (`--picture-column`), and
+  what stands besides a picture and its pad (`--pad-column`) and besides two pictures (`--picture-column`; with `--beneath: .66` a pad alone stands under every picture, and the pictures are larger for it), and
   the height of its open drawer (`--drawer`), so a drawer covers nothing. A pad is at most as wide as its picture; its
   read-outs stand in 14 px lanes.
 - **Scroll containers:** `overflow-y: scroll` (forces a track even when unneeded) appears in

@@ -11,6 +11,8 @@ import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dirname, ".."), APP = join(ROOT, "app");
 
 const SPACING = /^(margin|padding|inset)(-(top|right|bottom|left|block|inline)(-(start|end))?)?$|^((row|column)-)?gap$|^(top|right|bottom|left)$/;
+/** Where something stands over another: at the height of that. */
+const OFFSET = /^(top|right|bottom|left|inset.*)$/;
 const RADIUS = /^border-([a-z]+-)*radius$/;
 const SIZE = /^((min|max)-)?(width|height|inline-size|block-size)$|^flex(-basis)?$|^line-height$|^grid(-template|-auto)?(-rows|-columns)?$/;
 const LENGTH = /(?<![\w#.-])[-+]?((?:\d*\.)?\d+)(px|em|rem|ch|ex|lh|pt|vw|vh|vmin|vmax|cqw|cqh|cqi|cqb)\b/g;
@@ -26,13 +28,15 @@ const sized = (value, mark = MARK_PX) => lengths(value).some(({ size, unit }) =>
 const HEIGHT = /^((min|max)-)?(height|block-size)$|^line-height$|^grid(-template|-auto)-rows$/;
 const WIDTH = /(?:^|;)\s*(?:width|inline-size)\s*:\s*([^;]+)/;
 /** Where a page turns over, in px of the window: one list, so that two pages do not turn a few pixels apart. */
-const WINDOW_BREAKPOINTS = new Set([420, 900, 1000, 1100, 1280]);
+const WINDOW_BREAKPOINTS = new Set([420, 700, 900, 1000, 1100, 1280]);
 /** Where a read-out or a column no longer fits its container, in px of the container. */
 const CONTAINER_BREAKPOINTS = new Set([200, 209, 255, 270, 279, 280, 300, 320, 345, 352, 380, 520, 600, 625, 640, 700, 850, 860, 1000, 1050]);
-/** The largest step between two things, and what a multiple of a step may come to. */
-const LARGEST_STEP = 12;
-const multiple = (value) => [...value.matchAll(/([\d.]+)\s*\*\s*var\(--sp-(\d+)\)|var\(--sp-(\d+)\)\s*\*\s*([\d.]+)/g)]
-  .some(([, a, step, stepFirst, b]) => Number(a ?? b) * Number(step ?? stepFirst) > LARGEST_STEP);
+/** `n * var(--name)` or the reverse, but for the opposite of a step. */
+const times = (value, name) => [...value.matchAll(new RegExp(`([\\d.]+)\\s*\\*\\s*var\\(--${name}|var\\(--${name}[\\w-]*\\)\\s*\\*\\s*([\\d.]+)`, "g"))].some(([, a, b]) => Number(a ?? b) !== 1);
+/** A step built from other tokens: from the height or the width of something, from two steps, or a multiple of one. */
+const built = (value) => /var\(--(h|w|fs)-/.test(value) || times(value, "sp-") || /var\(--sp-\d+\)\s*[-+]\s*(-?[\d.]+\s*\*\s*)?var\(--sp-/.test(value);
+/** A number that a search and replace glued to a token. */
+const GLUED = /[\w.]var\(/;
 /** Marks at a place on a scale and the room for its numbers: their offsets are data. */
 const GEOMETRY = new Set(["app/src/ui/RangeSlider.vue", "app/src/ui/UiPosView.vue", "app/src/ui/UiDial.vue", "app/modules/calibrate-dynamics/ResponsePlot.vue", "app/modules/calibrate-dynamics/ResonanceStrip.vue"]);
 /** Plots and pictures, by their selector: their own sizes are the drawing's. */
@@ -43,7 +47,18 @@ const DRAWINGS = {
   "app/modules/calibrate-dynamics/ResponsePlot.vue": /^\.graph$/,
   "app/modules/mirror-link/CheckerIntensityPanel.vue": /^\.intensity-panel$/,
   "app/modules/mirror-link/CheckerView.vue": /^\.frozen-scan$/,
+  "app/modules/mirror-link/ScanPatternPane.vue": /^\.outcome$/, // the scan scope
+  "app/modules/mirror-link/index.vue": /^\.decoder-column$/, // the decoder's picture
 };
+/** The numbers on the axes of a plot: the one use of the 10 px size. */
+const TICKS = {
+  "app/modules/calibrate-dynamics/ResonanceLadder.vue": /^(\.[xy]-axis|\.thumb-labels span)$/,
+  "app/modules/calibrate-dynamics/ResonanceStrip.vue": /^\.ticks$/,
+  "app/modules/calibrate-dynamics/ResponsePlot.vue": /^text$/,
+  "app/modules/mirror-link/CheckerIntensityPanel.vue": /^text$/,
+};
+/** A width that fewer files use is a literal with a name. */
+const TOKEN_FILES = 4;
 /** An icon in a button, sized by its height. */
 const ICON = /svg\)?$/;
 const REACH_IN = /:deep\([^)]*\.(ui-(?!controls)|range-slider)[\w-]*|(^|[\s>+~(])\.(ui-(?!controls\b|refused\b|small\b)[\w-]+|range-slider[\w-]*)(?=[^{]*$)/;
@@ -52,16 +67,18 @@ const OWN_FIELD = /(^|[\s,>+~])(input|select|textarea)(?![\w-])[^{]*$/, OWN_BUTT
 const FIELD_LOOK = /^(border|outline|background|height|block-size|line-height)$/;
 
 /** What `text`, the CSS of a file, says that a token should. The library alone sets the sizes of controls. */
-export function literals(text, { library = false, geometry = false, drawing } = {}) {
+export function literals(text, { library = false, geometry = false, drawing, ticks } = {}) {
   const css = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
   const found = [];
   const add = (index, what) => found.push({ line: css.slice(0, index).split("\n").length, what: what.trim().replace(/\s+/g, " ") });
   const rules = [...css.matchAll(/(?<=[;{}]|^)([^;{}]+)\{([^{}]*)/g)].map(({ 1: selector, 2: body, index }) => ({ selector: selector.trim(), body, index }));
   const wrong = (property, value, { selector = "", body = "" } = {}) => {
-    if (SPACING.test(property)) return !geometry && (literal(value) || multiple(value));
+    if (GLUED.test(value) || !library && times(value, "w-")) return true;
+    if (!library && !ticks?.test(selector) && value.includes("--fs-xs")) return true;
+    if (SPACING.test(property)) return !geometry && (literal(value) || !library && (OFFSET.test(property) ? times(value, "sp-") : built(value)));
     if (RADIUS.test(property) || property === "font-size" || property === "font") return literal(value);
     if (library) return false;
-    if (SIZE.test(property) || property === "--ui-dial-size") {
+    if (SIZE.test(property)) {
       if (drawing?.test(selector)) return false;
       const square = body.match(WIDTH)?.[1].trim() === value.trim() || ICON.test(selector);
       return sized(value, HEIGHT.test(property) && !square ? STROKE_PX : MARK_PX);
@@ -70,8 +87,8 @@ export function literals(text, { library = false, geometry = false, drawing } = 
   };
   for (const { 1: property, 2: value, index } of css.matchAll(/(?<=[{;\s]|^)(--?[\w-]+|[\w-]+)\s*:\s*([^;{}]+)(?=[;}]|$)/g))
     if (wrong(property, value, rules.findLast((rule) => rule.index <= index))) add(index, `${property}: ${value}`);
-  if (!library) for (const { 0: query, 1: kind, index } of css.matchAll(/@(media|container)[^{]*/g))
-    if (lengths(query).some(({ size, unit }) => unit !== "px" || !(kind === "media" ? WINDOW_BREAKPOINTS : CONTAINER_BREAKPOINTS).has(size))) add(index, query);
+  for (const { 0: query, 1: kind, index } of css.matchAll(/@(media|container)[^{]*/g))
+    if (query.includes("var(") || !library && lengths(query).some(({ size, unit }) => unit !== "px" || !(kind === "media" ? WINDOW_BREAKPOINTS : CONTAINER_BREAKPOINTS).has(size))) add(index, query);
   if (!library) for (const { 1: selector, 2: body, index } of css.matchAll(/(?<=[;{}]|^)([^;{}@]+)\{(?=([^{}]*))/g)) {
     if (REACH_IN.test(selector)) add(index + selector.search(/\S/), `${selector} { }`);
     if (body.split(";").some((each) => {
@@ -110,14 +127,17 @@ export const stylesOf = (vue) => {
 
 function main() {
   let count = 0;
+  const tokens = [...readFileSync(join(APP, "src/tokens.css"), "utf8").matchAll(/^\s*(--w-[\w-]+)\s*:/gm)].map(([, name]) => ({ name, files: 0 }));
   for (const top of ["src", "modules"]) for (const file of readdirSync(join(APP, top), { recursive: true }).sort()) {
     if (!/\.(vue|css|scss)$/.test(file) || file === "tokens.css") continue;
     const name = `app/${top}/${file}`, text = readFileSync(join(ROOT, name), "utf8");
-    const kind = { library: name.startsWith("app/src/ui/"), geometry: GEOMETRY.has(name), drawing: DRAWINGS[name] };
+    const kind = { library: name.startsWith("app/src/ui/"), geometry: GEOMETRY.has(name), drawing: DRAWINGS[name], ticks: TICKS[name] };
+    for (const token of tokens) if (new RegExp(`var\\(${token.name}[,)]`).test(text)) token.files++;
     const found = file.endsWith(".vue") ? [...literals(stylesOf(text), kind), ...inlineLiterals(text, kind)] : literals(text, kind);
     for (const { line, what } of found) console.error(`${name}:${line}: ${what}`);
     count += found.length;
   }
+  for (const { name, files } of tokens) if (files < TOKEN_FILES) { console.error(`app/src/tokens.css: ${name}: used by ${files} files`); count++; }
   if (count) process.exitCode = 1;
   console.log(`${count} literals`);
 }

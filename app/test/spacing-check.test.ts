@@ -5,7 +5,7 @@ import { inlineLiterals, literals, stylesOf } from "../../scripts/check-spacing.
 const what = (css: string, kind = {}) => literals(css, kind).map((each: { what: string }) => each.what);
 
 it("asks a token of every margin, gap, offset, radius and font size", () => {
-  expect(what("a { margin: 0 auto; padding: var(--sp-8) 50%; gap: calc(2 * var(--sp-4) + 1px); width: 8ch; }")).toEqual([]);
+  expect(what("a { margin: 0 auto; padding: var(--sp-8) 50%; gap: calc(var(--sp-4) + 1px); margin-left: calc(-1 * var(--sp-4)); width: 8ch; }")).toEqual([]);
   expect(what("a { margin: 0 3px; gap: .5em; top: -2px; border-radius: 4px; font: 9px serif; font-size: 1.2em }"))
     .toEqual(["margin: 0 3px", "gap: .5em", "top: -2px", "border-radius: 4px", "font: 9px serif", "font-size: 1.2em"]);
 });
@@ -31,8 +31,20 @@ it("knows the widths where a layout turns over", () => {
   expect(what("@media (max-width: 1000px) { a { gap: 0; } } @container (max-width: 1003px) { a { gap: 0; } }")).toEqual(["@container (max-width: 1003px)"]);
 });
 
-it("takes no multiple of a step for a larger gap", () => {
-  expect(what("a { gap: calc(3 * var(--sp-4)); padding: calc(var(--sp-8) * 3); }")).toEqual(["padding: calc(var(--sp-8) * 3)"]);
+it("takes a step as it is: no multiple, no sum, and no height or width for one", () => {
+  const wrong = ["gap: calc(3 * var(--sp-4))", "padding: calc(var(--sp-8) * 3)", "margin: calc(var(--sp-12) + var(--sp-6))", "padding-top: var(--h-caption)", "row-gap: calc(var(--sp-8) + var(--w-label))"];
+  expect(what(`a { ${wrong.join("; ")}; }`)).toEqual(wrong);
+  expect(what("a { padding-bottom: calc(var(--sp-8) + var(--drawer)); bottom: var(--h-caption); }")).toEqual([]);
+});
+
+it("takes no multiple of a width, no token inside a query and none that a replace has cut", () => {
+  expect(what("a { max-width: calc(3 * var(--w-slider)); } b { max-width: calc(var(--w-slider) + var(--w-label)); }")).toEqual(["max-width: calc(3 * var(--w-slider))"]);
+  expect(what("@media (max-height: 4var(--h-caption)) { a { height: 1var(--h-row); } }")).toEqual(["height: 1var(--h-row)", "@media (max-height: 4var(--h-caption))"]);
+  expect(what("@container (width < var(--w-side)) { a { gap: 0; } }", { library: true })).toHaveLength(1);
+});
+
+it("keeps the 10 px size for the numbers of an axis", () => {
+  expect(what(".ticks { font-size: var(--fs-xs); } .cause { font: var(--fs-xs) serif; }", { ticks: /^\.ticks$/ })).toEqual(["font: var(--fs-xs) serif"]);
 });
 
 it("finds a control that a page draws itself, and an inline style", () => {
