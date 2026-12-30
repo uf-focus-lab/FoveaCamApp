@@ -186,7 +186,7 @@ function save(directory: string, sequence: string, img_format: string) {
       :saving="save_state !== null"
       :locked="discarding"
     >
-      <UiButton v-if="props.session !== 'mirror-link'" icon="camera" :pending="captureBusy" title="Capture a shot" @click="triggerCapture">Capture</UiButton>
+      <UiButton v-if="props.session !== 'mirror-link'" icon="camera" :pending="captureBusy" :disabled="save_state !== null" title="Capture a shot" @click="triggerCapture">Capture</UiButton>
       <StateGlyph v-else state="idle" title="Press Ctrl/Cmd-S in MirrorLink to capture the displayed preview" />
       <template v-if="capture_error" #fault>
         <span class="fault" role="alert" :title="capture_error"><StateGlyph state="fault" /><span>{{ capture_error }}</span></span>

@@ -745,8 +745,8 @@ onMounted(() => {
 
     <!-- Another rig's file asks for this rig's name. -->
     <UiDialog title="Name this rig" :open="!!pendingDeviceImport" @update:open="$event || (pendingDeviceImport = null)">
-      <UiTextField v-if="pendingDeviceImport" v-model="pendingDeviceImport.nickname" live label="Rig nickname" placeholder="Rig nickname" autofocus
-        title="Imported from a different rig" @keydown.enter="confirmDeviceImport" />
+      <UiTextField v-if="pendingDeviceImport" v-model="pendingDeviceImport.nickname" live label="Rig nickname" placeholder="Rig nickname"
+        title="Imported from a different rig" @vue:mounted="({ el }: any) => (el as HTMLInputElement).focus()" @keyup.enter="confirmDeviceImport" />
       <template #actions>
         <UiButton @click="pendingDeviceImport = null">Cancel</UiButton>
         <UiButton variant="primary" @click="confirmDeviceImport">Import</UiButton>

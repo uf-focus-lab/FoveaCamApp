@@ -17,9 +17,9 @@ import {
 } from "./export/codecs";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
-import UiNumberField from "../ui/UiNumberField.vue";
 import UiRow from "../ui/UiRow.vue";
 import UiSelect from "../ui/UiSelect.vue";
+import UiTextField from "../ui/UiTextField.vue";
 import UiToggle from "../ui/UiToggle.vue";
 import "../ui/native-controls.css";
 import type { ExportRequest, NormalizeMode } from "./export/types";
@@ -56,7 +56,8 @@ const choices = <Id extends string>(list: readonly { id: Id; label: string }[]) 
 const codec = ref<CodecId>("x264");
 const profile = ref<string>("422");
 const pixfmt = ref<string>("yuv420p");
-const fps = ref<number>(Math.max(1, Math.round(props.defaultFps) || 30));
+const fpsText = ref(String(Math.max(1, Math.round(props.defaultFps) || 30)));
+const fps = computed(() => Number.parseFloat(fpsText.value));
 const normalize = ref<NormalizeMode>("as-is");
 const undistort = ref<boolean>(props.undistortAvailable); // DEFAULT applied
 const alpha = ref<boolean>(true); // DEFAULT enabled (gated below)
@@ -137,8 +138,8 @@ async function confirm(): Promise<void> {
         <UiRow label="Frame rate">
           <!-- Without a detected rate there is nothing to go back to. -->
           <UiButton variant="quiet" icon="reset" :title="`Reset to detected · ${Math.round(defaultFps) || '—'} fps`" aria-label="Reset to the detected rate" :disabled="!Math.round(defaultFps)"
-            @click="fps = Math.max(1, Math.round(defaultFps))" />
-          <UiNumberField class="fps" v-model="fps" label="Frame rate" unit="fps" :min="1" :step="1" live />
+            @click="fpsText = String(Math.max(1, Math.round(defaultFps)))" />
+          <UiTextField v-model="fpsText" live class="fps" type="number" min="1" step="1" label="Frame rate" :invalid="!fpsValid" /><span>fps</span>
         </UiRow>
         <UiRow label="Timing">
           <UiSelect class="wide" v-model="normalize" label="Timing" :options="[{ value: 'as-is', label: 'As-is (aligned frames)' }, { value: 'resample', label: 'More accurate (resample + blend)' }]" />
@@ -166,7 +167,7 @@ async function confirm(): Promise<void> {
 <style scoped>
 .fields { display: flex; flex-direction: column; gap: var(--sp-2); inline-size: calc(var(--w-slider) + var(--w-slider-min)); }
 div.fields .wide { inline-size: 100%; }
-div.fields .fps { flex: none; inline-size: var(--w-choice); }
+div.fields .fps { flex: none; inline-size: var(--w-number); }
 .missing { color: var(--text-dim); }
 code { color: var(--text-bright); user-select: text; }
 </style>

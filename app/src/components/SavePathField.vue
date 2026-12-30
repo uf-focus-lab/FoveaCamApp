@@ -6,6 +6,8 @@ const props = defineProps<{
   /** Appended to the name when checking for an existing file, such as ".fcap". */
   ext?: string;
   disabled?: boolean;
+  /** The name takes the focus when the field appears. */
+  focusName?: boolean;
 }>();
 const dir = defineModel<string>("dir", { required: true });
 const name = defineModel<string>("name", { required: true });
@@ -65,7 +67,8 @@ function showTail() {
   const el = dirInput.value;
   if (el && document.activeElement !== el) el.scrollLeft = el.scrollWidth;
 }
-onMounted(showTail);
+const nameInput = useTemplateRef<HTMLInputElement>("nameInput");
+onMounted(() => { showTail(); if (props.focusName) nameInput.value?.focus(); });
 watch(dir, () => requestAnimationFrame(showTail));
 </script>
 
@@ -74,7 +77,7 @@ watch(dir, () => requestAnimationFrame(showTail));
     <input v-model="dir" class="dir" :class="{ bad: dirValid === false }" aria-label="Folder" spellcheck="false"
       ref="dirInput" :disabled="disabled" @blur="showTail" @keydown.enter="submit" />
     <span class="sep" aria-hidden="true">/</span>
-    <input v-model="name" class="name" :class="{ bad: nameFree === false }" aria-label="Name" spellcheck="false"
+    <input ref="nameInput" v-model="name" class="name" :class="{ bad: nameFree === false }" aria-label="Name" spellcheck="false"
       :disabled="disabled" :style="{ inlineSize: Math.max(4, name.length + 1) + 'ch' }" @keydown.enter="submit" />
     <span v-if="ext" class="ext">{{ ext }}</span>
     <UiFieldValidation :id="id" :invalid="invalid" :message="problem" />

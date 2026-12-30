@@ -175,6 +175,9 @@ const taken = computed(() => drawer_height.value + (vergenceOpen.value ? vergenc
 const vergencePanelSize = new ResizeObserver(() => { vergencePanelHeight.value = vergencePanel.value?.offsetHeight ?? 0; });
 watch(vergencePanel, (panel) => { vergencePanelSize.disconnect(); if (panel) vergencePanelSize.observe(panel); });
 onUnmounted(() => vergencePanelSize.disconnect());
+function onVergenceKey(event: KeyboardEvent) { if (event.key === "Escape") { event.preventDefault(); closeVergenceSettings(); } }
+watch(vergenceOpen, (open) => { if (open) window.addEventListener("keydown", onVergenceKey); else window.removeEventListener("keydown", onVergenceKey); });
+onUnmounted(() => window.removeEventListener("keydown", onVergenceKey));
 function toggleVergenceSettings() {
   if (vergenceOpen.value) { closeVergenceSettings(); return; }
   vergenceOpen.value = true;
@@ -1132,7 +1135,7 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </Drawer>
   <section v-if="vergenceOpen" ref="vergencePanel" class="vergence-panel ui-controls native-controls" aria-label="Auto Vergence settings"
-    :class="{ alone: !drawer_height }" :style="{ insetBlockEnd: drawer_height + 'px' }" @keydown.esc="closeVergenceSettings">
+    :class="{ alone: !drawer_height }" :style="{ insetBlockEnd: drawer_height + 'px' }">
     <UiPanel title="Alignment">
       <div class="dofs" @pointerdown="holdDof">
         <RangeSlider
