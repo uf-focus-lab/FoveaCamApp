@@ -121,8 +121,12 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
   }
   assert(recentered, "re-arm recentered t1 (init frame reports the armed roi)");
 
+  // The frame being tracked at the disarm still carries the target; the next does not.
+  multi.stall(120);
+  await batches(2);
   multi.disarm("t2");
-  const shrunk = await batches(3);
+  const shrunk = (await batches(4)).slice(1);
+  multi.stall(0);
   assert(shrunk.every((b) => b.targets.length === 2 && !b.targets.some((t) => t.id === "t2")),
     "disarm shrinks the batch");
 
@@ -134,6 +138,8 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
   assert(!snap.targets.some((t) => t.id === "x6"), "9th target dropped");
 
   // disarm ALL → the stream idles (no new outputs), probe targets empty.
+  const reading = (multi as AsyncIterable<Batch>)[Symbol.asyncIterator]();
+  const none = reading.next();
   for (const t of snap.targets) multi.disarm(t.id);
   await sleep(300);
   const c1 = (multi.probe() as Snapshot).outputs.track.count;
@@ -141,6 +147,8 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
   snap = multi.probe();
   assert.equal(snap.targets.length, 0, "probe targets empty after disarm-all");
   assert.equal(snap.outputs.track.count, c1, "output count parks while idle");
+  await reading.return!();
+  await none;
 
   multi.arm("t0", R.t0); // resume
   const resumed = await batches(2);

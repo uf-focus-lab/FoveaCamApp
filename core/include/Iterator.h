@@ -318,10 +318,12 @@ protected:
     if (!input->wasAccepted())
       throw std::runtime_error("TransformStream upstream is unavailable");
     sub = std::move(input);
+    dropsTaken_ = 0;
   }
   void stop() override { sub = nullptr; }
 
 private:
+  uint64_t dropsTaken_ = 0;
   O iterate() override {
     auto sub = this->sub;
     if (!sub)
@@ -346,10 +348,12 @@ protected:
   virtual Stream<I> *upstream() = 0;
   virtual O transform(const I &input) = 0;
 
-  // Cumulative upstream frames dropped by the latest-wins handoff (frames that
-  // arrived while `transform` was busy). A subclass reads the delta each
-  // `transform` to meter "producer outran the transform". Valid once started.
-  uint64_t upstreamDrops() const { return sub ? sub->droppedCount() : 0; }
+  // Upstream frames the latest-wins handoff dropped while `transform` was busy,
+  // since the last call; for its meter.
+  uint64_t newDrops() {
+    const uint64_t dropped = sub ? sub->droppedCount() : 0;
+    return dropped - std::exchange(dropsTaken_, dropped);
+  }
 };
 
 template <typename S, SmartPtrLike P = S::Ptr>

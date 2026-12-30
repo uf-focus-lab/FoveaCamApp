@@ -93,10 +93,7 @@ protected:
   Stream<Arv::Frame::Ptr> *upstream() override { return upstream_ ? upstream_->get() : nullptr; }
 
   TargetResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
-    if (const uint64_t drops = upstreamDrops(); drops != lastDrops_) {
-      meter_.drop(drops > lastDrops_ ? drops - lastDrops_ : drops); // a restart counts from zero
-      lastDrops_ = drops;
-    }
+    meter_.drop(newDrops());
     const int64_t now = Arv::steadyNowMs();
     meter_.ingest("frame", now);
     meter_.begin(now);
@@ -122,7 +119,7 @@ private:
   Params params_;             // stream thread only
   Meter::ThreadMeter meter_;  // single writer: the stream thread
   std::atomic<double> detectMs_{0};
-  uint64_t produced_ = 0, lastDrops_ = 0; // stream thread only
+  uint64_t produced_ = 0; // stream thread only
 };
 
 double number(const Napi::Object &o, const char *key) {

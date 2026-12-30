@@ -798,11 +798,7 @@ protected:
 
   MultiTrackResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
     const int64_t t = Arv::steadyNowMs();
-    const uint64_t drops = upstreamDrops();
-    if (drops > lastDrops_) {
-      meter_.drop(drops - lastDrops_);
-      lastDrops_ = drops;
-    }
+    meter_.drop(newDrops());
     meter_.ingest("frame", t);
 
     // Apply queued arm/disarm ops (NAPI thread → this thread handoff).
@@ -991,7 +987,6 @@ private:
   Threading::Guard<std::vector<TargetStatus>> status_;
   std::atomic<double> stallMs_{0}; // test-only induced slowness
   uint64_t produced_ = 0;          // transform-thread only
-  uint64_t lastDrops_ = 0;         // transform-thread only
 };
 
 // One target's rows of a multi-tracker's batches as single-target results, on
