@@ -9,7 +9,7 @@
 import type { Size } from "core/Geometry";
 import type { VergenceResult } from "core/Tracker";
 import type { Eye } from "@lib/eyes";
-import { statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { statusView, type MotionStatus } from "@lib/motion-status";
 import { distanceToVerge } from "@lib/stereo";
 import { deg } from "@lib/util/math";
 import { createMatchGeometry } from "@lib/vergence/match-loop";
@@ -251,12 +251,8 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
     writeDof(seedVergence(A.l, A.r, pose.targetAngle, s.state.baseline, SEED_PARALLEL_EPS));
   }
 
-  /** Local mirror of the published refusal — the runtime hands no telemetry
-   *  back, and the `startVergence` command reports the reason it just set. */
-  let blocked: StatusView | null = null;
   function publishBlocked(why: MotionStatus | null): void {
-    blocked = why && statusView(why);
-    s.telemetry({ vergence_blocked: blocked });
+    s.telemetry({ vergence_blocked: why && statusView(why) });
   }
 
   function refusal(): MotionStatus | null {
@@ -367,7 +363,6 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
   return {
     get engaged() { return engaged; },
     get looping() { return looping; },
-    get blocked() { return blocked; },
     /** The pictures the loop matches, known once the cameras are open. */
     sees(pictures: { wide: Size; fovea: Size }) { ({ wide, fovea } = pictures); },
     /** Each eye's `mirror-out` feeds its track, also on a lease that came later. */

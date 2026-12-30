@@ -498,15 +498,7 @@ async function openVisit(
         // On the scan ops' FIFO chain: engaging must not interleave with a
         // start/stop that is re-arming the same leases.
         let ok = false;
-        await queueScanOp(async () => {
-          ok = vergence.start();
-          if (!ok)
-            report(
-              "mirror-link",
-              `auto vergence refused: ${vergence.blocked?.title ?? "not ready"}`,
-              "warning",
-            );
-        });
+        await queueScanOp(async () => { ok = vergence.start(); });
         return ok;
       },
       async stopVergence() {

@@ -127,9 +127,9 @@ describe("the loop's owner", () => {
   });
 
   it("starts nothing without cameras, and says so", () => {
-    const { run, took } = make({ camera: false });
+    const { run, telemetry, took } = make({ camera: false });
     expect(took(() => expect(run.start()).toBe(false))).toEqual([]);
-    expect(run.blocked?.kind).toBe("noCameras");
+    expect(telemetry.vergence_blocked?.kind).toBe("noCameras");
   });
 });
 
