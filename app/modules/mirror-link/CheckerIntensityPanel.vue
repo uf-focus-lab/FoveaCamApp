@@ -218,7 +218,7 @@ const guide = computed(() => {
 .measurement-axes { position: relative; display: block; width: 100%; height: auto; overflow: visible; }
 .chart.x { --trace: var(--x-trace); }
 .chart.y { --trace: var(--y-trace); }
-text { fill: var(--text-muted); font: 8px var(--font-mono); }
+text { fill: var(--text-muted); font: var(--fs-xs) var(--font-mono); }
 .zero-label { fill: var(--text-strong); }
 .surface { fill: var(--bg-canvas); }
 .frame, .grid, .zero, .trace, .guide { fill: none; }

@@ -11,7 +11,7 @@ const render = (component: Component, props: object, slots: Slots = {}) =>
 
 it("puts a row's label, control and value in this order", async () => {
   const html = await render(UiRow, { label: "Gain" }, { default: () => h("input"), value: () => "3 dB", mark: () => h("i") });
-  expect(html).toMatch(/Gain.*<i>.*<input>.*3 dB/s);
+  expect(html).toMatch(/Gain.*<i .*<input .*3 dB/s);
   expect(html).not.toContain("ui-row--readout");
 });
 

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-defineProps<{ label: string }>();
+defineProps<{ label: string; /** A read-out on the pitch of controls: the same labels stand beside it with controls. */ aligned?: boolean; /** Several rows side by side: the label takes no lane. */ inline?: boolean }>();
 </script>
 
-<!-- A label, its control and its value. Without a control it is a read-out, and lower.
-     `--ui-row-label` on a parent gives the labels of its rows one width. -->
+<!-- Lanes: label, mode, control, value. Without a control it is a read-out, and lower. -->
 <template>
-  <div class="ui-row" :class="{ 'ui-row--readout': !$slots.default }">
+  <div class="ui-row" :class="{ 'ui-row--readout': !$slots.default, 'ui-row--aligned': aligned, 'ui-row--inline': inline }">
     <span class="ui-row-label">{{ label }}<slot name="mark" /></span>
+    <div v-if="$slots.mode" class="ui-row-mode"><slot name="mode" /></div>
     <div v-if="$slots.default" class="ui-row-control"><slot /></div>
     <span v-if="$slots.value" class="ui-row-value"><slot name="value" /></span>
   </div>
@@ -18,19 +18,24 @@ defineProps<{ label: string }>();
   align-items: center;
   gap: var(--sp-4);
   min-inline-size: 0;
+  max-inline-size: calc(var(--w-label) + var(--w-select) + var(--w-slider) + 2 * var(--sp-4));
   block-size: var(--h-control);
 }
-.ui-row--readout { block-size: var(--h-row); }
+.ui-row--readout:not(.ui-row--aligned) { block-size: var(--h-row); }
+/* Its digits end where those inside a slider do. */
+.ui-row--aligned { padding-inline-end: var(--sp-6); }
 .ui-row-label {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--sp-4);
-  inline-size: var(--ui-row-label, auto);
+  min-inline-size: var(--w-label);
   color: var(--text-muted);
   font-size: var(--fs-label);
   white-space: nowrap;
 }
+:is(.ui-row--readout, .ui-row--inline) .ui-row-label { min-inline-size: 0; }
+.ui-row-mode { flex: none; display: grid; inline-size: var(--w-select); }
 .ui-row-control {
   flex: 1;
   display: flex;
@@ -39,9 +44,11 @@ defineProps<{ label: string }>();
   gap: var(--sp-4);
   min-inline-size: 0;
 }
+.ui-row-control :slotted(.ui-select) { inline-size: var(--w-choice); }
 .ui-row-value {
   flex: none;
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
+.ui-row--readout .ui-row-value { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

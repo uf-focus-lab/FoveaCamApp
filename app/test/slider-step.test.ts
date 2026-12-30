@@ -48,7 +48,7 @@ describe("slider ticks", () => {
     const major = marks.filter((mark) => mark.major);
     expect(major).toEqual(sliderTicks(-100, 100, 0.1, width, false));
     expect(major.length).toBeGreaterThan(1);
-    expect(marks.length).toBeLessThanOrEqual(Math.floor(width / 5) + 1);
+    expect(marks.length).toBeLessThanOrEqual(Math.floor(width / 8) + 1);
     expect(marks.every(({ value }) => Math.abs(value / 0.1 - Math.round(value / 0.1)) < 1e-9)).toBe(true);
     expect(marks.some((mark) => !mark.major)).toBe(true);
   });

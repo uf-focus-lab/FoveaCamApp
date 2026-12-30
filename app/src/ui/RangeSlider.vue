@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
 import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
-import { arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits } from "./slider-step";
+import { arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, type SliderEntry } from "./slider-step";
 
 defineOptions({ inheritAttrs: false });
 
@@ -63,6 +63,8 @@ const props = defineProps({
   digits: { type: Number, default: undefined },
   /** Double-click the readout, press Enter, or type a number to edit in place. */
   editable: { type: Boolean, default: false },
+  /** For a track in other units than its value (a logarithmic one): the text at the right, and what a click on it edits. */
+  entry: { type: Object as PropType<SliderEntry>, default: undefined },
 });
 const emit = defineEmits(["update:modelValue", "reset"]);
 const element = useTemplateRef<HTMLElement>("el");
@@ -73,16 +75,18 @@ function sliderAttrs() {
 }
 
 const readoutDigits = computed(() => props.digits ?? props.maxFractionDigits ?? stepDigits(props.step));
-const readout = computed(() => props.modelValue.toFixed(readoutDigits.value));
-const readoutChars = computed(() => readoutWidth(props.min, props.max, readoutDigits.value));
+const readout = computed(() => props.entry?.readout ?? props.modelValue.toFixed(readoutDigits.value));
+const canEdit = computed(() => !props.disabled && (props.editable || !!props.entry));
+const entryText = computed(() => props.entry ? String(Number(props.entry.value.toFixed(3))) : readout.value);
+const readoutChars = computed(() => props.entry ? props.entry.readout.length : readoutWidth(props.min, props.max, readoutDigits.value));
 
 const draft = ref<string | null>(null);
 const editor = useTemplateRef<HTMLInputElement>("editor");
 
 function startEdit(initial?: string) {
-  if (!props.editable || props.disabled) return;
+  if (!canEdit.value) return;
   endDrag();
-  draft.value = initial ?? readout.value;
+  draft.value = initial ?? entryText.value;
   void nextTick(() => {
     editor.value?.focus();
     if (initial === undefined) editor.value?.select();
@@ -91,6 +95,13 @@ function startEdit(initial?: string) {
 
 function finishEdit(commit: boolean) {
   if (draft.value === null) return;
+  if (props.entry) {
+    const typed = Number(draft.value);
+    if (commit && draft.value.trim() && Number.isFinite(typed)) props.entry.commit(typed);
+    draft.value = null;
+    element.value?.focus({ preventScroll: true });
+    return;
+  }
   const value = commit ? parseSliderEntry(draft.value, props.min, props.max, readoutDigits.value, props.clamp) : null;
   draft.value = null;
   if (value !== null) emit("update:modelValue", value);
@@ -106,15 +117,15 @@ function editorKeydown(e: KeyboardEvent) {
 }
 
 function focusReadout(e: PointerEvent) {
-  if (!props.editable || props.disabled) return;
+  if (!canEdit.value) return;
   e.stopPropagation();
   focusFromPointer(e);
 }
 
 const trackWidth = ref(0);
-watch([element, () => props.tickMarks], ([el, mode], _, onCleanup) => {
+watch([element, () => props.tickMarks !== "none" || !!props.detents?.length], ([el, marked], _, onCleanup) => {
   trackWidth.value = 0;
-  if (!el || mode === "none") return;
+  if (!el || !marked) return;
   trackWidth.value = el.clientWidth;
   const observer = new ResizeObserver(([entry]) => {
     trackWidth.value = entry.contentRect.width;
@@ -131,23 +142,28 @@ function ratioOf(value: number) {
 
 const cursorStyle = computed(() => {
   return {
-    left: `${ratioOf(props.modelValue) * 100}%`,
+    "--at": `${ratioOf(props.modelValue) * 100}%`,
   };
 });
 
-const marks = computed(() =>
-  props.tickMarks === "none" ? [] : sliderTicks(
+/** Closest marks; of two nearer than this the detent, then the major one stays. */
+const MARK_SPACING_PX = 8;
+const marks = computed(() => {
+  const ticks = props.tickMarks === "none" ? [] : sliderTicks(
     props.min, props.max, sliderStep(props.step, 1, props.maxFractionDigits), trackWidth.value,
     props.tickMarks === "both",
-  ),
-);
-
-const detentStyles = computed(() =>
-  (props.detents ?? [])
-    .map(ratioOf)
-    .filter((r) => r >= 0 && r <= 1)
-    .map((r) => ({ left: `${r * 100}%` })),
-);
+  );
+  const drawn: { ratio: number; major: boolean }[] = [];
+  for (const { value, major } of [
+    ...(props.detents ?? []).map((value) => ({ value, major: true })),
+    ...ticks.filter((tick) => tick.major), ...ticks.filter((tick) => !tick.major),
+  ]) {
+    const ratio = ratioOf(value);
+    if (ratio < 0 || ratio > 1 || drawn.some((mark) => Math.abs(mark.ratio - ratio) * trackWidth.value < MARK_SPACING_PX)) continue;
+    drawn.push({ ratio, major });
+  }
+  return drawn;
+});
 
 const infillStyle = computed(() => {
   const a = ratioOf(props.modelValue);
@@ -298,11 +314,11 @@ function handleKeydown(e: KeyboardEvent) {
       if (!e.repeat) resetToNeutral();
       break;
     case "Enter":
-      if (!props.editable) return;
+      if (!canEdit.value) return;
       startEdit();
       break;
     default:
-      if (!props.editable || e.ctrlKey || e.metaKey || e.altKey || !/^[0-9.+-]$/.test(e.key)) return;
+      if (!canEdit.value || e.ctrlKey || e.metaKey || e.altKey || !/^[0-9.+-]$/.test(e.key)) return;
       startEdit(e.key);
   }
   e.preventDefault();
@@ -327,7 +343,7 @@ function handleKeydown(e: KeyboardEvent) {
       :aria-valuemin="Math.min(min, max)"
       :aria-valuemax="Math.max(min, max)"
       :aria-valuenow="modelValue"
-      :aria-valuetext="unit ? `${readout} ${unit}` : undefined"
+      :aria-valuetext="entry ? entry.readout : unit ? `${readout} ${unit}` : undefined"
       :aria-label="(attrs['aria-label'] as string | undefined) ?? label"
       :aria-disabled="disabled || undefined"
       :aria-keyshortcuts="!disabled && neutral !== undefined ? 'Backspace Delete' : undefined"
@@ -339,11 +355,13 @@ function handleKeydown(e: KeyboardEvent) {
     >
       <div class="intent">
         <slot>
-          <span v-if="label !== undefined" class="label">{{ label }}</span>
-          <span v-if="label !== undefined" class="readout" :class="{ 'edit-target': editable && !disabled }"
-            :style="{ minWidth: readoutChars + 'ch' }" @pointerdown="focusReadout" @dblclick="startEdit()">
+          <span v-if="label !== undefined || entry" class="label">{{ label }}</span>
+          <span v-if="label !== undefined || entry" class="readout" :class="{ 'edit-target': canEdit }"
+            :title="entry && canEdit ? 'Click to type an exact value' : undefined"
+            :style="{ minWidth: readoutChars + 'ch' }" @pointerdown="focusReadout" @click="entry && draft === null && startEdit()" @dblclick="startEdit()">
             <input v-if="draft !== null" ref="editor" v-model="draft" class="editor" inputmode="decimal"
-              :aria-label="label" :style="{ width: readoutChars + 'ch' }"
+              :aria-label="entry ? `${attrs['aria-label'] ?? label} exact value in ${entry.units}` : label"
+              :title="entry && `Exact value in ${entry.units}; Enter commits, Esc cancels`" :style="{ width: readoutChars + 'ch' }"
               @keydown="editorKeydown" @blur="finishEdit(true)" @pointerdown.stop @dblclick.stop />
             <template v-else>{{ readout }}</template><span v-if="unit" class="unit">{{ unit }}</span>
           </span>
@@ -351,12 +369,11 @@ function handleKeydown(e: KeyboardEvent) {
         <div class="track-marks" aria-hidden="true">
           <div
             v-for="mark in marks"
-            :key="mark.value"
+            :key="mark.ratio"
             class="step-mark"
             :class="{ major: mark.major }"
-            :style="{ left: `${ratioOf(mark.value) * 100}%` }"
+            :style="{ '--at': `${mark.ratio * 100}%` }"
           ></div>
-          <div v-for="(t, i) in detentStyles" :key="i" class="detent" :style="t"></div>
         </div>
         <div class="infill" :style="infillStyle"></div>
         <div class="cursor-line" :style="cursorStyle"></div>
@@ -374,8 +391,7 @@ function handleKeydown(e: KeyboardEvent) {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  max-inline-size: 240px;
-  padding-block: 1px;
+  max-inline-size: var(--w-slider);
 
   &:has(> .range-slider:not([aria-disabled="true"])) {
     // Optional focus-only target. The parent layout reserves the space.
@@ -464,27 +480,27 @@ function handleKeydown(e: KeyboardEvent) {
     background-color: color-mix(in srgb, var(--range-slider-fill, currentColor) 22%, transparent);
   }
   &[aria-disabled="true"] :is(.infill, .cursor-line, .track-marks) { opacity: .55; }
-  .cursor-line { background: currentColor; }
-  .step-mark,
-  .detent {
-    --mark-height: 4px;
-    --mark-paint: linear-gradient(currentColor, currentColor);
+  .step-mark {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 1px;
-    transform: translateX(-50%);
+    inset-block: 0;
+    inset-inline-start: round(var(--at), 1px);
+    inline-size: 1px;
+    opacity: .35;
     pointer-events: none;
     background:
-      var(--mark-paint) top / 100% var(--mark-height) no-repeat,
-      var(--mark-paint) bottom / 100% var(--mark-height) no-repeat;
+      linear-gradient(currentColor, currentColor) top / 100% 3px no-repeat,
+      linear-gradient(currentColor, currentColor) bottom / 100% 3px no-repeat;
+    &.major { opacity: .6; }
   }
-  .step-mark:not(.major) { opacity: .6; }
-  .detent { width: 2px; }
+  .cursor-line { background: currentColor; }
+  // Behind text it is dimmed between its ends.
+  .intent:not(:has(> .track-marks:first-child)) .cursor-line {
+    background: linear-gradient(currentColor 0 4px, color-mix(in srgb, currentColor 35%, transparent) 4px calc(100% - 4px), currentColor calc(100% - 4px));
+  }
   .cursor-line,
   .cursor {
-    width: 0.2ch;
-    transform: translateX(-50%);
+    inset-inline-start: round(calc(var(--at) - 1px), 1px);
+    inline-size: 2px;
   }
   .cursor {
     // Triangles above and below the slider body (outside)
@@ -515,10 +531,6 @@ function handleKeydown(e: KeyboardEvent) {
     .cursor::after {
       opacity: 1;
     }
-  }
-  // Behind text only its ends show.
-  .intent:not(:has(> .track-marks:first-child)) .cursor-line {
-    background: linear-gradient(currentColor 0 16%, transparent 16% 84%, currentColor 84%);
   }
   .readout {
     display: inline-flex;

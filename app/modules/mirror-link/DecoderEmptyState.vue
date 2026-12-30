@@ -15,10 +15,10 @@ withDefaults(defineProps<{ heading?: string; reason?: string }>(), { heading: "N
   box-sizing: border-box;
   display: grid;
   place-content: center;
-  gap: .35em;
-  padding: .5em;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
   color: var(--text-muted);
-  font-size: .75em;
+  font-size: var(--fs-label);
   text-align: center;
 }
 </style>

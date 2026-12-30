@@ -231,13 +231,13 @@ onUnmounted(() => {
 <style scoped lang="scss">
 .decoder-inspection {
   box-sizing: border-box;
-  padding: 8px 16px 16px;
+  padding: var(--sp-8);
 }
 .inspection-grid {
   display: grid;
-  gap: 12px;
+  gap: var(--sp-8);
   align-items: start;
-  padding-top: 30px;
+  padding-top: var(--h-caption);
 }
 .frozen-frame {
   aspect-ratio: var(--frame-aspect);
@@ -256,41 +256,41 @@ onUnmounted(() => {
   bottom: 100%;
   display: flex;
   align-items: baseline;
-  gap: .65em;
+  gap: var(--sp-8);
   max-width: 100%;
-  margin-bottom: 5px;
+  margin-bottom: var(--sp-2);
   color: var(--text-muted);
-  font-size: .78em;
+  font-size: var(--fs-label);
   strong { color: var(--text-strong); }
 }
 .frozen-scan {
   width: min(100%, 540px);
-  margin: 16px auto 0;
+  margin: var(--sp-12) auto 0;
   header {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: 3px 12px;
-    margin-bottom: 6px;
+    gap: var(--sp-2) var(--sp-12);
+    margin-bottom: var(--sp-4);
     color: var(--text-muted);
-    font-size: .76em;
+    font-size: var(--fs-label);
   }
-  h2 { margin: 0; color: var(--text-strong); font-size: 1.08em; font-weight: 600; }
+  h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-title); font-weight: 600; }
 }
-.inspection-status { margin: 0; padding: 32px 16px; color: var(--text-muted); text-align: center; }
+.inspection-status { margin: 0; padding: var(--sp-12); color: var(--text-muted); text-align: center; }
 .save-status {
   position: fixed;
   z-index: 1;
-  right: 16px;
-  bottom: 12px;
+  right: var(--sp-8);
+  bottom: var(--sp-8);
   margin: 0;
-  max-width: calc(100% - 32px);
-  padding: 6px 10px;
+  max-width: calc(100% - 2 * var(--sp-8));
+  padding: var(--sp-4) var(--sp-6);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--bg-chrome);
   color: var(--text);
-  font-size: .78em;
+  font-size: var(--fs-label);
 }
 </style>

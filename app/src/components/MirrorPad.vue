@@ -25,12 +25,12 @@ const title = computed(() => props.waiting ?? refusalTitle(props.refused ?? null
 /* An eye that stops short stands at an edge, so the middle is free of its head and readouts. */
 .short {
   position: absolute; inset: 0; margin: auto; inline-size: fit-content; block-size: fit-content;
-  display: flex; align-items: center; gap: .4em; padding: .2em .5em; border-radius: 3px;
+  display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); border-radius: var(--radius);
   color: var(--warn); background: color-mix(in srgb, black 75%, transparent);
-  font: .8em var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none;
+  font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none;
 }
 @container mirror-pad (max-width: 200px) {
-  .short { padding: 0; font-size: .7em; }
+  .short { padding: 0; }
   .word { display: none; }
 }
 </style>

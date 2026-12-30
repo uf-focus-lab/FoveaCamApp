@@ -29,7 +29,7 @@ Three live columns sit across the top:
   mirror image of the left column.
 
 A pull-up **drawer** along the bottom edge holds the set-points editor and the
-parameter sliders. Drag its handle up to open it; the camera row shrinks to make
+parameter sliders. Click its handle to open it; the camera row shrinks to make
 room so nothing is hidden behind it.
 
 Any live view can be expanded into a stand-alone projection window using its
@@ -57,8 +57,8 @@ shared target:
 1. Press and drag on a **voltage bar** (the L or R `PosPad` beneath a fovea).
    The pointer is a crosshair — that bar is directly draggable.
 2. That eye's mirror follows the drag in volt space. The other eye keeps its
-   current command (it does not move). An **⟂ independent** badge lights under
-   the bar you are steering, and the two per-eye footprint boxes on the Center
+   current command (it does not move). An **⟂ independent** badge lights in
+   the title row of that eye's picture, and the two per-eye footprint boxes on the Center
    Wide view separate — cyan for L, greenyellow for R.
 3. You can drag the other bar too; then both eyes are steered independently.
 
@@ -75,7 +75,7 @@ calibration — the drag itself still moves the mirror.)
 
 ### To aim with saved set-points
 
-The left half of the drawer is the set-points list. Each set-point is an angle
+The left of the drawer holds the set-points editor and list. Each set-point is an angle
 (with optional per-point distance and vertical-shift overrides).
 
 1. Open the drawer and use the **set-points editor** to add or edit points, or
@@ -92,7 +92,7 @@ itself.
 
 ## The parameter sliders
 
-The right half of the drawer holds:
+The rest of the drawer holds:
 
 - **Verge Distance** — the depth both eyes converge on, shown in metres, or
   `∞` when the slider is at its far end (parallel gaze).
@@ -113,7 +113,7 @@ The right half of the drawer holds:
   modelled to be inside its travel limits, plus the faint set-point preview
   traces. They are draggable (crosshair cursor) to steer that eye independently
   — see *To steer one fovea independently* above; an **⟂ independent** badge
-  under a bar means that eye is split off the shared target.
+  over an eye's picture means that eye is split off the shared target.
 - The **target dot and angle readout** on the clickable center view show where
   you are steering, in undistorted wide-frame pixels and in degrees. The two
   outlined **footprint boxes** (cyan L, greenyellow R) mark where each fovea is

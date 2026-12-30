@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // The gate, for a developer's machine and for CI: node scripts/gate.mjs TIER... [options]
-//   commit   boundaries, types, unit tests
+//   commit   boundaries, spacing, types, unit tests
 //   native   the core and host builds and their tests; only when the native code changed,
 //            and every scenario of motion-virtual when the motion code did; off CI, every app
 //            opens on synthetic cameras whatever changed
@@ -45,6 +45,7 @@ const STAGES = [
   { name: "firmware-build", tier: "native", builds: true, cwd: join(ROOT, "firmware"), run: ["pio", "run", "-e", "teensy40"] },
   { name: "symbols", tier: "native", check: unresolved },
   { name: "boundaries", tier: "commit", run: node("scripts/check-boundaries.mjs") },
+  { name: "spacing", tier: "commit", run: node("scripts/check-spacing.mjs") },
   { name: "contracts", tier: "commit", run: node("app/scripts/generate-agent-contracts.mjs") },
   { name: "types", tier: "commit", cwd: APP, run: node(join(ROOT, "node_modules/vue-tsc/bin/vue-tsc.js"), "--noEmit") },
   { name: "unit", tier: "commit", ...vitest("--exclude", SHADERS) },

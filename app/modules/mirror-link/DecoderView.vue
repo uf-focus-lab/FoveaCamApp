@@ -121,7 +121,7 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
       <DecoderEmptyState v-if="!hasGrid" :reason="caption" />
     </div>
     <div class="legend">
-      <span :style="{ visibility: hasGrid ? 'visible' : 'hidden' }"><i class="black" /> 0 black <i class="white" /> 1 white · hatched excluded</span>
+      <span title="Hatched cells are excluded" :style="{ visibility: hasGrid ? 'visible' : 'hidden' }"><i class="black" /> 0 black <i class="white" /> 1 white</span>
       <UiButton v-if="sampleGridLabel" class="sample-grid-button" icon="grid" :aria-label="sampleGridLabel"
         :title="sampleGridLabel" :pressed="showSampleGrid" @click="showSampleGrid = !showSampleGrid" />
     </div>
@@ -131,7 +131,7 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
 <style scoped lang="scss">
 .decoder { width: 100%; min-width: 0; }
 .matrix {
-  box-sizing: border-box; width: 100%; aspect-ratio: 4 / 3; container-type: size;
+  box-sizing: border-box; width: 100%; aspect-ratio: 16 / 9; container-type: size;
   display: grid; place-items: center; overflow: hidden;
   background: var(--bg-canvas); border: 1px solid var(--border);
   cursor: zoom-in;
@@ -145,11 +145,11 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
 .preview { box-shadow: inset 0 0 0 1px #7bc5f2; background: #7bc5f230; }
 canvas { display: block; width: 100%; height: 100%; margin: 0; image-rendering: pixelated; }
 .legend {
-  display: flex; align-items: center; justify-content: space-between; gap: .5ch; min-height: 28px;
-  color: var(--text-muted); font-size: 0.7em; line-height: 1.6;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); min-height: var(--h-control);
+  color: var(--text-muted); font-size: var(--fs-label);
 }
-.legend i { display: inline-block; width: 0.7em; height: 0.7em; border: 1px solid #888; vertical-align: baseline; }
+.legend i { display: inline-block; width: 8px; height: 8px; border: 1px solid #888; vertical-align: baseline; }
 .black { background: #000; }
-.white { background: #fff; margin-left: 0.5em; }
+.white { background: #fff; margin-left: var(--sp-4); }
 .sample-grid-button { margin-left: auto; }
 </style>

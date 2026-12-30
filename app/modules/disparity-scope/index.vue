@@ -11,6 +11,8 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
+import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
@@ -304,12 +306,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 </script>
 
 <template>
-  <!-- --p reserves the drawer's height below the content (same idiom as
-       manual-control) so the fixed-position drawer never obscures the tail of
-       the scrollable page. -->
   <div
     class="camera-row cameras"
-    :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
+    :style="{ '--drawer': drawer_height + 'px' }"
   >
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
@@ -393,67 +392,66 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
   </div>
 
   <Drawer v-model="drawer_height">
-    <div class="drawer-columns ui-controls native-controls">
-      <!-- Column 1: Global Parameters -->
-      <div class="options">
-        <h4>
-          <span>Parameters</span>
-          <UiButton variant="quiet" icon="reset" :title="paramsClaim ?? 'Reset to defaults'" aria-label="Reset the parameters" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)" />
-        </h4>
-        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.scale']">
-          <RangeSlider
-            v-model="scale_ratio" :disabled="claimed"
-            :min="0"
-            :max="1"
-            :neutral="DEFAULT_TUNING.scale"
-            :step="0.01"
-          >
-            <span>Scale</span>
-            <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
-          </RangeSlider>
-        </ClaimBadge>
-        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.min_score']">
-          <RangeSlider v-model="min_score" :disabled="claimed" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
-            <span>Min Score</span>
-            <span>{{ min_score.toFixed(2) }}</span>
-          </RangeSlider>
-        </ClaimBadge>
-        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.timeout']">
-          <RangeSlider
-            v-model="timeout_ratio" :disabled="claimed"
-            :min="0"
-            :max="1"
-            :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
-            :step="0.01"
-            title="Convergence window after the last activity. Hard left disables auto-vergence corrections — a running tracker keeps the foveas following its target; hard right never times out."
-          >
-            <span>Timeout</span>
-            <span>
-              <!-- Tinted: the hard-left knob sits ~0 px from the
-                   ~100 ms position, so the label is the disambiguator. -->
-              <template v-if="timeout_disabled"
-                ><span :style="{ color: 'var(--warn)' }">disabled</span></template
-              >
-              <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} ms</template>
-              <template v-else> &#x221E; </template>
-            </span>
-          </RangeSlider>
-        </ClaimBadge>
-        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_x']">
-          <RangeSlider v-model="expand_x" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
-            <span>Expand X</span>
-            <span>{{ (expand_x * 100).toFixed(1) }}%</span>
-          </RangeSlider>
-        </ClaimBadge>
-        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_y']">
-          <RangeSlider v-model="expand_y" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
-            <span>Expand Y</span>
-            <span>{{ (expand_y * 100).toFixed(1) }}%</span>
-          </RangeSlider>
-        </ClaimBadge>
-        <h4><span>Display</span></h4>
-        <label
-          class="entry"
+    <UiPanel title="Parameters">
+      <template #head>
+        <UiButton class="actions" variant="quiet" icon="reset" :title="paramsClaim ?? 'Reset to defaults'" aria-label="Reset the parameters" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)" />
+      </template>
+      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.scale']">
+        <RangeSlider
+          v-model="scale_ratio" :disabled="claimed"
+          :min="0"
+          :max="1"
+          :neutral="DEFAULT_TUNING.scale"
+          :step="0.01"
+        >
+          <span>Scale</span>
+          <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
+        </RangeSlider>
+      </ClaimBadge>
+      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.min_score']">
+        <RangeSlider v-model="min_score" :disabled="claimed" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
+          <span>Min Score</span>
+          <span>{{ min_score.toFixed(2) }}</span>
+        </RangeSlider>
+      </ClaimBadge>
+      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.timeout']">
+        <RangeSlider
+          v-model="timeout_ratio" :disabled="claimed"
+          :min="0"
+          :max="1"
+          :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
+          :step="0.01"
+          title="Convergence window after the last activity. Hard left disables auto-vergence corrections — a running tracker keeps the foveas following its target; hard right never times out."
+        >
+          <span>Timeout</span>
+          <span>
+            <!-- Tinted: the hard-left knob sits ~0 px from the
+                 ~100 ms position, so the label is the disambiguator. -->
+            <template v-if="timeout_disabled"
+              ><span :style="{ color: 'var(--warn)' }">disabled</span></template
+            >
+            <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} ms</template>
+            <template v-else> &#x221E; </template>
+          </span>
+        </RangeSlider>
+      </ClaimBadge>
+      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_x']">
+        <RangeSlider v-model="expand_x" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
+          <span>Expand X</span>
+          <span>{{ (expand_x * 100).toFixed(1) }}%</span>
+        </RangeSlider>
+      </ClaimBadge>
+      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_y']">
+        <RangeSlider v-model="expand_y" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
+          <span>Expand Y</span>
+          <span>{{ (expand_y * 100).toFixed(1) }}%</span>
+        </RangeSlider>
+      </ClaimBadge>
+    </UiPanel>
+    <div>
+      <UiPanel title="Display">
+        <UiRow
+          label="Zoom Ratio"
           :title="
             state.zoom > 0
               ? 'Explicit zoom drives both the sliced-view crop and the ' +
@@ -468,10 +466,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
                   : 'Auto — no override or calibrated magnification available (falls back to 1); set a value'
           "
         >
-          <span>Zoom Ratio</span>
           <!-- Auto hint expands to the LEFT; the input stays anchored so
                toggling zoom 0↔value never reflows a neighbor. -->
-          <span class="zoom-value">
+          <template #default>
             <span
               v-if="state.zoom === 0"
               class="auto-hint"
@@ -481,381 +478,158 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
               >{{ auto_hint }}</span
             >
             <UiNumberField v-model="state.zoom" class="zoom" label="Zoom, 0 is auto" :min="0" :max="100" :step="0.1" :digits="2" />
-          </span>
-        </label>
-        <h4><span>Capture Mode</span></h4>
-        <!-- Intent selector — ALWAYS enabled (the session gates engagement) —
-             the Tracker Type segmented idiom. While intent is on but not
-             engaged the ACTIVE option tints warn (intent ≠ effect cue) and
-             the always-rendered Status row stays compact (text swaps only,
-             layout-stable), the blocked DETAIL its title. -->
+          </template>
+        </UiRow>
+      </UiPanel>
+      <UiPanel title="Capture Mode">
+        <!-- The choice stays enabled: the session decides when it takes effect. -->
         <UiSegmented
           v-model="captureMode"
           :options="CAPTURE_OPTIONS"
-          class="choice"
-          :class="{ pending: capturePending }"
+          wide
+          :pending="capturePending"
           label="Capture mode"
         />
-        <div class="entry">
-          <span>Status</span>
-          <span
-            class="capture-status"
-            :class="captureStatus.tone"
-            :title="captureStatus.title"
-          >{{ captureStatus.text }}</span>
-        </div>
-      </div>
-      <!-- Column 2: the loop's gains -->
-      <div class="options">
-        <h4 title="Share of the measured error taken per step">
-          <span>Gains</span>
-          <UiButton variant="quiet" icon="reset" :title="gainsClaim ?? 'Reset to defaults'" aria-label="Reset the gains" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))" />
-        </h4>
-        <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed }" :session :paths="[`tuning.${g.key}`]">
-          <RangeSlider
-            :disabled="claimed"
-            :model-value="gains[g.key].value"
-            @update:model-value="gains[g.key].value = $event"
-            :title="g.title"
-            :min="g.range[0]"
-            :max="g.range[1]"
-            :neutral="DEFAULT_TUNING[g.key]"
-            :step="g.step"
-          >
-            <span>{{ g.label }}</span>
-            <span>{{ gains[g.key].value.toFixed(2) }}</span>
-          </RangeSlider>
-        </ClaimBadge>
-      </div>
-      <!-- Column 3: Vergence Angles -->
-      <div class="options">
-        <h4
-          title="Live loop readout — dragging a slider takes over: auto-vergence corrections freeze and the dragged value applies. A running tracker stays on and the foveas keep following it through your manual values. Drag on the view or toggle the tracker off and on to hand control back."
-        >
-          <span>Vergence Angles</span>
-          <span class="h4-actions">
-            <UiButton
-              variant="quiet" :icon="telemetry.vergence_paused ? 'play' : 'pause'"
-              :disabled="timeout_disabled"
-              :title="pauseTitle"
-              :aria-label="telemetry.vergence_paused ? 'Resume auto-vergence' : 'Pause auto-vergence'"
-              @click="togglePause"
-            />
-            <UiButton
-              variant="quiet" icon="reset" aria-label="Reset the vergence"
-              title="Zero the loop state — auto re-converges; under a manual hold this zeroes your corrections (a following tracker keeps the aim; otherwise the eyes re-aim at the last target)"
-              @click="resetVergence"
-            />
-          </span>
-        </h4>
-        <RangeSlider v-model="pidVerge" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
-          <span>Verge</span>
-          <span>{{ degrees(pidVerge).toFixed(2) }}&deg;</span>
-        </RangeSlider>
-        <RangeSlider v-model="pidPanX" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
-          <span>Pan X</span>
-          <span>{{ degrees(pidPanX).toFixed(2) }}&deg;</span>
-        </RangeSlider>
-        <RangeSlider v-model="pidPanY" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
-          <span>Pan Y</span>
-          <span>{{ degrees(pidPanY).toFixed(2) }}&deg;</span>
-        </RangeSlider>
-        <RangeSlider v-model="pidVshift" :min="-vShiftLimit" :max="vShiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
-          <span>V-Shift</span>
-          <span>{{ degrees(pidVshift).toFixed(2) }}&deg;</span>
-        </RangeSlider>
-        <fieldset class="debug">
-          <legend>Loop</legend>
-          <div>
-            <span>Status</span>
-            <span class="loop-status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
-              :title="mark?.title" /><StateGlyph class="fault-glyph" :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
-              icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span>
-          </div>
-          <div>
-            <span>Pan&nbsp;X</span>
-            <span>{{ degrees(pidPanX).toFixed(3) }}&deg;</span>
-          </div>
-          <div>
-            <span>Pan&nbsp;Y</span>
-            <span>{{ degrees(pidPanY).toFixed(3) }}&deg;</span>
-          </div>
-          <div><span>Verge</span><span>{{ degrees(pidVerge).toFixed(4) }}&deg;</span></div>
-          <div>
-            <span>Distance (cmd)</span>
-            <span>
-              <template v-if="telemetry.commanded_distance !== Infinity">
-                {{ (telemetry.commanded_distance / 1000).toFixed(3) }} m
-              </template>
-              <template v-else> &#x221E; </template>
-            </span>
-          </div>
-          <div><span>V-Shift</span><span>{{ degrees(pidVshift).toFixed(3) }}&deg;</span></div>
-        </fieldset>
-      </div>
-      <!-- Column 4: Wide-angle Tracker -->
-      <div class="options">
-        <h4>
-          <span>Tracker</span>
-          <UiToggle v-model="state.tracker_enabled" label="Tracker" :title="state.tracker_enabled ? 'Disable tracker' : 'Enable tracker'" />
-        </h4>
-        <!-- Plain row + aria-label on the select (a bare <label> with no
-             control was inert + misassociated for a11y). -->
-        <div class="entry">
-          <span>Type</span>
-        </div>
-        <!-- Tracker engine — swaps on the fly; always shows the ACTIVE engine (spec §tracker). -->
-        <UiSegmented
-          v-model="state.tracker_type"
-          class="choice"
-          :options="TRACKER_OPTIONS"
-          label="Tracker type"
-        />
-        <label class="entry">
-          <span>Kernel</span>
-          <span class="kernel-size">
-            <UiNumberField v-model="kernel_w" label="Kernel width" bounded :min="8" :max="4096" :step="1" :digits="0" />
-            <span>&times;</span>
-            <UiNumberField v-model="kernel_h" label="Kernel height" bounded :min="8" :max="4096" :step="1" :digits="0" />
-          </span>
-        </label>
-        <div class="entry">
-          <span>Status</span>
-          <!-- "lost" = the auto-follow gate hit the lost-latch (spec §tracker);
-               re-enable or drag to re-arm. -->
-          <span v-if="telemetry.tracker_fault" class="tracker-fault" :title="`${telemetry.tracker_fault}\nThe target follows the pointer only`">
-            <StateGlyph state="fault" /> not running
-          </span>
-          <span v-else>{{
-            telemetry.tracker_bbox
-              ? "tracking"
-              : state.tracker_enabled
-                ? telemetry.tracker_lost
-                  ? "lost"
-                  : "armed"
-                : "off"
-          }}</span>
-        </div>
-      </div>
+        <UiRow label="Status">
+          <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
+        </UiRow>
+      </UiPanel>
     </div>
+    <UiPanel title="Gains" hint="Share of the measured error taken per step">
+      <template #head>
+        <UiButton class="actions" variant="quiet" icon="reset" :title="gainsClaim ?? 'Reset to defaults'" aria-label="Reset the gains" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))" />
+      </template>
+      <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed }" :session :paths="[`tuning.${g.key}`]">
+        <RangeSlider
+          :disabled="claimed"
+          :model-value="gains[g.key].value"
+          @update:model-value="gains[g.key].value = $event"
+          :title="g.title"
+          :min="g.range[0]"
+          :max="g.range[1]"
+          :neutral="DEFAULT_TUNING[g.key]"
+          :step="g.step"
+        >
+          <span>{{ g.label }}</span>
+          <span>{{ gains[g.key].value.toFixed(2) }}</span>
+        </RangeSlider>
+      </ClaimBadge>
+    </UiPanel>
+    <UiPanel
+      title="Vergence Angles"
+      hint="Live loop readout — dragging a slider takes over: auto-vergence corrections freeze and the dragged value applies. A running tracker stays on and the foveas keep following it through your manual values. Drag on the view or toggle the tracker off and on to hand control back."
+    >
+      <template #head>
+        <span class="actions">
+          <UiButton
+            variant="quiet" :icon="telemetry.vergence_paused ? 'play' : 'pause'"
+            :disabled="timeout_disabled"
+            :title="pauseTitle"
+            :aria-label="telemetry.vergence_paused ? 'Resume auto-vergence' : 'Pause auto-vergence'"
+            @click="togglePause"
+          />
+          <UiButton
+            variant="quiet" icon="reset" aria-label="Reset the vergence"
+            title="Zero the loop state — auto re-converges; under a manual hold this zeroes your corrections (a following tracker keeps the aim; otherwise the eyes re-aim at the last target)"
+            @click="resetVergence"
+          />
+        </span>
+      </template>
+      <RangeSlider v-model="pidVerge" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+        <span>Verge</span>
+        <span>{{ degrees(pidVerge).toFixed(2) }}&deg;</span>
+      </RangeSlider>
+      <RangeSlider v-model="pidPanX" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+        <span>Pan X</span>
+        <span>{{ degrees(pidPanX).toFixed(2) }}&deg;</span>
+      </RangeSlider>
+      <RangeSlider v-model="pidPanY" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+        <span>Pan Y</span>
+        <span>{{ degrees(pidPanY).toFixed(2) }}&deg;</span>
+      </RangeSlider>
+      <RangeSlider v-model="pidVshift" :min="-vShiftLimit" :max="vShiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+        <span>V-Shift</span>
+        <span>{{ degrees(pidVshift).toFixed(2) }}&deg;</span>
+      </RangeSlider>
+    </UiPanel>
+    <UiPanel title="Loop">
+      <UiRow label="Status">
+        <template #value><span class="loop-status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')"><StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
+          :title="mark?.title" /><StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
+          icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span></template>
+      </UiRow>
+      <UiRow label="Pan X"><template #value>{{ degrees(pidPanX).toFixed(3) }}&deg;</template></UiRow>
+      <UiRow label="Pan Y"><template #value>{{ degrees(pidPanY).toFixed(3) }}&deg;</template></UiRow>
+      <UiRow label="Verge"><template #value>{{ degrees(pidVerge).toFixed(4) }}&deg;</template></UiRow>
+      <UiRow label="Distance (cmd)">
+        <template #value>{{ telemetry.commanded_distance !== Infinity ? `${(telemetry.commanded_distance / 1000).toFixed(3)} m` : "∞" }}</template>
+      </UiRow>
+      <UiRow label="V-Shift"><template #value>{{ degrees(pidVshift).toFixed(3) }}&deg;</template></UiRow>
+    </UiPanel>
+    <UiPanel title="Tracker">
+      <template #head>
+        <UiToggle class="actions" v-model="state.tracker_enabled" label="Tracker" :title="state.tracker_enabled ? 'Disable tracker' : 'Enable tracker'" />
+      </template>
+      <!-- Tracker engine — swaps on the fly; always shows the ACTIVE engine (spec §tracker). -->
+      <UiRow label="Type"><UiSegmented v-model="state.tracker_type" :options="TRACKER_OPTIONS" label="Tracker type" /></UiRow>
+      <UiRow label="Kernel" inline>
+        <UiNumberField v-model="kernel_w" class="kernel" label="Kernel width" bounded :min="8" :max="4096" :step="1" :digits="0" />
+        <span>&times;</span>
+        <UiNumberField v-model="kernel_h" class="kernel" label="Kernel height" bounded :min="8" :max="4096" :step="1" :digits="0" />
+      </UiRow>
+      <UiRow label="Status">
+        <template #value>
+          <!-- "lost" = the auto-follow gate hit the lost-latch (spec §tracker);
+             re-enable or drag to re-arm. -->
+        <span v-if="telemetry.tracker_fault" class="tracker-fault" :title="`${telemetry.tracker_fault}\nThe target follows the pointer only`">
+          <StateGlyph state="fault" /> not running
+        </span>
+        <span v-else>{{
+          telemetry.tracker_bbox
+            ? "tracking"
+            : state.tracker_enabled
+              ? telemetry.tracker_lost
+                ? "lost"
+                : "armed"
+              : "off"
+        }}</span>
+        </template>
+      </UiRow>
+    </UiPanel>
   </Drawer>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .cameras {
-  --p: 0; // drawer-height bottom reserve (bound inline from drawer_height)
-  --column-chrome: 7.5em;
-  padding: 1em 0 calc(1em + var(--p)) 0;
+  --pad-column: calc(2 * var(--sp-8) + var(--h-caption));
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + 2 * var(--h-row) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
-
-.fault {
-  color: var(--danger-text);
-}
-
-.fault-glyph {
-  vertical-align: middle;
-  margin-inline-end: 0.3em;
-}
-
-.hidden {
-  visibility: hidden;
-}
-
+/* Under the pictures: numbers, and below them the state of the loop. */
 .report {
-  user-select: none;
-  font-family: var(--font-mono);
-  // Numbers above, the state below them, as wide as the streams.
-  font-size: clamp(var(--fs-xs), 1vw, 1.4em);
-  font-weight: 500;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 1em 0;
   display: grid;
-  grid-template-columns: auto 6.5ch auto minmax(0, 1fr);
-  row-gap: 0.3em;
-  column-gap: 0.8ch;
+  grid-template-columns: auto 7ch auto minmax(0, 1fr);
+  grid-auto-rows: var(--h-row);
   align-items: center;
+  column-gap: var(--sp-4);
+  inline-size: 100%;
+  margin-block-start: var(--sp-4);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
   white-space: nowrap;
-  .value {
-    text-align: right;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .state {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    gap: 0.8ch;
-  }
-  .status {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-weight: 600;
-  }
-  .override {
-    display: grid;
-    color: var(--warn);
-  }
+  user-select: none;
 }
-
-.drawer-columns {
-  display: flex;
-  flex-direction: row;
-  width: 100%;
-
-  & > .options {
-    flex: 1;
-    border-right: 1px solid var(--tint-2);
-    &:last-child {
-      border-right: none;
-    }
-  }
-}
-
-.options {
-  min-width: 0;
-  padding: 1em;
-
-  h4 {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin: 0.75em 0 0.25em;
-    font-weight: 600;
-    opacity: 0.7;
-    text-transform: uppercase;
-    font-size: 0.8em;
-    letter-spacing: 0.02em;
-    --ui-control-height: 22px;
-
-    &:first-child {
-      margin-top: 0;
-    }
-  }
-
-  .h4-actions {
-    display: flex;
-    gap: 0.5ch;
-  }
-
-  // As wide as the column.
-  .choice {
-    display: flex;
-    width: 100%;
-    margin: 0.35em 0;
-    font-size: 12px;
-
-    :deep(button) { flex: 1 1 auto; min-width: 0; padding-inline: 3px; }
-
-    // Intent on, not engaged: the choice itself shows intent ≠ effect (the
-    // blocked detail is the status title).
-    &.pending :deep(button.is-selected) { background-color: var(--warn); }
-  }
-
-  .entry {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1ch;
-    margin: 0.35em 0;
-    font-size: 0.9em;
-
-    .number {
-      width: 8ch;
-    }
-
-    input[type="checkbox"] {
-      margin: 0;
-    }
-
-    select {
-      font: inherit;
-      color: inherit;
-      background: var(--tint-1);
-      border: 1px solid var(--tint-3);
-      border-radius: 4px;
-      padding: 0.1em 0.4em;
-      cursor: pointer;
-    }
-
-    .capture-status {
-      text-align: right;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      &.muted {
-        color: var(--text-muted);
-      }
-      &.warn {
-        color: var(--warn);
-      }
-    }
-
-    .kernel-size {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      .number { width: 46px; }
-      :deep(.well) { gap: 0; padding-inline: 3px; }
-    }
-
-    .zoom-value {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5ch;
-    }
-
-    .auto-hint {
-      font-size: var(--fs-label);
-      color: var(--text-muted);
-      white-space: nowrap;
-      // Degenerate Auto (no calibrated magnification) is warn-colored, not silent.
-      &.uncal {
-        color: var(--warn);
-      }
-    }
-  }
-}
-
-.debug {
-  container-type: inline-size;
-  min-inline-size: 0;
-  margin-top: 1em;
-  border: 1px solid var(--tint-4);
-  border-radius: 4px;
-  padding: 0.5em 1em 1em;
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-
-  legend {
-    padding: 0 0.5ch;
-    opacity: 0.7;
-  }
-
-  div {
-    display: flex;
-    justify-content: space-between;
-    gap: 1ch;
-    padding: 0.15em 0;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-
-    & > span:first-child {
-      opacity: 0.7;
-    }
-    // A narrow column holds a name above its value.
-    @container (max-width: 34ch) {
-      flex-direction: column;
-      gap: 0;
-      & > span:last-child { text-align: right; }
-    }
-    & > .loop-status {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-  }
-}
+.report .value { color: var(--text); font-size: var(--fs-title); font-variant-numeric: tabular-nums; text-align: right; }
+.state { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-4); }
+.status { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
+.override { display: grid; color: var(--warn); }
+.actions { display: flex; gap: var(--sp-2); margin-inline-start: auto; }
+.zoom { inline-size: 64px; }
+.kernel { inline-size: 48px; }
+.auto-hint { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+.loop-status :deep(.state-glyph) { margin-inline-end: var(--sp-4); vertical-align: middle; }
+.hidden { visibility: hidden; }
+.muted { color: var(--text-muted); }
+/* No calibrated magnification: the zoom falls back to 1. */
+.warn, .uncal { color: var(--warn); }
+.fault, .tracker-fault, .status.fault { color: var(--danger-text); }
 </style>

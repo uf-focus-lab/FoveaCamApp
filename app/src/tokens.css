@@ -48,6 +48,12 @@
     --h-table-row: 14px;
     --h-caption: 20px;   /* a tile's caption, a panel's title */
 
+    /* ---- Lanes of a UiRow ------------------------------------------------ */
+    --w-label: 80px;     /* 12 characters */
+    --w-select: 100px;   /* who sets the value */
+    --w-choice: 112px;
+    --w-slider: 240px;   /* at most; 160 at least */
+
     /* ---- Shape ---------------------------------------------------------- */
     --radius: 3px;       /* controls; tiles and panels have none */
 

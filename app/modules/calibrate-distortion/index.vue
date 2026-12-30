@@ -187,8 +187,7 @@ function toMat(H: number[]) {
 .marker-field { inline-size: 12ch; }
 .volts { align-self: flex-start; font-variant-numeric: tabular-nums; white-space: pre; }
 .cameras {
-  --tile-heights: 1.5; // two pictures
-  --column-chrome: 17em;
+  --picture-column: 17em;
   padding: 1em 0;
 }
 </style>

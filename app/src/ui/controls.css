@@ -72,8 +72,8 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  border-radius: 12px;
-  padding: 2px;
+  border-radius: var(--sp-12);
+  padding: var(--sp-2);
   border: 1px solid var(--ui-border);
   background: var(--ui-surface);
 }
@@ -119,6 +119,9 @@
   background-color: var(--ui-choice-fill);
   color: var(--ui-bg);
 }
+.ui-controls .ui-segmented.is-wide { display: flex; width: 100%; }
+.ui-controls .ui-segmented.is-wide button { flex: 1 1 auto; min-width: 0; padding-inline: var(--sp-4); }
+.ui-controls .ui-segmented.is-pending button.is-selected { background-color: var(--warn); }
 .ui-controls .ui-segmented button.is-selected:active {
   box-shadow: none;
 }
@@ -137,6 +140,6 @@
 .ui-refused {
   outline: 1px solid var(--ui-danger, var(--danger-text));
   outline-offset: 1px;
-  border-radius: 3px;
+  border-radius: var(--radius);
 }
 span.ui-refused { outline: none; color: var(--ui-danger, var(--danger-text)); }

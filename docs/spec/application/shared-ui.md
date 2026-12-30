@@ -8,9 +8,9 @@ For numeric plots and spatial readouts, the [chart design specification](./chart
 | --- | --- |
 | `WindowChrome.vue` | Arranges the title, optional subtitle and home button, leading controls, toolbar, and overlay. The home button emits `back-to-home`. The Electron title-bar adapter supplies native drag regions and spacing for the operating system's controls. The browser host uses the same chrome for its viewport-managed windows. |
 | `WindowControls.vue` | Presents named close, minimize, and maximize or restore buttons. The buttons emit intent. The host owns focus, placement, state transitions, and disposal. |
-| `UiRow.vue` | A label, its control (default slot) and its `value`. Without a control it is a read-out, 18 px high instead of 22. A `mark` slot stands beside the label. `--ui-row-label` on a parent gives its rows one label width. |
-| `UiPanel.vue` | A group of rows: 8 px padding, rows 2 px apart, an optional 20 px `title` row with a `head` slot, and with `line` a line below it instead of a gap. No border, tint or radius. |
-| `RangeSlider.vue` | Emits numeric value updates through `v-model`. Supports bounds, steps, readout precision, disabled state, optional drag detents, and step-aligned tick marks. A supplied `neutral` anchors the fill and enables reset. |
+| `UiRow.vue` | A label, its control (default slot) and its `value`. Without a control it is a read-out, 18 px high instead of 22. Lanes from tokens: the label, a `mode` slot for who sets the value, the control, the value; a select in the control lane has one width. `aligned` puts a read-out on the pitch of the rows with controls. A `mark` slot stands beside the label. |
+| `UiPanel.vue` | A group of rows: 8 px padding, rows 2 px apart, an optional 20 px `title` row with a `head` slot, and with `line` a line below it instead of a gap. No border, tint or radius. `hint` is the title's tooltip. Panels placed in a `Drawer` (`app/src/components`) are its columns, at most 256 px wide; the drawer is as high as they are, up to 40 % of the window, and reports its height so that the page makes room. |
+| `RangeSlider.vue` | Emits numeric value updates through `v-model`. Supports bounds, steps, readout precision, disabled state, optional drag detents, and step-aligned tick marks. A supplied `neutral` anchors the fill and enables reset. Marks keep 8 px between them, detents first; the cursor alone crosses the whole track. `entry` gives the text of the read-out and what a click on it edits, for a value in other units than the track. |
 | `UiDial.vue` | Edits a full-turn angle with an optional numeric readout. Pass `neutral` in the dial's native units to enable reset. |
 | `FrameView.vue` and `StreamView.vue` | Use the original frame canvas, hanging captions, overlay slots, and native fullscreen action. Addressable streams wire the project action to their projection descriptor. StreamView consumes stream payloads and delegates frame rendering to FrameView. |
 | `InlineSelect.vue` | Presents an editable selection in the established inline text style. Use it where the original interface presents a text-style selector. |
@@ -37,7 +37,7 @@ When focus is on an enabled slider, slider thumb, or dial with a declared `neutr
 
 ## Choices
 
-A few fixed choices stand side by side in `UiSegmented`; a longer or open list goes in `UiSelect`, a native select in the look of the other fields. Both take options of `value`, `label`, `title` and `disabled`.
+A few fixed choices stand side by side in `UiSegmented`; a longer or open list goes in `UiSelect`, a native select in the look of the other fields. Both take options of `value`, `label`, `title` and `disabled`. `wide` fills the row; `pending` tints a choice that is not in effect.
 
 ## Slider interaction
 

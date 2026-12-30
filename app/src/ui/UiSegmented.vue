@@ -7,6 +7,10 @@ const props = defineProps<{
   label: string;
   options: readonly { value: Value; label: string; icon?: string; iconOnly?: boolean; title?: string; disabled?: boolean; popoverTarget?: string }[];
   allowEmpty?: boolean;
+  /** As wide as its row. */
+  wide?: boolean;
+  /** Chosen, and not in effect. */
+  pending?: boolean;
 }>();
 
 const group = ref<HTMLDivElement>();
@@ -35,7 +39,7 @@ function move(event: KeyboardEvent, value: Value) {
 </script>
 
 <template>
-  <div ref="group" class="ui-segmented" :role="allowEmpty ? 'group' : 'radiogroup'" :aria-label="label">
+  <div ref="group" class="ui-segmented" :class="{ 'is-wide': wide, 'is-pending': pending }" :role="allowEmpty ? 'group' : 'radiogroup'" :aria-label="label">
     <button v-for="option in options" :key="option.value" type="button" :role="allowEmpty ? undefined : 'radio'"
       class="ui-control" :class="{ 'is-selected': option.value === model }" :disabled="option.disabled"
       :aria-checked="allowEmpty ? undefined : option.value === model"

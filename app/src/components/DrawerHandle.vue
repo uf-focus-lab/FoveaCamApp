@@ -29,7 +29,7 @@ defineProps<{ open: boolean }>();
   border: 0;
   color: var(--text);
   font: inherit;
-  font-size: 0.8em;
+  font-size: var(--fs-xs);
 
   &:focus-visible {
     z-index: 1;
@@ -40,9 +40,9 @@ defineProps<{ open: boolean }>();
 
 .edge-button {
   cursor: pointer;
-  min-width: 3em;
-  min-height: 2em;
-  border-radius: 0.5em 0.5em 0 0;
+  inline-size: 36px;
+  block-size: var(--h-caption);
+  border-radius: var(--radius) var(--radius) 0 0;
   background: color-mix(in srgb, var(--bg-chrome) 40%, transparent);
 
   &:hover,
@@ -54,7 +54,7 @@ defineProps<{ open: boolean }>();
 .grab-area {
   cursor: ns-resize;
   width: 100%;
-  height: 1em;
+  block-size: var(--sp-12);
   background: var(--bg-app);
   border-block: 0.5px solid var(--tint-8);
   user-select: none;

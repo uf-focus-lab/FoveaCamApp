@@ -10,30 +10,24 @@ const error = computed(() =>
 </script>
 
 <template>
-  <textarea v-model="points.raw" :class="{ error }" rows="8"></textarea>
+  <textarea v-model="points.raw" :class="{ error }" rows="7" aria-label="Set points, one a line"></textarea>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 textarea {
   display: block;
-  margin-block: 2px;
-  padding: 1ch;
-  line-height: 1.6em;
-  overflow: auto;
+  flex: auto;
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: var(--sp-4);
   color: inherit;
-  font-family: inherit;
+  font: var(--fs-body)/var(--h-row) var(--font-mono);
   background: none;
-  border-radius: 0;
-  border: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   resize: none;
-  &:focus {
-    outline: 2px solid #08f;
-    &.error {
-      outline: 2px solid #ff0;
-    }
-  }
-  &.error {
-    outline: 2px solid #f00;
-  }
 }
+textarea:focus { outline: 2px solid var(--accent-bright); }
+textarea.error { outline: 2px solid var(--danger-text); }
+textarea.error:focus { outline-color: var(--warn); }
 </style>

@@ -19,5 +19,5 @@ defineProps<{ status: Pick<StatusView, "state" | "text" | "title"> | null }>();
 </template>
 
 <style scoped>
-.motion-status-tag { display: inline-flex; align-items: center; gap: .5ch; margin-left: .5ch; white-space: nowrap; }
+.motion-status-tag { display: inline-flex; align-items: center; gap: var(--sp-4); margin-left: var(--sp-4); white-space: nowrap; }
 </style>

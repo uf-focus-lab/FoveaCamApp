@@ -1,18 +1,22 @@
 /* Three equal columns of a camera picture over a mirror pad or a second picture, aligned at the
-   top. The pictures take what the page's width and height leave them.
+   top. The pictures take what the page's width and height leave them, the pads what is left then.
    spec: docs/spec/application/design-language.md#4-spacing--layout */
 .camera-row {
-  --tile-heights: 1.75; /* a 4:3 picture and a square pad */
-  --column-chrome: 6em; /* a column's titles, rows and paddings */
-  --tile: max(160px, min((100vw - 4 * var(--sp-8)) / 3, (var(--page-height, 100vh) - var(--column-chrome)) / var(--tile-heights)));
+  --pad-column: 0px; /* what stands above, between and below a picture and a square pad */
+  --picture-column: 0px; /* the same of two pictures */
+  --free: calc(var(--page-height, 100vh) - var(--drawer, 0px));
+  --tile: max(160px, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--picture-column)) / 1.5));
+  --pad: min(var(--tile), var(--free) - var(--pad-column) - var(--tile) * .75);
   position: relative;
   display: flex;
   flex-flow: row wrap;
   justify-content: center;
   align-items: flex-start;
   column-gap: var(--sp-8);
+  box-sizing: border-box;
   width: 100%;
   margin: 0;
+  padding-block: var(--sp-8) calc(var(--sp-8) + var(--drawer, 0px));
 }
 .camera-row > .view {
   width: var(--tile);
@@ -26,3 +30,4 @@
   aspect-ratio: 4 / 3;
   min-height: 0;
 }
+.camera-row > .view > .pad-frame { inline-size: var(--pad); }

@@ -35,12 +35,11 @@ window narrows the whole workspace evenly so the camera row fits.
 Below the camera row, the two position pads sit at the outer
 edges. They show the commanded scan paths and their centers. **Start Scan**,
 **Auto Vergence**, and per-eye display controls use the space between the pads.
-Scroll down to reach these controls when the camera row fills the window.
 
-The bottom **Controls** drawer holds **Scan Controls** between both decoder panels.
+The bottom **Controls** drawer holds the **scan controls** of both eyes between the decoder panels.
 Click the up chevron at the bottom edge to open it or press `` Ctrl-` ``. Drag the
-horizontal grip to resize the drawer, or click the grip to close it. The drawer
-stops growing when its controls fit. Scroll within the drawer to see any controls
+horizontal grip to resize the drawer, or click the grip to close it. The pictures and
+pads shrink to make room for it. Scroll within the drawer to see any controls
 below the visible area. The per-eye display controls
 include **Preview Gain**, **Scan Gain**, **Invert brightness**, and **Rectify**.
 If rectification is unavailable, the **Rectify** tooltip explains why. The gear
@@ -53,7 +52,7 @@ the cursor; a crosshair with a degree readout marks where you aimed and the
 dashed path previews what the mirrors will trace. Releasing a target drag while the
 scan is idle automatically engages **Auto Vergence** to finish alignment. A drag during
 a scan changes the aim without engaging vergence. The **Axis** compass in
-**Scan Controls** sets the scan direction. The **Verge Distance** slider sets
+the drawer sets the scan direction. The **Verge Distance** slider sets
 the depth the two eyes converge on.
 
 On an uncalibrated rig the crosshair still follows your drag, but the mirrors do
@@ -187,8 +186,8 @@ The camera closes for the final row blank and flyback.
 The scope shows the mirror's angular offset in degrees and the camera exposures.
 The motion planner plans the path between rows, the turns and the flyback. A scan faster than
 the mirror can follow still runs at its period, as close to the plan as the mirror gets:
-**Ringing** gives the largest path error left in the valid window and **Amplitude** the
-share of the asked amplitude flown. Ringing turns amber past half a fovea pixel, Amplitude
+**Ringing** gives the largest path error left in the valid window and **Amp** the
+share of the asked amplitude flown. Ringing turns amber past half a fovea pixel, Amp
 below 100%. Dashed lines in the scope mark the asked amplitude. A path beyond the
 mirror's range turns its control red, and the previous scan keeps running. Check optical speed using evenly spaced flashes. If their spacing
 shrinks at the edges, shorten the illuminated interval and give that time to the

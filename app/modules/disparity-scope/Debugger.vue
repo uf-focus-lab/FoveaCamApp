@@ -99,8 +99,8 @@ const frameMatchRight = session.view("match_right");
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 1em;
-  padding: 1em;
+  gap: var(--sp-8);
+  padding: var(--sp-8);
 
   .wide {
     width: 100%;

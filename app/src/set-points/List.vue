@@ -52,33 +52,35 @@ function getUnit(i: number) {
       }}</pre>
     </button>
   </div>
-  <div
-    v-else-if="error"
-    class="v-center error-message"
-    style="user-select: none"
-  >
-    <h4 style="color: red">{{ error.name }}</h4>
-    <span style="color: yellow">{{ error.message }}</span>
+  <div v-else-if="error" class="none">
+    <strong>{{ error.name }}</strong>
+    <span>{{ error.message }}</span>
   </div>
-  <div v-else class="v-center">
-    <h4 style="color: gray; user-select: none">No Points Set</h4>
-  </div>
+  <div v-else class="none">No set points</div>
 </template>
 
 <style scoped lang="scss">
-.v-center {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
+.none {
+  display: grid;
+  place-content: center;
+  flex: auto;
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  text-align: center;
+  user-select: none;
+  strong { color: var(--danger-text); }
+  span { color: var(--warn); }
 }
+// Never higher than what stands beside it.
 .point-list {
-  overflow-x: hidden;
-  padding: 0.5em;
-  font-size: 0.8em;
+  flex: 1 1 0;
+  min-block-size: 0;
+  overflow: hidden auto;
+  font-size: var(--fs-label);
 }
 .point-entry {
-  width: 100%;
+  inline-size: 100%;
+  block-size: var(--h-row);
   padding: 0;
   border: none;
   background: none;
@@ -86,42 +88,18 @@ function getUnit(i: number) {
   font: inherit;
   text-align: inherit;
   display: flex;
-  flex-direction: row;
   align-items: center;
-  justify-content: flex-start;
-  overflow-x: scroll;
-  opacity: 0.8;
-  &:hover {
-    background-color: #fff2;
-  }
-  &.selected {
-    opacity: 1;
-    background-color: #08fa;
-  }
+  gap: var(--sp-4);
+  &:hover { background-color: var(--tint-1); }
+  &.selected { color: var(--text-bright); background-color: var(--accent); }
 }
-pre {
-  margin: 0;
-  font-family: inherit;
-}
+pre { margin: 0; font-family: inherit; }
 .sequence {
   user-select: none;
-  color: #888;
-  min-width: 4ch;
+  color: var(--text-muted);
+  min-inline-size: 3ch;
   text-align: right;
-  padding: 0.2em 1ch;
-  border-right: 1px solid #8884;
-  margin-right: 1ch;
-  .selected & {
-    opacity: 1;
-    color: #fffa;
-    background-color: #08f;
-    border-right: 1px solid black;
-  }
+  .selected & { color: inherit; }
 }
-.coordinates {
-  overflow: scroll;
-  .selected & {
-    color: white;
-  }
-}
+.coordinates { overflow: auto hidden; scrollbar-width: none; }
 </style>

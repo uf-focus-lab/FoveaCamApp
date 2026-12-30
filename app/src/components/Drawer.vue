@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import DrawerHandle from "./DrawerHandle.vue";
 
 const props = defineProps<{
@@ -13,22 +13,15 @@ const emit = defineEmits<{
 
 const collapseHeight = 50;
 const viewportHeight = ref(window.innerHeight);
-const requestedHeight = ref(Math.max(collapseHeight, props.modelValue || viewportHeight.value / 3));
+/** As dragged; until then a drawer is as high as its content, up to 40 % of the window. */
+const dragged = ref<number>();
 const drawer = ref<HTMLDivElement | null>(null);
 const expanded = ref(!!props.toggle);
 const maxHeight = computed(() =>
-  Math.min(requestedHeight.value, Math.max(0, viewportHeight.value - 80)),
+  Math.min(dragged.value ?? viewportHeight.value * 0.4, Math.max(0, viewportHeight.value - 80)),
 );
 let publishedHeight = 0;
 let observer: ResizeObserver | undefined;
-
-watch(
-  () => props.modelValue,
-  (value) => {
-    // The v-model also reports the visible height to the surrounding view.
-    if (value && value !== publishedHeight) requestedHeight.value = Math.max(collapseHeight, value);
-  },
-);
 
 function updateViewportHeight() {
   viewportHeight.value = window.innerHeight;
@@ -84,7 +77,7 @@ function resize(e: MouseEvent) {
     stopDrag();
     return;
   }
-  requestedHeight.value = Math.max(collapseHeight, height);
+  dragged.value = Math.max(collapseHeight, height);
 }
 
 function stopDrag() {
@@ -119,29 +112,27 @@ function activate(e: MouseEvent) {
       @click="activate"
     />
     <div v-if="expanded" class="drawer-scroll">
-      <div class="drawer-content">
+      <div class="drawer-content ui-controls native-controls">
         <slot></slot>
       </div>
     </div>
   </div>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .drawer {
   position: fixed;
   inset: auto 0 0;
-  z-index: 12; // over the empty text and the camera faults of the pictures
+  z-index: 12; /* over the empty text and the camera faults of the pictures */
+  display: flex;
+  flex-direction: column;
   background: var(--bg-chrome);
 }
-
-.drawer-scroll {
-  max-height: inherit;
-  overflow: auto;
-}
-
-.drawer-content {
-  // Keep the slot in normal flow and contain its vertical margins.
-  display: flow-root;
-  padding-bottom: 10px;
-}
+.drawer-button.grab-area { position: static; flex: none; transform: none; }
+.drawer-scroll { min-block-size: 0; overflow: auto; }
+/* Columns side by side from the left, a line between them. `drawer-fill` takes a row of its own. */
+.drawer-content { display: flex; flex-wrap: wrap; }
+.drawer-content > :deep(*) { flex: 1 1 calc(160px + 2 * var(--sp-8)); min-inline-size: 0; max-inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
+.drawer-content > :deep(.drawer-fill) { flex-basis: 100%; max-inline-size: none; }
+.drawer-content > :deep(* + *) { border-inline-start: 1px solid var(--border); }
 </style>

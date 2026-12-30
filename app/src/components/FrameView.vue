@@ -498,8 +498,8 @@ function mouseEdge(point: FramePointer | null) {
     }
     &.corner {
       position: absolute;
-      top: 0.3em;
-      right: 0.3em;
+      top: var(--sp-4);
+      right: var(--sp-4);
       z-index: 11;
     }
   }

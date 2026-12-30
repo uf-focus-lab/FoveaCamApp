@@ -33,16 +33,16 @@ import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
-import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
+import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiSelect from "@src/ui/UiSelect.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
-import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
 import SetPoints from "@src/set-points";
 import SetPointsEditor from "@src/set-points/Editor.vue";
 import SetPointsList from "@src/set-points/List.vue";
@@ -297,7 +297,7 @@ window.addEventListener("keydown", (e) => {
 <template>
   <div
     class="camera-row cameras"
-    :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
+    :style="{ '--drawer': drawer_height + 'px' }"
   >
     <div class="view">
       <StreamView
@@ -306,7 +306,10 @@ window.addEventListener("keydown", (e) => {
         :feed="frameL"
         :theme="THEME.L"
       >
-        <template #title><MotionStatusTag :status="halted" /></template>
+        <template #title>
+          <MotionStatusTag :status="halted" />
+          <span v-if="telemetry.split.l && !halted" class="split-tag" :style="{ color: THEME.L }">independent</span>
+        </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
         <PosPad
@@ -326,9 +329,6 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div class="split-tag" :class="{ on: telemetry.split.l && !halted }" :style="{ '--color': THEME.L }">
-        independent
-      </div>
     </div>
     <div class="view">
       <StreamView
@@ -384,16 +384,12 @@ window.addEventListener("keydown", (e) => {
           :color="THEME.C"
         />
       </StreamView>
-      <ConfigEntry class="view-row ui-controls native-controls">
-        <label>
-          <span>Zoom</span>
-          <input v-model.lazy.number="state.zoom" style="width: 4ch" />
-        </label>
-        <label>
-          <span>View</span>
-          <UiSelect v-model="state.view" label="View" :options="VIEW_OPTIONS" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title" />
-        </label>
-      </ConfigEntry>
+      <div class="view-row ui-controls native-controls">
+        <UiRow label="Zoom" inline><input v-model.lazy.number="state.zoom" class="zoom" aria-label="Zoom" /></UiRow>
+        <UiRow class="view-choice" label="View" inline>
+          <UiSelect v-model="state.view" class="view-select" label="View" :options="VIEW_OPTIONS" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title" />
+        </UiRow>
+      </div>
     </div>
     <div class="view">
       <StreamView
@@ -402,7 +398,10 @@ window.addEventListener("keydown", (e) => {
         :feed="frameR"
         :theme="THEME.R"
       >
-        <template #title><MotionStatusTag :status="halted" /></template>
+        <template #title>
+          <MotionStatusTag :status="halted" />
+          <span v-if="telemetry.split.r && !halted" class="split-tag" :style="{ color: THEME.R }">independent</span>
+        </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
         <PosPad
@@ -422,137 +421,85 @@ window.addEventListener("keydown", (e) => {
           />
         </PosPad>
       </MirrorPad>
-      <div class="split-tag" :class="{ on: telemetry.split.r && !halted }" :style="{ '--color': THEME.R }">
-        independent
-      </div>
     </div>
   </div>
   <Drawer v-model="drawer_height">
-    <HorizontalDivision
-      :division="0.6"
-      fit-content
-      :min-width-left="0.2"
-      :min-width-right="0.2"
-    >
-      <template #left>
-        <HorizontalDivision
-          :division="0.5"
-          fit-content
-          :min-width-left="0.3"
-          :min-width-right="0.3"
-        >
-          <template #left>
-            <SetPointsEditor :points="points" />
+    <UiPanel>
+      <SetPointsEditor :points="points" />
+    </UiPanel>
+    <UiPanel>
+      <SetPointsList
+        :points="points"
+        :unit="['°', '°', Scale.millimeters]"
+        v-model:select="setpoint_select"
+        v-model:hover="setpoint_hover"
+      />
+    </UiPanel>
+    <UiPanel>
+      <RangeSlider
+        v-model="state.verge"
+        :min="1"
+        :max="0"
+        :neutral="0"
+        :step="0.01"
+      >
+        <span>Verge Distance</span>
+        <span>
+          <template v-if="distance !== Infinity">
+            {{ (distance / 1000).toFixed(4) }}m
           </template>
-          <template #right>
-            <SetPointsList
-              :points="points"
-              :unit="['°', '°', Scale.millimeters]"
-              v-model:select="setpoint_select"
-              v-model:hover="setpoint_hover"
-            />
-          </template>
-        </HorizontalDivision>
+          <template v-else> &#x221E; </template>
+        </span>
+      </RangeSlider>
+      <RangeSlider
+        v-model="state.shift"
+        :min="-0.5"
+        :max="+0.5"
+        :neutral="0"
+        :step="0.1"
+      >
+        <span>Vertical Shift</span>
+        <span> {{ plusSign(state.shift.toFixed(4)) }}&deg; </span>
+      </RangeSlider>
+      <RangeSlider
+        v-model="state.cap_stack"
+        :min="1"
+        :max="200"
+        :neutral="1"
+        :step="10"
+      >
+        <span>Capture Stack</span>
+        <span>{{ state.cap_stack }}</span>
+      </RangeSlider>
+      <div class="shots">
+        <UiButton :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
+        <UiButton
+          :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
+          :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
+          @click="runRaster"
+        >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
+      </div>
+    </UiPanel>
+    <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
+    <UiPanel title="Capture Mode">
+      <UiSegmented v-model="captureMode" :options="CAPTURE_OPTIONS" wide :pending="capturePending" label="Capture mode" />
+      <UiRow label="Status">
+        <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
+      </UiRow>
+      <UiRow label="Remote Display">
+        <UiSelect v-model="state.remote_content" class="remote" label="Remote display" :options="REMOTE_OPTIONS" />
+      </UiRow>
+      <template v-if="state.remote_content === 'checker'">
+        <RangeSlider v-model="state.checker_corners" :min="1" :max="20" :neutral="6" :step="1">
+          <span>Checker</span>
+          <span>{{ state.checker_corners }} Corners</span>
+        </RangeSlider>
+        <RangeSlider v-model="state.checker_size_mm" :min="1" :max="100" :neutral="10" :step="1">
+          <span>Checker Size</span>
+          <span>{{ state.checker_size_mm }} mm</span>
+        </RangeSlider>
       </template>
-      <template #right>
-        <div class="options">
-          <RangeSlider
-            v-model="state.verge"
-            :min="1"
-            :max="0"
-            :neutral="0"
-            :step="0.01"
-          >
-            <span>Verge Distance</span>
-            <span>
-              <template v-if="distance !== Infinity">
-                {{ (distance / 1000).toFixed(4) }}m
-              </template>
-              <template v-else> &#x221E; </template>
-            </span>
-          </RangeSlider>
-          <RangeSlider
-            v-model="state.shift"
-            :min="-0.5"
-            :max="+0.5"
-            :neutral="0"
-            :step="0.1"
-          >
-            <span>Vertical Shift</span>
-            <span> {{ plusSign(state.shift.toFixed(4)) }}&deg; </span>
-          </RangeSlider>
-          <RangeSlider
-            v-model="state.cap_stack"
-            :min="1"
-            :max="200"
-            :neutral="1"
-            :step="10"
-          >
-            <span>Capture Stack</span>
-            <span>{{ state.cap_stack }}</span>
-          </RangeSlider>
-          <div class="shots ui-controls native-controls">
-            <UiButton :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
-            <UiButton
-              :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
-              :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
-              @click="runRaster"
-            >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
-          </div>
-          <!-- Capture Mode (spec §trigger-sync): intent selector — ALWAYS
-               enabled (the session gates engagement). While intent is on but not
-               engaged the ACTIVE option tints warn (intent ≠ effect cue) and the
-               always-rendered Status row stays compact (text swaps only), the
-               blocked DETAIL its title. -->
-          <div class="capture-mode ui-controls native-controls">
-            <span class="label">Capture Mode</span>
-            <UiSegmented
-              v-model="captureMode"
-              :options="CAPTURE_OPTIONS"
-              class="choice"
-              :class="{ pending: capturePending }"
-              label="Capture mode"
-            />
-            <div class="status-row">
-              <span>Status</span>
-              <span
-                class="capture-status"
-                :class="captureStatus.tone"
-                :title="captureStatus.title"
-              >{{ captureStatus.text }}</span>
-            </div>
-          </div>
-          <ConfigEntry class="ui-controls native-controls">
-            <label>
-              <span>Remote Display</span>
-              <UiSelect v-model="state.remote_content" label="Remote display" :options="REMOTE_OPTIONS" />
-            </label>
-          </ConfigEntry>
-          <template v-if="state.remote_content === 'checker'">
-            <RangeSlider
-              v-model="state.checker_corners"
-              :min="1"
-              :max="20"
-              :neutral="6"
-              :step="1"
-            >
-              <span>Checker</span>
-              <span>{{ state.checker_corners }} Corners</span>
-            </RangeSlider>
-            <RangeSlider
-              v-model="state.checker_size_mm"
-              :min="1"
-              :max="100"
-              :neutral="10"
-              :step="1"
-            >
-              <span>Checker Size</span>
-              <span>{{ state.checker_size_mm }} mm</span>
-            </RangeSlider>
-          </template>
-        </div>
-      </template>
-    </HorizontalDivision>
+    </UiPanel>
   </Drawer>
   <RemoteCanvasTeleport>
     <template v-if="state.remote_content === 'L+R'">
@@ -571,113 +518,32 @@ window.addEventListener("keydown", (e) => {
   </RemoteCanvasTeleport>
 </template>
 
-<style scoped lang="scss">
+<style scoped>
 .cameras {
-  --p: 0;
-  --column-chrome: 5.5em;
-  padding: 1em 0 calc(1em + var(--p)) 0;
+  --pad-column: calc(2 * var(--sp-8) + var(--h-caption));
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + var(--h-control) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
-
-.view-row {
-  width: 100%;
+.view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
+.view-choice { flex: 1; }
+.view-select { flex: 1; min-inline-size: 0; }
+.zoom {
   box-sizing: border-box;
-  & > label:last-child,
-  & > label:last-child > :deep(.ui-select) {
-    flex: 1;
-    min-width: 0;
-  }
+  inline-size: 48px;
+  block-size: var(--h-control);
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius);
+  background: var(--ui-bg);
+  color: inherit;
+  font: inherit;
+  text-align: right;
 }
-
-// Per-eye "independent" badge under the L/R PosPads. Always occupies its row
-// (layout-stable: no shift when it appears) — visible only while that eye is
-// split, in the eye's THEME color.
-.split-tag {
-  height: 1.4em;
-  line-height: 1.4em;
-  font-size: 0.75em;
-  font-family: var(--font-mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--color);
-  opacity: 0;
-  pointer-events: none;
-  &.on {
-    opacity: 1;
-  }
-  &::before {
-    content: "⟂ ";
-  }
-}
-
-.options {
-  padding: 1em;
-  & > * {
-    height: 2em;
-  }
-}
-
-.split { margin-inline-start: 0.6ch; }
-
-.shots {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: center;
-  gap: 1ch;
-}
-
-// Capture Mode block (spec §trigger-sync) — mirrors the disparity-scope drawer
-// idiom: a segmented Free-run/Trigger-sync select that tints warn
-// while intent ≠ engaged, plus a compact always-rendered Status row.
-.capture-mode {
-  height: auto !important; // opt out of the .options 2em row cap
-  display: flex;
-  flex-direction: column;
-  gap: 0.35em;
-  margin-top: 0.5em;
-
-  .label {
-    font-size: 0.8em;
-    font-weight: 600;
-    opacity: 0.7;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-  }
-
-  // As wide as the column.
-  .choice {
-    display: flex;
-    width: 100%;
-    font-size: 12px;
-
-    :deep(button) { flex: 1 1 auto; min-width: 0; padding-inline: 3px; }
-
-    // Intent on, not engaged: the choice itself shows intent ≠ effect (the
-    // blocked detail is the status title).
-    &.pending :deep(button.is-selected) { background-color: var(--warn); }
-  }
-
-  .status-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1ch;
-    font-size: 0.9em;
-
-    .capture-status {
-      text-align: right;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      &.muted {
-        color: var(--text-muted);
-      }
-      &.warn {
-        color: var(--warn);
-      }
-      &.fault {
-        color: var(--danger-text);
-      }
-    }
-  }
-}
+.zoom:focus-visible { outline: 2px solid var(--ui-focus); }
+.split-tag { font-size: var(--fs-label); white-space: nowrap; }
+.split-tag::before { content: "⟂ "; }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
+.remote { inline-size: 112px; }
+.muted { color: var(--text-muted); }
+.warn { color: var(--warn); }
+.fault { color: var(--danger-text); }
 </style>

@@ -63,61 +63,65 @@ const frequencyHint = computed(() => {
 </script>
 <template>
   <div class="scan-pattern">
-    <ZigzagControls v-if="zigzag" :waiting="waiting" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed" :amplitude-default="zigzagAmplitudeDefault"
-      :amplitude-max="zigzagAmplitudeMax" :refused="refused" @patch="emit('patch', $event)" @reset-amplitude="emit('resetAmplitude', $event)" />
-    <template v-else>
-      <div class="parameters">
-        <RangeSlider v-model="frequency" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_hz') }" :aria-invalid="invalid('scan_hz')" :aria-label="ring ? 'Orbit frequency' : 'Scan frequency'" :aria-valuetext="`${frequency.toFixed(SCAN_HZ_DIGITS)} hertz`"
-          :min="frequencyRange.min" :max="frequencyRange.max" :neutral="frequencyReset" :detents="frequencyDetents"
-          :step="0.1" :max-fraction-digits="SCAN_HZ_DIGITS" :title="refusedKey('scan_hz') ?? frequencyHint">
-          <span>Freq</span><span class="frequency-value">{{ frequency.toFixed(SCAN_HZ_DIGITS) }} Hz</span>
-        </RangeSlider>
-        <RangeSlider v-model="state.scan_amp" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_amp') }" :aria-invalid="invalid('scan_amp')" aria-label="Scan amplitude" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax ?? SCAN_AMP_RANGE.max" :neutral="amplitudeDefault ?? .5" :step=".01" :title="refusedKey('scan_amp') ?? 'Half the total scan span in degrees. Right-click restores the calibrated default.'"><span>Amp</span><span>{{ state.scan_amp.toFixed(2) }}°</span></RangeSlider>
-        <RangeSlider v-if="ring" v-model="state.scan_ratio" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_ratio') }" :aria-invalid="invalid('scan_ratio')" aria-label="Ring axis ratio" :min="0" :max="1" :neutral="1" :step=".01" :detents="[0]" :title="refusedKey('scan_ratio') ?? 'Minor-to-major radius. Zero is a line.'"><span>Ratio</span><span>{{ state.scan_ratio > 0 ? state.scan_ratio.toFixed(2) : 'line' }}</span></RangeSlider>
-      </div>
-      <div class="direction-row">
-        <ScanDial v-model="state.scan_axis_deg" :refusal="refusedKey('scan_axis_deg')" :mode="state.scan_mode" />
-        <ScanDial v-model="state.scan_phase" />
-        <div v-if="sawtooth" class="check-row direction-options" :title="ALTERNATING_TITLE">
-          <span>Alternating</span>
-          <UiToggle label="Alternating" :title="ALTERNATING_TITLE" :model-value="state.alternating" @update:model-value="emit('patch', { alternating: $event })" />
+    <div class="settings">
+      <ZigzagControls v-if="zigzag" :waiting="waiting" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed" :amplitude-default="zigzagAmplitudeDefault"
+        :amplitude-max="zigzagAmplitudeMax" :refused="refused" @patch="emit('patch', $event)" @reset-amplitude="emit('resetAmplitude', $event)" />
+      <template v-else>
+        <div class="parameters">
+          <RangeSlider v-model="frequency" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_hz') }" :aria-invalid="invalid('scan_hz')" :aria-label="ring ? 'Orbit frequency' : 'Scan frequency'" :aria-valuetext="`${frequency.toFixed(SCAN_HZ_DIGITS)} hertz`"
+            :min="frequencyRange.min" :max="frequencyRange.max" :neutral="frequencyReset" :detents="frequencyDetents"
+            :step="0.1" :max-fraction-digits="SCAN_HZ_DIGITS" :title="refusedKey('scan_hz') ?? frequencyHint">
+            <span>Freq</span><span class="frequency-value">{{ frequency.toFixed(SCAN_HZ_DIGITS) }} Hz</span>
+          </RangeSlider>
+          <RangeSlider v-model="state.scan_amp" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_amp') }" :aria-invalid="invalid('scan_amp')" aria-label="Scan amplitude" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax ?? SCAN_AMP_RANGE.max" :neutral="amplitudeDefault ?? .5" :step=".01" :title="refusedKey('scan_amp') ?? 'Half the total scan span in degrees. Right-click restores the calibrated default.'"><span>Amp</span><span>{{ state.scan_amp.toFixed(2) }}°</span></RangeSlider>
+          <RangeSlider v-if="ring" v-model="state.scan_ratio" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_ratio') }" :aria-invalid="invalid('scan_ratio')" aria-label="Ring axis ratio" :min="0" :max="1" :neutral="1" :step=".01" :detents="[0]" :title="refusedKey('scan_ratio') ?? 'Minor-to-major radius. Zero is a line.'"><span>Ratio</span><span>{{ state.scan_ratio > 0 ? state.scan_ratio.toFixed(2) : 'line' }}</span></RangeSlider>
         </div>
-      </div>
-    </template>
-    <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
-    <div class="flight-row" :class="{ refused: refusal }">
-      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b v-if="validFraction === null">—</b><b v-else>{{ validText(validFraction) }}<StateGlyph v-if="short" class="short-mark" state="warning" :size="12" :title="short" /></b></span>
-      <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
-      <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
+        <div class="direction-row">
+          <ScanDial v-model="state.scan_axis_deg" :refusal="refusedKey('scan_axis_deg')" :mode="state.scan_mode" />
+          <ScanDial v-model="state.scan_phase" />
+          <div v-if="sawtooth" class="check-row direction-options" :title="ALTERNATING_TITLE">
+            <span>Alternating</span>
+            <UiToggle label="Alternating" :title="ALTERNATING_TITLE" :model-value="state.alternating" @update:model-value="emit('patch', { alternating: $event })" />
+          </div>
+        </div>
+      </template>
+      <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
     </div>
-    <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
+    <div class="outcome">
+      <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
+      <div class="flight-row" :class="{ refused: refusal }">
+        <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b v-if="validFraction === null">—</b><b v-else>{{ validText(validFraction) }}<StateGlyph v-if="short" class="short-mark" state="warning" :size="12" :title="short" /></b></span>
+        <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
+        <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
+      </div>
+    </div>
   </div>
 </template>
 <style scoped lang="scss">
-.scan-pattern { width:100%; min-width:0; display:grid; gap:.4em; }
-.parameters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:1em; row-gap:.35em; min-width:0; > * { min-width:0; } }
-.direction-row { display:flex; flex-wrap:wrap; align-items:center; gap:.35em .65em; }
-.direction-options { display:flex; flex-wrap:wrap; align-items:center; gap:.4em .65em; margin-inline-start:auto; }
-.check-row { display:flex; align-items:center; gap:.4em; font-size:.75em; white-space:nowrap; }
-.frequency-value { font-variant-numeric:tabular-nums; }
-.timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
-// Each number under its label, so the four fit the narrowest pane; one glyph slot ends the row.
+/* What is asked for, and beside it what is flown. */
+.scan-pattern { container-type: inline-size; min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); }
+.settings, .outcome { display: grid; align-content: start; gap: var(--sp-4); min-inline-size: 0; }
+.settings { flex: 8 1 280px; }
+.outcome { grid-template-columns: minmax(0, 188px); flex: 1 1 174px; }
+.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.direction-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
+.check-row { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; }
+.direction-options { margin-inline-start: auto; }
+.frequency-value { font-variant-numeric: tabular-nums; }
+.timing-row { font-size: var(--fs-label); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* Each number under its label; one glyph slot ends the row. */
 .flight-row {
-  display:grid; grid-template-columns:repeat(4,max-content) 12px; justify-content:end; column-gap:1ch;
-  font-size:.75em; line-height:1.3; white-space:nowrap; color:var(--text-muted); font-variant-numeric:tabular-nums;
-  .flown { display:contents; }
-  :deep(b) { display:block; }
-  :deep(.state-glyph:not(.short-mark)) { grid-area:1 / 5; align-self:end; }
-  &.refused .flown :deep(.state-glyph) { visibility:hidden; }
+  display: grid; grid-template-columns: repeat(4, max-content) 12px; justify-content: space-between; column-gap: var(--sp-4);
+  font-size: var(--fs-label); line-height: 14px; white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums;
+  .flown { display: contents; }
+  :deep(b) { display: block; }
+  :deep(.state-glyph:not(.short-mark)) { grid-area: 1 / 5; align-self: end; }
+  &.refused .flown :deep(.state-glyph) { visibility: hidden; }
 }
-.readout b { width:6ch; font-weight:inherit; color:var(--text); }
-.ui-refused b, .settling b { color:inherit; }
-.short b { color:var(--warn); }
-.short-mark { margin-inline-start:3px; vertical-align:-2px; }
-.hidden { visibility:hidden; }
-.parameters :deep(.range-slider-control) { margin:0; font-size:.78em; }
-@media (max-width: 520px) {
-  .parameters { grid-template-columns: minmax(0, 1fr); }
-  .direction-row { flex-direction: column; align-items: stretch; }
-}
+.flown :deep(.ringing) { inline-size: 8ch; }
+.readout b { inline-size: 6ch; font-weight: inherit; color: var(--text); }
+.ui-refused b, .settling b { color: inherit; }
+.short b { color: var(--warn); }
+.short-mark { margin-inline-start: var(--sp-4); vertical-align: -2px; }
+.hidden { visibility: hidden; }
 </style>

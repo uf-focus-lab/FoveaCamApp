@@ -418,7 +418,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
             :class="triggerReadout.tone"
             :title="`${triggerReadout.text} · ${triggerReadout.title}`"
           >{{ triggerReadout.text }}</span>
-          <span v-if="pair.budget" class="budget" :title="budgetTitle">{{ pair.budget.maxRateHz.toFixed(1) }} Hz</span>
+          <span v-if="pair.budget" class="budget" :title="budgetTitle">≤ {{ pair.budget.maxRateHz.toFixed(1) }} Hz</span>
         </div>
       </template>
     </template>
@@ -443,22 +443,22 @@ const triggerReadout = computed<TriggerReadout>(() => {
       <template #title><span class="serial" :title="`Serial ${serial}`">{{ serial }}</span></template>
     </StreamView>
 
-    <div v-if="view" class="rows">
+    <div v-if="view" class="rows settings">
       <UiRow label="Role">
         <template #mark>
           <StateGlyph v-if="variant === 'linked'" state="idle" icon="link" title="Controlled by Fovea Pair" />
           <StateGlyph v-else :class="{ hidden: !pairBlocked }" state="warning" :title="pairBlocked ?? undefined" />
         </template>
-        <UiSelect v-model="role" class="choice" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
+        <UiSelect v-model="role" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
           :title="variant === 'linked'
             ? 'Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair'
             : 'Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel.'" />
       </UiRow>
 
       <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
-      <div v-if="variant === 'linked'" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
-        <UiRow v-if="view.pixel_format" label="Pixel Format"><template #value>{{ view.pixel_format }}</template></UiRow>
-        <UiRow v-for="c in available" :key="c.key" :label="c.label">
+      <div v-if="variant === 'linked'" class="rows" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
+        <UiRow v-if="view.pixel_format" label="Pixel Format" aligned><template #value>{{ view.pixel_format }}</template></UiRow>
+        <UiRow v-for="c in available" :key="c.key" :label="c.label" aligned>
           <template #value>{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</template>
         </UiRow>
       </div>
@@ -466,7 +466,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       <template v-else>
         <UiRow v-if="view.pixel_format_options?.length" label="Pixel Format">
           <template #mark><StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" /></template>
-          <UiSelect class="choice" v-bind="format" @update:model-value="changePixelFormat($event!)" />
+          <UiSelect v-bind="format" @update:model-value="changePixelFormat($event!)" />
         </UiRow>
         <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
         <UiButton class="reset-config" variant="danger"
@@ -481,25 +481,14 @@ const triggerReadout = computed<TriggerReadout>(() => {
 .stream { aspect-ratio: 4 / 3; }
 .serial { color: var(--text-faint); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 
-.rows, .parameters {
-  --ui-row-label: 12ch;
-}
-.rows, .parameters > *, .trigger { padding-inline-end: var(--sp-4); }
-.rows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  max-inline-size: 504px;
-  margin-block-start: var(--sp-4);
-}
+.rows { display: grid; gap: var(--sp-2); }
+.settings { margin-block-start: var(--sp-4); }
 .parameters {
   display: grid;
-  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  grid-template-columns: repeat(3, var(--tile));
   gap: var(--sp-2) var(--sp-8);
-  & > * { max-inline-size: 504px; }
 }
-.choice { inline-size: 112px; }
-.reset-config { align-self: flex-end; }
+.reset-config { justify-self: end; }
 .hidden { visibility: hidden; }
 
 .linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--accent-bright); font-size: var(--fs-label); }
@@ -510,11 +499,12 @@ const triggerReadout = computed<TriggerReadout>(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  inline-size: calc((100% - (var(--columns) - 1) * var(--sp-8)) / var(--columns));
-  margin-inline-start: auto;
+  position: absolute;
+  inset-inline-start: calc(2 * (var(--tile) + var(--sp-8)));
+  inline-size: var(--tile);
 
   .label { color: var(--text-muted); font-size: var(--fs-label); }
-  .budget { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .budget { white-space: nowrap; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 }
 .verdict {
   min-width: 0;

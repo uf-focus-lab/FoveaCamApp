@@ -12,7 +12,7 @@ const emit = defineEmits<{ patch: [ScopePatch] }>();
 const svg = shallowRef<SVGSVGElement | null>(null);
 const drawn = new ElementSize(svg);
 /** The labels stay 10 px high at any width of the drawing. */
-const labelSize = computed(() => `${10 * 360 / (drawn.width || 360)}px`);
+const labelSize = computed(() => 10 * 360 / (drawn.width || 360));
 const clipId = `scope-plot-${getCurrentInstance()!.uid}`;
 const dragging = ref(false);
 const activeHandle = ref<string | null>(null);
@@ -78,11 +78,10 @@ onUnmounted(() => stop());
 </script>
 <template>
   <div class="scope" :class="{ dragging, readonly }">
-    <svg ref="svg" viewBox="0 0 360 137" :style="{ '--label-size': labelSize }" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
+    <svg ref="svg" viewBox="0 0 360 137" :style="{ '--label-size': `${labelSize}px` }" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
       <defs><clipPath :id="clipId"><rect x="34" y="10" width="308" height="108" /></clipPath></defs>
-      <text x="29" y="8" text-anchor="end">°</text>
-      <path d="M37 5h8" class="trace trace-x" /><text x="48" y="8">X</text>
-      <path d="M60 5h8" class="trace trace-y" /><text x="71" y="8">Y</text>
+      <path d="M37 5h8" class="trace trace-x" /><text x="48" y="8">X°</text>
+      <g :transform="`translate(${10 + 1.4 * labelSize} 0)`"><path d="M37 5h8" class="trace trace-y" /><text x="48" y="8">Y°</text></g>
       <text x="342" y="8" text-anchor="end">T {{ (period / 1000).toFixed(2) }} ms</text>
       <rect x="34" y="10" width="308" height="108" class="plot" />
       <g v-for="tick in ticks" :key="tick"><path :d="`M${x(tick * period)} 10v108`" class="grid" /><text :x="x(tick * period)" y="133" text-anchor="middle">{{ tick === 0 ? '0' : `${tick}T` }}</text></g>

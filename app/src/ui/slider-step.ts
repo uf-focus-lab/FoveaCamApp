@@ -51,7 +51,7 @@ export function sliderTicks(min: number, max: number, step: number, width: numbe
   if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return [];
 
   const pixelsPerStep = (step / span) * width;
-  const minorStride = Math.max(1, Math.ceil(5 / pixelsPerStep));
+  const minorStride = Math.max(1, Math.ceil(8 / pixelsPerStep));
   const majorCadence = Math.min(5, Math.max(1, Math.floor((last - first) / 2)));
   const majorStride = minorStride * Math.max(majorCadence, Math.ceil(24 / (minorStride * pixelsPerStep)));
   const stride = showMinor ? minorStride : majorStride;
@@ -80,3 +80,6 @@ export function parseSliderEntry(text: string, min: number, max: number, digits:
 export function readoutWidth(min: number, max: number, digits: number): number {
   return Math.max(min.toFixed(digits).length, max.toFixed(digits).length);
 }
+
+/** How a slider shows and edits a value whose units are not those of its track. */
+export type SliderEntry = { readout: string; value: number; units: string; commit: (value: number) => void };

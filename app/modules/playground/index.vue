@@ -85,6 +85,7 @@ const points = new SetPoints();
   </div>
   <Drawer v-model="drawer_height" :toggle="true">
     <HorizontalDivision
+      class="drawer-fill"
       :division="0.6"
       fit-content
       :min-width-left="0.2"

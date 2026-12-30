@@ -50,8 +50,8 @@ function open(e: MouseEvent) {
   display: inline-flex;
   align-items: center;
   cursor: pointer;
-  padding: 0 1ch 0 0.5ch;
-  border-radius: 0.4em;
+  padding: 0 var(--sp-6) 0 var(--sp-4);
+  border-radius: var(--radius);
   transition: background-color 0.1s ease;
 
   &:hover {
@@ -60,8 +60,8 @@ function open(e: MouseEvent) {
 
   .affordance {
     pointer-events: none;
-    margin-right: 0.4ch;
-    font-size: 0.75em;
+    margin-right: var(--sp-4);
+    font-size: var(--fs-xs);
     opacity: 0.6;
     transition: opacity 0.1s ease;
   }

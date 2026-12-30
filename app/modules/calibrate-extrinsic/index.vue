@@ -57,6 +57,7 @@ import CrossHair from "@src/graphics/CrossHair.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
 import UiButton from "@src/ui/UiButton.vue";
 
 const app_config = await useAppConfig();
@@ -185,11 +186,9 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 <template>
   <template v-if="state.step === 'CAL'">
-    <!-- --p reserves the drawer's height below the content (manual-control
-         idiom) so the fixed drawer never obscures the scrollable tail. -->
     <div
       class="camera-row cameras"
-      :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
+      :style="{ '--drawer': drawer_height + 'px' }"
     >
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
@@ -297,7 +296,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
       </div>
     </div>
     <Drawer v-model="drawer_height">
-      <div class="options">
+      <UiPanel>
         <RangeSlider v-model="app_config.cal_marker_size_mm" :min="10" :max="120" :neutral="60" :step="1">
           <span>Marker Size</span>
           <span>{{ app_config.cal_marker_size_mm.toFixed(1) }} mm</span>
@@ -312,7 +311,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           <span>Servo Gain</span>
           <span>{{ state.servoGain.toFixed(0) }}</span>
         </RangeSlider>
-      </div>
+      </UiPanel>
     </Drawer>
     <RemoteCanvasTeleport>
       <CrossHair :cx="baseline / 2 + marker_size" :cy="center_marker_size" weight="2" />
@@ -441,14 +440,14 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 <style scoped lang="scss">
 .cameras {
-  --p: 0; // drawer-height bottom reserve (bound inline from drawer_height)
-  --column-chrome: 8em;
+  --pad-column: 8em;
+  --picture-column: var(--pad-column);
   align-items: stretch;
   min-height: 100%;
-  padding: 0.5em 0 calc(30px + var(--p)) 0; // the closed drawer's handle stays clear
+  padding: 0.5em 0 calc(30px + var(--drawer, 0px)) 0; // the closed drawer's handle stays clear
 
   &.preview {
-    --column-chrome: 9em;
+    --pad-column: 9em;
     padding-top: 3.5em; // the back bar stands over it
   }
 }

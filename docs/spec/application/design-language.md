@@ -198,12 +198,15 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-6` | text to the edge of its own control |
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
+| `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, the slider at most (160 at least) |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
 | `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and captions; values and controls; titles and what is read at a glance. `--fs-xs` is for plot ticks only |
 
-A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. A slider is never wider than 240 px. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). Pages that were built before these values are converted one by one; the survey below describes them.
+A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
+
+`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius or font size, and on a page that sizes or restyles a control of `app/src/ui`. Files that were built before these values are counted in `scripts/spacing-debt.json`, where a number may only fall; the survey below describes them.
 
 - **Unit soup, but with a dominant idiom:** horizontal rhythm is overwhelmingly `ch`
   (monospace-column-aware — `0.5ch`, `1ch`, `0.8ch` for gaps/padding), vertical rhythm is
@@ -217,11 +220,12 @@ A row of a label, its control and its value is a `UiRow`; a group of rows is a `
   `manual-control`. **Each module re-implements this `.view/.left/.right` CSS locally** — it
   is a de-facto layout component that was never extracted.
 - **`HorizontalDivision`** (`app/src/layouts/`) is the one real layout primitive, a
-  draggable splitter, used by `playground` and `manual-control` (and nested). Most modules
+  draggable splitter, used by `playground` and the capture preview. Most modules
   ignore it and use a plain flex `.view`.
 - **`camera-row.css`** (`app/src/layouts/`): three equal, top-aligned columns of a picture over a
-  pad or a second picture, 8 px apart, as large as the page's width and height allow. A page gives only
-  what stands besides them (`--column-chrome`, `--tile-heights`). A pad is as wide as its picture; its
+  pad or a second picture, 8 px apart, as large as the page's width and height allow; the pads take the height left. A page gives only
+  what stands besides a picture and its pad (`--pad-column`) and besides two pictures (`--picture-column`), and
+  the height of its open drawer (`--drawer`), so a drawer covers nothing. A pad is at most as wide as its picture; its
   read-outs stand in 14 px lanes.
 - **Scroll containers:** `overflow-y: scroll` (forces a track even when unneeded) appears in
   records lists (`calibrate-extrinsic:384`) alongside `overflow-y: auto` elsewhere — mixed.

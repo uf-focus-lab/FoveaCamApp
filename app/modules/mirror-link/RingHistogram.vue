@@ -193,10 +193,10 @@ onBeforeUnmount(() => {
   .caption {
     display: flex;
     justify-content: space-between;
-    gap: 1ch;
-    font-size: 0.75em;
+    gap: var(--sp-4);
+    font-size: var(--fs-label);
     color: var(--color);
-    line-height: 1.4em;
+    line-height: var(--h-row);
 
     .status {
       font-family: var(--font-mono);

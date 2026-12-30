@@ -50,13 +50,8 @@ function setRows(rows: number) {
     zigzag_batch_rows: batch === 0 ? 0 : nearestBatchRows({ ...props.state, zigzag_rows: rows }, batch, props.maxHz, props.timed),
   });
 }
-function setBatch(value: number | Event) {
-  const input = typeof value === 'number' ? null : value.target as HTMLInputElement;
-  const wanted = typeof value === 'number' ? value : input!.valueAsNumber;
-  const rows = Number.isFinite(wanted)
-    ? nearestBatchRows(props.state, wanted, props.maxHz, props.timed)
-    : props.state.zigzag_batch_rows;
-  if (input) input.value = String(rows);
+function setBatch(wanted: number) {
+  const rows = nearestBatchRows(props.state, wanted, props.maxHz, props.timed);
   if (rows !== props.state.zigzag_batch_rows) emit('patch', { zigzag_batch_rows: rows });
 }
 const timing = computed(() => {
@@ -70,17 +65,6 @@ const timing = computed(() => {
   ] as const;
 });
 
-function setTiming(key: typeof timing.value[number]['key'], event: Event) {
-  const input = event.target as HTMLInputElement;
-  if (Number.isFinite(input.valueAsNumber)) {
-    const value = Math.min(Number(input.max), Math.max(Number(input.min), Math.round(input.valueAsNumber)));
-    emit('patch', { [key]: value });
-    input.value = String(value);
-  } else {
-    input.value = String(props.state[key]);
-  }
-}
-
 const axes = [
   { key: 'zigzag_amp_x', label: 'X amplitude', axis: 0 },
   { key: 'zigzag_amp_y', label: 'Y amplitude', axis: 1 },
@@ -90,30 +74,18 @@ const axes = [
 <template>
   <div class="controls">
     <div class="parameters">
-      <div v-for="{ key, label, shortLabel, min, max } of timing" :key="key" class="timing" :class="{ 'ui-refused': refusedKey(key) }"
-        :aria-invalid="invalid(key)" :title="refusedKey(key) ?? undefined">
-        <RangeSlider tick-marks="both" :label="label" :aria-label="label" unit="µs"
-          :model-value="state[key]" :min="min" :max="max"
-          :neutral="Math.min(max, Math.max(min, defaults[key]))" :step="100" :digits="0" @update:model-value="emit('patch', { [key]: $event })">
-          <span class="timing-label" :title="label">{{ shortLabel }}</span>
-        </RangeSlider>
-        <input type="number" :aria-label="`${label} in microseconds`" :value="state[key]"
-          :min="min" :max="max" step="1" @change="setTiming(key, $event)" /><span class="unit">µs</span>
-      </div>
+      <RangeSlider v-for="{ key, label, shortLabel, min, max } of timing" :key="key" editable tick-marks="both" :label="shortLabel" :aria-label="label" unit="µs"
+        :class="{ 'ui-refused': refusedKey(key) }" :aria-invalid="invalid(key)" :title="refusedKey(key) ?? label"
+        :model-value="state[key]" :min="min" :max="max"
+        :neutral="Math.min(max, Math.max(min, defaults[key]))" :step="100" :digits="0" @update:model-value="emit('patch', { [key]: $event })" />
       <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" :class="{ 'ui-refused': refusedKey('zigzag_rows') }" :aria-invalid="invalid('zigzag_rows')" :title="refusedKey('zigzag_rows') ?? undefined"
         :model-value="state.zigzag_rows" :min="ZIGZAG_ROWS_RANGE.min" :max="maxRows"
         :neutral="Math.min(defaults.zigzag_rows, maxRows)" :step="1" :max-fraction-digits="0"
         @update:model-value="setRows" />
-      <div v-if="state.zigzag_batch_rows > 0" class="timing batch"
-        :title="`Minimum ${minBatchRows} rows per exposure. Snaps to sizes supported by the camera, including the last exposure.`">
-        <RangeSlider tick-marks="both" label="Rows / exp" aria-label="Rows per exposure"
-          :model-value="state.zigzag_batch_rows" :min="minBatchRows" :max="state.zigzag_rows"
-          :neutral="defaultBatchRows ?? minBatchRows" :step="1" :digits="0"
-          @update:model-value="setBatch"><span class="timing-label">Rows / exp</span></RangeSlider>
-        <input type="number" aria-label="Rows per exposure value" :value="state.zigzag_batch_rows"
-          :min="minBatchRows" :max="state.zigzag_rows" step="1" @change="setBatch" />
-        <span class="unit">×{{ raster.batches }}</span>
-      </div>
+      <RangeSlider v-if="state.zigzag_batch_rows > 0" editable tick-marks="both" label="Rows / exp" aria-label="Rows per exposure" :unit="`×${raster.batches}`"
+        :title="`Minimum ${minBatchRows} rows per exposure. Snaps to sizes supported by the camera, including the last exposure.`"
+        :model-value="state.zigzag_batch_rows" :min="minBatchRows" :max="state.zigzag_rows"
+        :neutral="defaultBatchRows ?? minBatchRows" :step="1" :digits="0" @update:model-value="setBatch" />
       <RangeSlider v-for="{ key, label, axis } in axes" :key="key" editable external-reset tick-marks="both" :label="label"
         unit="°" :model-value="state[key]" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax?.[axis] ?? SCAN_AMP_RANGE.max"
         :neutral="amplitudeDefault?.[axis] ?? defaults[key]" :step=".01"
@@ -134,13 +106,13 @@ const axes = [
         <UiToggle label="Ambient enhancement" :model-value="state.zigzag_ambient"
           @update:model-value="emit('patch', { zigzag_ambient: $event })" />
       </label>
-    </div>
-    <div class="phase-row">
       <label class="option" :title="lockHint">
         <UiToggle label="Optical lock" :title="lockHint" :model-value="!!locked" @update:model-value="emit('lock', $event)" />
         <StateGlyph class="lock-glyph" :class="{ hidden: !glyph }" :state="glyph ?? 'idle'" :title="lockHint" />
         <span class="lock-label">{{ locked ? (feedback?.status ?? 'Armed') : 'Optical lock' }}</span>
       </label>
+    </div>
+    <div class="phase-row dials">
       <ScanDial :model-value="state.zigzag_phase" phase-label="Fine phase"
         @update:model-value="emit('patch', { zigzag_phase: $event })" />
       <UiDial class="row-dial" kind="phase" cyclic-unit="rows" label="Whole-row phase" title="Row phase"
@@ -152,24 +124,14 @@ const axes = [
 </template>
 
 <style scoped>
-.controls { container-type:inline-size; }
-.parameters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.35em 1em; min-width:0; }
-.parameters :deep(.range-slider-control) { min-width:0; margin:0; font-size:.78em; }
-.timing { display:flex; align-items:center; gap:.4em; min-width:0; }
-.timing :deep(.range-slider-control) { flex:1; }
-.timing-label { font-size:.92em; }
-.timing input { box-sizing:border-box; width:8.75ch; padding:.15em .3em; color:inherit; background:var(--bg-canvas); border:1px solid var(--border); border-radius:4px; font-size:.78em; }
-.batch input { width:5.5ch; }
-.batch .unit { width:4ch; font-variant-numeric:tabular-nums; }
-.frame-timing, .option, .unit { font-size:.75em; }
-.frame-timing { min-inline-size:23ch; font-variant-numeric:tabular-nums; }
-.option { display:flex; align-items:center; gap:.35em; }
-.phase-row { display:flex; flex-wrap:wrap; align-items:center; gap:.35em .65em; }
-.row-dial { --ui-dial-size:46px; font-size:.78em; }
-.hidden { visibility:hidden; }
-.lock-label { min-inline-size:12ch; }
-@container (max-width: 335px) {
-  .parameters { grid-template-columns:minmax(0,1fr); }
-  .row-dial { --ui-dial-size:38px; }
-}
+.controls { display: grid; gap: var(--sp-4); }
+.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2) var(--sp-4); }
+.frame-timing, .option { font-size: var(--fs-label); white-space: nowrap; }
+.frame-timing { min-inline-size: 23ch; font-variant-numeric: tabular-nums; }
+.option { display: flex; align-items: center; gap: var(--sp-4); }
+.phase-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-8); }
+.dials { gap: var(--sp-4); }
+.row-dial { --ui-dial-size: 46px; font-size: var(--fs-label); }
+.hidden { visibility: hidden; }
+.lock-label { min-inline-size: 12ch; }
 </style>

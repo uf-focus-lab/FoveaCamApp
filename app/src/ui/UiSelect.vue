@@ -25,7 +25,7 @@ defineProps<{
 .ui-select > .ui-control {
   inline-size: 100%;
   min-inline-size: 0;
-  padding-inline: var(--sp-6) calc(12px + var(--sp-4) + var(--sp-6));
+  padding-inline: var(--sp-6) calc(var(--sp-12) + var(--sp-4) + var(--sp-6));
   border-color: var(--ui-border);
   background: var(--ui-bg);
   text-align: start;
