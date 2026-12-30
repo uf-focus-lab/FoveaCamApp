@@ -38,7 +38,7 @@ describe("multi-fovea tour jump", () => {
     const store = fakeStore({ tour_jump_ms: 3, tour_quality: 0.4 });
     const update = vi.spyOn(store, "update");
     const persisted = persistState(s, store, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality });
-    await persisted.load();
+    await persisted.open();
     expect(s.state).toEqual({ tour_jump_ms: 3, tour_quality: 0.4 });
     s.edit("tour_quality", 5);
     s.edit("tour_jump_ms", 0);

@@ -39,7 +39,7 @@ function make() {
       write("scan_profiles", { L: { ...now.L, ...L }, R: { ...now.R, ...R } });
     },
     /** What is on disk once the edits are saved. */
-    async saved() { await settings.preferences.load(); settings.preferences.flush(); return store.doc; },
+    async saved() { await settings.preferences.open(); settings.preferences.flush(); return store.doc; },
   };
 }
 const by = "operator" as any;
@@ -89,7 +89,7 @@ describe("MirrorLink's settings", () => {
     const { state, settings, write } = make();
     const open = async () => {
       settings.enter(visit());
-      await settings.preferences.load();
+      await settings.preferences.open();
       settings.takeDefaults(FOV);
       settings.preferences.flush();
     };
@@ -117,10 +117,10 @@ describe("MirrorLink's settings", () => {
       store.doc = { ...preferences(), auto_vergence_timeout_s: 3, linear_algorithms: { L: "adaptive", R: "adaptive" } };
       const { state, settings, write } = make();
       settings.enter(visit());
-      if (read) await settings.preferences.load();
+      if (read) await settings.preferences.open();
       write(key, edit(state[key]));
       const taken = structuredClone(state[key]);
-      await settings.preferences.load();
+      await settings.preferences.open();
       settings.takeDefaults(FOV);
       settings.preferences.flush();
       const own = (value: any) => key === "scan_profiles" ? value.L.scan_amp : key === "display_profiles" ? value.L.preview_gain : value;
@@ -138,7 +138,7 @@ describe("MirrorLink's settings", () => {
     scan({ L: { scan_hz: 33 } });
     settings.preferences.flush();
     expect(store.writes).toBe(0);
-    await settings.preferences.load();
+    await settings.preferences.open();
     const { L, R } = doc.scan_profiles;
     expect(state.scan_profiles).toEqual({ L: { ...L, scan_hz: 33 }, R: { ...R, scan_hz: 33 } });
     expect(await saved()).toMatchObject({ scan_profiles: state.scan_profiles, zigzag_amp_manual, scan_amp_manual });
@@ -146,17 +146,22 @@ describe("MirrorLink's settings", () => {
 
   it("take at the opening what the process before this one wrote as it closed", async () => {
     store.doc = preferences();
-    const { state, settings } = make();
+    const { state, settings, scan } = make();
     await settings.preferences.load();
+    scan({ L: { scan_phase: 1.5 } });
+    settings.preferences.flush();
+    expect(store.writes).toBe(0);
     const { scan_profiles: { L, R } } = store.doc;
     store.doc.scan_profiles = { L: { ...L, scan_hz: 41 }, R: { ...R, scan_hz: 41 } };
-    await settings.preferences.load();
-    expect([state.scan_profiles.L.scan_hz, state.scan_profiles.R.scan_hz]).toEqual([41, 41]);
+    await settings.preferences.open();
+    settings.preferences.flush();
+    for (const { scan_profiles } of [state, store.doc])
+      expect(scan_profiles).toMatchObject({ L: { scan_hz: 41, scan_phase: 1.5 }, R: { scan_hz: 41, scan_phase: 1.5 } });
   });
 
   it("reach only the visit that is open, once, and are saved once whatever the number of visits", async () => {
     const { settings, write, state } = make(), first = visit(), second = visit();
-    await settings.preferences.load();
+    await settings.preferences.open();
     const gain = (preview_gain: number) => write("display_profiles", { ...state.display_profiles, L: { ...state.display_profiles.L, preview_gain } });
     const leave = settings.enter(first);
     leave();
@@ -177,7 +182,7 @@ describe("MirrorLink's settings", () => {
     const doc = preferences();
     store.doc = structuredClone(doc);
     const { state, settings, saved } = make();
-    await settings.preferences.load();
+    await settings.preferences.open();
     settings.takeDefaults(FOV);
     expect([state.scan_profiles, state.display_profiles]).toEqual([doc.scan_profiles, doc.display_profiles]);
     settings.preferences.save();
@@ -188,7 +193,7 @@ describe("MirrorLink's settings", () => {
     vi.useFakeTimers();
     try {
       const { settings } = make();
-      await settings.preferences.load();
+      await settings.preferences.open();
       for (let gain = 4; gain <= 13; gain++) {
         settings.editDisplay("L", { preview_gain: gain }, by);
         vi.advanceTimersByTime(50);
@@ -202,7 +207,7 @@ describe("MirrorLink's settings", () => {
   it("keep a phase in [0, 2 pi) and a frequency to hundredths, also on disk", async () => {
     store.doc = { scan_profiles: { L: { scan_hz: 37.1234567 }, R: { scan_hz: 37.1234567 } } };
     const { state, settings, scan, saved } = make();
-    await settings.preferences.load();
+    await settings.preferences.open();
     expect(state.scan_profiles.L.scan_hz).toBe(37.12);
     scan({ L: { scan_hz: 42.9876543 } });
     for (const [phase, taken] of [[9, 9 - 2 * Math.PI], [-1, 2 * Math.PI - 1], [2 * Math.PI, 0]]) {
@@ -228,7 +233,7 @@ describe("MirrorLink's settings", () => {
     first.write("scan_profiles", hz(first.state, 70));
     expect((await first.saved()).scan_amp_manual).toBe(false);
     const { state, telemetry, settings, write, saved } = make();
-    await settings.preferences.load();
+    await settings.preferences.open();
     settings.takeDefaults([{ x: .1, y: .1 }, { x: .1, y: .1 }]);
     expect(state.scan_profiles.R).toMatchObject({ scan_hz: 70, scan_amp: telemetry.scan_amp_default });
     write("scan_profiles", { ...state.scan_profiles, R: { ...state.scan_profiles.R, scan_amp: 1.9 } });

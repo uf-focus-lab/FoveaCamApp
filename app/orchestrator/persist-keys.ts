@@ -20,9 +20,11 @@ export interface PreferenceStore {
 export interface Persisted<K extends string> {
   /** Reads the stored document and takes it, but for what was edited since it was last read or written. */
   load(): Promise<void>;
+  /** Loads once more, now that no other process writes the document, and writes from then on. */
+  open(): Promise<void>;
   /** Saves these keys, or every key, once the edits pause. */
   save(...keys: K[]): void;
-  /** Writes what is still waiting to be saved. */
+  /** Writes what is still waiting to be saved, once opened. */
   flush(): void;
 }
 
@@ -72,7 +74,7 @@ export function persistKeys<K extends string>(
   const flush = () => {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (reads || !unsaved.size) return;
+    if (!opened || reads || !unsaved.size) return;
     const fields = Object.fromEntries([...unsaved].map(key => [key, keys[key].get()]));
     unsaved.clear();
     Object.assign(disk, structuredClone(fields));
@@ -83,6 +85,7 @@ export function persistKeys<K extends string>(
     if (timer) clearTimeout(timer);
     timer = setTimeout(flush, SAVE_DELAY_MS);
   };
+  let opened = false;
   /** Reads under way; nothing is written until they are taken. */
   let reads = 0, loaded = Promise.resolve();
   const apply = (doc: unknown) => {
@@ -101,7 +104,11 @@ export function persistKeys<K extends string>(
       if (!--reads && !timer) flush();
     });
   };
-  return { load, save, flush };
+  const open = () => {
+    opened = true;
+    return load();
+  };
+  return { load, open, save, flush };
 }
 
 /** Persists session state keys, saving each client edit normalized. */

@@ -458,7 +458,8 @@ the pre-session gain and auto mode after exposure timing.
 **Preferences.** `["mirror-link"]` holds a fixed set of keys (`orchestrator/persist-keys.ts`):
 `scan_synced`, `scan_profiles`, `scan_amp_manual`, `zigzag_amp_manual`, `display_synced`,
 `display_profiles`, `auto_vergence_timeout_s`, `checker_capture` and `linear_algorithms`. The
-process reads them when it starts and at each opening, each through its normalizer, and a field edited meanwhile keeps the edit;
+process reads them when it starts and at each opening, each through its normalizer, and a field edited meanwhile keeps the edit.
+A field set back to its start value before the first read takes the saved one;
 every change saves its keys whole. Top-level copies of profile fields in older documents are
 ignored.
 
@@ -1247,7 +1248,7 @@ own answers. An edit made while it opens holds: the scan and display settings ou
 so the saved values, the defaults from the lenses and the cameras' gains leave it alone. While the app
 closes an edit is saved but reaches no camera. The settings are read when the app's process starts, to show them at
 once, and again at the opening: the process before this one has ended by then, and wrote its last edits as it closed.
-Nothing is written while a read is under way. The page sends no command
+Nothing is written before that second read is done. The page sends no command
 before `ready`, only edits, and what would send one shows it: the mirror pads, the checker capture, the link buttons
 and the display toggles are off, titled "Waiting for the cameras"; so are the Snake's amplitude sliders, edits
 included, for their right-click asks the session for the preset; and a click on a fovea picture opens no inspector.
