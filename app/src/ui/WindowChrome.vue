@@ -42,8 +42,8 @@ defineEmits<{ 'back-to-home': [] }>();
 .window-title {
   color: var(--text);
   position: relative;
-  padding: 0.2ch 0.8ch;
-  border-radius: 0.4ch;
+  padding: var(--sp-2) var(--sp-6);
+  border-radius: var(--radius);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -60,9 +60,9 @@ defineEmits<{ 'back-to-home': [] }>();
 .fill { flex: 1 0 0; position: relative; }
 .margin { width: 1ch; }
 .connector { color: var(--text-faint); }
-.subtitle { color: var(--text-dim); padding: 0 0.5ch; }
+.subtitle { color: var(--text-dim); padding: 0 var(--sp-4); }
 .connector, .subtitle { height: 100%; display: flex; align-items: center; }
-.chrome-controls { display: flex; align-items: center; gap: 1ch; height: 100%; }
+.chrome-controls { display: flex; align-items: center; gap: var(--sp-6); height: 100%; }
 .native-chrome :is(.drag-strip, .drag-label) { -webkit-app-region: drag; }
 .native-chrome .chrome-controls { -webkit-app-region: no-drag; }
 </style>

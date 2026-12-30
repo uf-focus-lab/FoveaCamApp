@@ -100,7 +100,7 @@ function inspect(e: PointerEvent) {
 </template>
 
 <style scoped>
-section { display: grid; grid-template-rows: 22px minmax(92px, 1fr); gap: var(--sp-4); min-height: 0; }
+section { display: grid; grid-template-rows: var(--h-control) minmax(var(--w-label), 1fr); gap: var(--sp-4); min-height: 0; }
 header { display: flex; align-items: center; gap: var(--sp-12); color: var(--text-strong); }
 output { margin-left: auto; }
 .key { color: var(--text-dim); font-size: var(--fs-label); }

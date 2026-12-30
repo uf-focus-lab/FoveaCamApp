@@ -3,8 +3,9 @@
 // hover expands to a per-stream status report (name, %, fps/eta, state). Follows
 // the title bar's icon-button language. Layout-stable + instant (no slide).
 import { computed } from "vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faFilm, faXmark } from "../windows/icons";
+import TitleBarButton from "../components/TitleBarButton.vue";
+import UiButton from "../ui/UiButton.vue";
+import "../ui/native-controls.css";
 import type { ExportOverview } from "./export/types";
 
 const props = defineProps<{
@@ -46,20 +47,15 @@ const STATE_LABEL: Record<string, string> = {
 
 <template>
   <div class="tray" v-if="overview.jobs.length > 0">
-    <button class="icon-button trigger" :class="{ active: active > 0 }" title="Exports">
-      <Icon :icon="faFilm" />
-      <span v-if="active > 0" class="badge">{{ active }}</span>
-      <span v-if="overallPct != null" class="pct">{{ overallPct }}%</span>
-    </button>
+    <TitleBarButton class="trigger" icon="record" title="Exports" :state="active > 0 ? 'active' : 'idle'" :badge="active" />
+    <span v-if="overallPct != null" class="pct">{{ overallPct }}%</span>
 
     <!-- Hover report: instant, no animation; anchored below the trigger. -->
-    <div class="report">
+    <div class="report ui-controls native-controls ui-small">
       <div class="report-head">
         Exports
         <span v-if="active > 0" class="count">· {{ active }} active</span>
-        <button v-if="hasFinished" class="clear" title="Remove finished exports from this list" @click="emit('clear')">
-          Clear finished
-        </button>
+        <UiButton v-if="hasFinished" class="clear" variant="quiet" icon="clear-list" title="Remove finished exports from this list" @click="emit('clear')">Clear finished</UiButton>
       </div>
       <div v-if="sessionActive" class="note">
         A live capture session is running — exports may be slower.
@@ -70,14 +66,14 @@ const STATE_LABEL: Record<string, string> = {
             <span class="dot" :class="j.state" />
             <span class="name" :title="j.channel">{{ j.name }}</span>
             <span class="state">{{ STATE_LABEL[j.state] }}</span>
-            <button
+            <UiButton
               v-if="j.state === 'running' || j.state === 'queued'"
-              class="abort"
+              icon="close"
+              variant="quiet"
               title="Abort export"
+              aria-label="Abort export"
               @click="emit('abort', j.id)"
-            >
-              <Icon :icon="faXmark" />
-            </button>
+            />
           </div>
           <div class="bar" v-if="j.state === 'running' || j.state === 'queued'">
             <div class="fill" :style="{ width: (j.progress != null ? j.progress * 100 : 0) + '%' }" />
@@ -103,37 +99,22 @@ const STATE_LABEL: Record<string, string> = {
   -webkit-app-region: no-drag;
   &:hover .report { display: block; }
 }
-.trigger {
-  display: flex;
-  align-items: center;
-  gap: 0.4ch;
-  position: relative;
-  &.active { color: var(--accent-bright); }
-  .badge {
-    background: var(--accent);
-    color: white;
-    border-radius: 1ch;
-    padding: 0 0.5ch;
-    font-size: 0.7em;
-    line-height: 1.4;
-  }
-  .pct { font-size: 0.75em; color: var(--text-muted); }
-}
+.pct { font-size: var(--fs-label); color: var(--text-muted); }
 .report {
   display: none;
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: 0.3rem;
-  width: 20rem;
+  margin-top: var(--sp-4);
+  width: calc(var(--w-slider) + var(--w-label));
   max-width: 90vw;
   // One floating-panel language with the stats popover (elevated surface, 6px
   // radius, matching shadow).
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius);
   box-shadow: 0 6px 22px var(--shadow);
-  padding: 0.6rem 0.7rem;
+  padding: var(--sp-8) var(--sp-8);
   z-index: 40;
   color: var(--text);
   cursor: default;
@@ -141,50 +122,28 @@ const STATE_LABEL: Record<string, string> = {
 .report-head {
   display: flex;
   align-items: baseline;
-  gap: 0.5ch;
+  gap: var(--sp-4);
   font-weight: 600;
-  margin-bottom: 0.4rem;
+  margin-bottom: var(--sp-4);
   .count { color: var(--text-muted); font-weight: 400; }
-  .clear {
-    margin-left: auto;
-    background: transparent;
-    border: none;
-    color: var(--accent-bright);
-    cursor: pointer;
-    font-size: var(--fs-label);
-    font-weight: 400;
-    padding: 0 0.4ch;
-    border-radius: 0.3ch;
-    &:hover { background: var(--tint-2); }
-    &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  }
+  .clear { margin-inline-start: auto; }
 }
 .note {
   color: var(--warn);
   font-size: var(--fs-label);
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--sp-6);
 }
-.jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.55rem; }
+.jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-6); }
 .job-line {
   display: flex;
   align-items: center;
-  gap: 0.6ch;
+  gap: var(--sp-4);
   .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--fs-label); }
   .state { color: var(--text-faint); font-size: var(--fs-label); }
-  .abort {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    padding: 0 0.2ch;
-    border-radius: 0.3ch;
-    &:hover { color: var(--danger-text); background: var(--tint-2); }
-    &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  }
 }
 .dot {
-  width: 0.7ch;
-  height: 0.7ch;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--text-faint);
   flex: 0 0 auto;
@@ -197,9 +156,9 @@ const STATE_LABEL: Record<string, string> = {
 .bar {
   height: 3px;
   background: var(--bg-panel-alt);
-  border-radius: 2px;
+  border-radius: var(--radius);
   overflow: hidden;
-  margin: 0.2rem 0;
+  margin: var(--sp-2) 0;
   .fill { height: 100%; background: var(--accent); }
 }
 .sub {

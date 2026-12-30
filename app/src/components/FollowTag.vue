@@ -7,7 +7,7 @@ You may find the full license in project root directory.
      it follow again once the output is back. -->
 <script setup lang="ts">
 import type { StatusView } from "@lib/motion-status";
-import UiIcon from "@src/ui/UiIcon.vue";
+import UiButton from "@src/ui/UiButton.vue";
 import MotionStatusTag from "./MotionStatusTag.vue";
 import StateGlyph from "./StateGlyph.vue";
 
@@ -16,35 +16,19 @@ const emit = defineEmits<{ follow: [] }>();
 </script>
 
 <template>
-  <span class="follow-tag">
+  <span class="follow-tag ui-controls native-controls">
     <template v-if="status?.kind === 'waiting'">
       <StateGlyph class="halt" :class="{ hidden: status.state !== 'fault' }" state="fault" :title="status.title" />
-      <button type="button" :title="`${status.title} · follow the markers with both eyes`" aria-label="Follow the markers" @click="emit('follow')">
-        <UiIcon name="play" :size="12" />
-      </button>
+      <UiButton class="follow ui-small" icon="play" :title="`${status.title} · follow the markers with both eyes`" aria-label="Follow the markers" @click="emit('follow')" />
     </template>
     <MotionStatusTag v-else :status="status" />
   </span>
 </template>
 
 <style scoped>
-.follow-tag { display: inline-flex; align-items: center; flex: none; block-size: 1.6em; line-height: 1.6em; }
-.halt { margin-inline-start: .5ch; }
+.follow-tag { display: inline-flex; align-items: center; flex: none; block-size: var(--h-caption); line-height: var(--h-caption); }
+.halt { margin-inline-start: var(--sp-4); }
 .hidden { visibility: hidden; }
-button {
-  display: grid;
-  place-items: center;
-  inline-size: 5ch;
-  block-size: 100%;
-  margin: 0 .5ch;
-  padding: 0;
-  border: 1px solid var(--decide);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--decide);
-  cursor: pointer;
-}
-button:hover { background: var(--tint-2); }
-button:active { background: transparent; }
-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -3px; }
+/* As wide as the word that takes its place. */
+.follow-tag > .follow { inline-size: 5ch; min-inline-size: 0; margin-inline: var(--sp-4); border-color: var(--decide); color: var(--decide); }
 </style>

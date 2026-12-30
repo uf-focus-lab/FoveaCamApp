@@ -40,6 +40,6 @@ const preview = computed(() => JSON.stringify(props.value));
   display: grid;
   grid-template-columns: subgrid;
   grid-column: 1 / -1;
-  padding-left: 1em;
+  padding-left: var(--sp-12);
 }
 </style>

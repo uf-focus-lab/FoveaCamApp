@@ -384,9 +384,9 @@ circle.active { stroke: var(--warn); stroke-width: 2; stroke-opacity: 1; }
 .summary strong { display: block; padding-top: var(--sp-4); color: var(--text); font-size: var(--fs-title); }
 .summary small { font-size: var(--fs-label); font-weight: 400; color: var(--text-muted); }
 [role="alert"] { color: var(--danger-text); margin: 0; }
-@media (max-width: 870px) {
+@media (max-width: 900px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .analysis { min-height: 530px; border: 0; padding: 0; }
+  .analysis { min-height: calc(24 * var(--h-control)); border: 0; padding: 0; }
   .image { flex-basis: 43vw; }
 }
 </style>

@@ -65,17 +65,17 @@ onUnmounted(() => {
 .scroll {
   height: 100%;
   overflow-y: auto;
-  padding: 1rem 1.5rem 2rem;
+  padding: var(--sp-12) var(--sp-12) var(--sp-12);
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: var(--sp-12);
 }
 
 footer {
   display: flex;
   align-items: center;
-  gap: 1rem;
-  font-size: 12px;
+  gap: var(--sp-12);
+  font-size: var(--fs-body);
 
   span {
     flex: 1;
@@ -93,7 +93,7 @@ footer {
   aspect-ratio: 16 / 9;
   background-color: var(--bg-canvas);
   border: 2px solid var(--border-muted);
-  border-radius: 4px;
+  border-radius: var(--radius);
   overflow: hidden;
   // Both the Vue-owned mirror svg and the mountView-appended svg fill the box.
   :deep(svg) {

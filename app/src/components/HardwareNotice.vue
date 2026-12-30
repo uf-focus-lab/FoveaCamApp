@@ -21,7 +21,7 @@ const alarm = useHardwareAlarm();
 
 <style scoped>
 .hardware-notice {
-  display: inline-flex; align-items: center; gap: 4px; flex: none; block-size: 24px; padding-inline: 4px;
-  color: var(--danger-text); font-size: 12px; white-space: nowrap; -webkit-app-region: no-drag;
+  display: inline-flex; align-items: center; gap: var(--sp-4); flex: none; block-size: var(--h-control); padding-inline: var(--sp-4);
+  color: var(--danger-text); font-size: var(--fs-body); white-space: nowrap; -webkit-app-region: no-drag;
 }
 </style>

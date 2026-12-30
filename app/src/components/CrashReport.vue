@@ -131,13 +131,13 @@ async function reopen(): Promise<void> {
   height: var(--bar);
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 0 12px;
+  gap: var(--sp-12);
+  padding: 0 var(--sp-12);
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-strong);
   color: var(--danger-text);
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--fs-title);
   line-height: 1.4;
 }
 
@@ -148,7 +148,7 @@ async function reopen(): Promise<void> {
 .crash-body {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--sp-8);
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -164,8 +164,8 @@ async function reopen(): Promise<void> {
   flex: none;
   order: 1;
   cursor: pointer;
-  padding: 2px 10px;
-  border-radius: 4px;
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--radius);
   border: 1px solid var(--danger-strong);
   background: transparent;
   color: var(--danger-text);
@@ -198,7 +198,7 @@ async function reopen(): Promise<void> {
   cursor: pointer;
   list-style: none;
   user-select: none;
-  font-size: 12px;
+  font-size: var(--fs-body);
   opacity: 0.85;
 
   &::-webkit-details-marker {
@@ -208,7 +208,7 @@ async function reopen(): Promise<void> {
   &::before {
     content: "▸";
     display: inline-block;
-    width: 1em;
+    width: 12px;
   }
 
   .crash-diag[open] &::before {
@@ -219,33 +219,33 @@ async function reopen(): Promise<void> {
 .crash-diag-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-8);
   position: absolute;
   top: 100%;
   right: 0;
   box-sizing: border-box;
-  width: min(640px, 100vw);
-  padding: 10px 12px;
+  width: min(3 * var(--w-decoder), 100vw);
+  padding: var(--sp-8) var(--sp-12);
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);
   border-top: none;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--sp-12) var(--sp-12);
   box-shadow: 0 6px 24px var(--shadow);
 }
 
 .crash-log {
   margin: 0;
-  max-height: 180px;
+  max-height: calc(10 * var(--h-row));
   overflow: auto;
   /* Keep wheel/trackpad momentum inside the log tail — never chain-scroll the
      app behind this fixed banner (layout stability; no prior idiom exists). */
   overscroll-behavior: contain;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: var(--sp-8) var(--sp-8);
+  border-radius: var(--radius);
   background: var(--tint-1);
   border: 1px solid var(--danger-strong);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   white-space: pre;
   tab-size: 2;
@@ -259,20 +259,20 @@ async function reopen(): Promise<void> {
 .crash-paths {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-6);
 }
 
 .crash-path-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-8);
   min-width: 0;
 }
 
 .crash-path-label {
   flex: none;
-  width: 3em;
-  font-size: 11px;
+  width: 5ch;
+  font-size: var(--fs-label);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   opacity: 0.7;
@@ -283,13 +283,13 @@ async function reopen(): Promise<void> {
   min-width: 0;
   cursor: pointer;
   text-align: left;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: var(--sp-4) var(--sp-8);
+  border-radius: var(--radius);
   border: 1px solid var(--danger-strong);
   background: transparent;
   color: var(--danger-text);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-body);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

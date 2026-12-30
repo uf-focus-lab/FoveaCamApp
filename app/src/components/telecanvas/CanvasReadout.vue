@@ -11,6 +11,8 @@ import CopyButton from "@src/connector/CopyButton.vue";
 import PlugIcon from "@src/connector/PlugIcon.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
+import UiTextField from "@src/ui/UiTextField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import StateGlyph from "../StateGlyph.vue";
 import { displayRow, drawingRow, listenCode, panelRow, targetHindrance, targetRow } from "./canvas-readout";
@@ -72,8 +74,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
     <div v-if="!compact" class="line address">
       <template v-if="target.mode === 'client'">
         <span class="label" title="A TeleCanvas server; empty = off">Server</span>
-        <input type="text" :value="target.url" :class="{ invalid }" placeholder="http://host:8100/" aria-label="TeleCanvas server" spellcheck="false" :aria-invalid="invalid"
-          @change="emit('choose', { url: ($event.target as HTMLInputElement).value })" />
+        <UiTextField class="server" :model-value="target.url" :invalid="invalid" placeholder="http://host:8100/" label="TeleCanvas server" @update:model-value="emit('choose', { url: $event })" />
         <StateGlyph v-if="invalid" class="bad" state="fault" title="Not an address" :size="12" />
       </template>
       <template v-else>
@@ -81,9 +82,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
         <UiNumberField v-if="target.mode === 'host'" class="port" :model-value="target.port" label="Port" :min="1" :max="65535" :step="1" :digits="0"
           @update:model-value="emit('choose', { port: $event })" />
         <StateGlyph v-if="onlyHere" state="warning" title="Only pages on this Mac can connect; the plug in the title bar opens it to the LAN" :size="12" />
-        <select v-if="urls.length > 1" class="url" :value="url" title="Address" aria-label="Address" @change="chosen = ($event.target as HTMLSelectElement).value">
-          <option v-for="one in urls" :key="one">{{ one }}</option>
-        </select>
+        <UiSelect v-if="urls.length > 1" class="url" :model-value="url" title="Address" label="Address" :options="urls.map(value => ({ value, label: value }))" @update:model-value="chosen = $event" />
         <span v-else-if="url" class="url" :title="url">{{ url }}</span>
         <span v-else-if="target.mode === 'host' && host.error" class="url fault" :title="host.error"><StateGlyph state="fault" :size="12" /> {{ listenCode(host.error) }}</span>
         <span v-else class="url off">—</span>
@@ -95,11 +94,9 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
       <span class="label" :title="name === 'target' ? 'Calibration target' : undefined">{{ label }}</span>
       <StateGlyph :state="name === 'target' && showing ? 'pending' : state" :title="title" />
       <span class="cells">
-        <select v-if="name === 'panel'" class="panel-size" :value="panel" title="The panel's own resolution, from its data sheet" aria-label="Panel resolution" :disabled="locked || !viewer || !displayKey(viewer)"
-          @change="choosePanel(($event.target as HTMLSelectElement).value)">
-          <option value="">—</option>
-          <option v-for="size in panels" :key="size" :value="size">{{ size.replace("x", "×") }}</option>
-        </select>
+        <span v-if="name === 'panel'" class="viewers"></span>
+        <UiSelect v-if="name === 'panel'" class="panel-size" :model-value="panel" title="The panel's own resolution, from its data sheet" label="Panel resolution" :disabled="locked || !viewer || !displayKey(viewer)"
+          :options="[{ value: '', label: '—' }, ...panels.map(value => ({ value, label: value.replace('x', '×') }))]" @update:model-value="choosePanel($event)" />
         <span v-for="one in cells" :key="one.name" class="cell" :class="[one.name, { none: one.text === '—' }]" :title="one.title">{{ one.text }}</span>
       </span>
       <span class="code" :class="state" :title="title">{{ code }}</span>
@@ -116,11 +113,11 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 </template>
 
 <style scoped>
-.canvas-readout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; container-type: inline-size; }
-.line { display: flex; align-items: center; gap: 8px; block-size: 28px; white-space: nowrap; }
+.canvas-readout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); container-type: inline-size; max-inline-size: 88ch; }
+.line { display: flex; align-items: center; gap: var(--sp-8); block-size: var(--h-control); white-space: nowrap; }
 .label { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
-.cell, .code, .url { font: 12px/20px var(--ui-mono); font-variant-numeric: tabular-nums; }
-.cells { flex: none; display: flex; gap: 8px; inline-size: 340px; }
+.cell, .code, .url { font: var(--fs-body)/var(--h-caption) var(--ui-mono); font-variant-numeric: tabular-nums; }
+.cells { flex: none; display: flex; gap: var(--sp-8); inline-size: calc(var(--w-slider) + var(--w-select)); }
 .cell { text-align: end; }
 .cell.none { color: var(--text-faint); }
 .viewers { inline-size: 3ch; }
@@ -134,34 +131,25 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 .code { flex: none; inline-size: 15ch; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); }
 .code.warning { color: var(--warn); }
 .code.fault, .url.fault { color: var(--danger-text); }
-.act { flex: none; display: flex; justify-content: end; inline-size: 48px; }
+.act { flex: none; display: flex; justify-content: end; inline-size: calc(2 * var(--h-control)); }
 .address { position: relative; }
-.address .label:has(+ input) { flex-shrink: 0; min-inline-size: max-content; }
-.address input {
-  box-sizing: border-box; flex: 0 1 42ch; min-inline-size: 20ch; block-size: 28px; padding: 0 .5em; border: 0; border-block-end: 2px solid var(--border-muted);
-  outline: none; background: var(--bg-chrome); color: inherit; font: inherit;
-}
-.address input:hover { border-color: var(--text-muted); }
-.address input:focus { border-color: var(--accent-bright); }
-select:disabled { opacity: .48; }
-.address input.invalid { padding-inline-end: 28px; border-color: var(--danger-text); }
-.address .bad { position: absolute; inset-inline-end: 8px; }
+.address .label:has(+ .server) { flex-shrink: 0; min-inline-size: max-content; }
+.server { inline-size: 42ch; min-inline-size: 20ch; }
+.address .bad { position: absolute; inset-inline-end: var(--sp-8); }
 .compact .label { flex: 0 0 7ch; }
 .compact .code { flex: 1; }
 .plug { inline-size: var(--ui-control-height); padding: 0; }
-.port { flex: none; inline-size: 76px; }
+.port { flex: none; inline-size: var(--w-label); }
 .url { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 span.url { user-select: text; }
-.panel-size { margin-inline-start: calc(3ch + 2px); inline-size: 14ch; font: 12px/20px var(--ui-mono); }
-select { block-size: 24px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; }
+.panel-size { inline-size: 14ch; font: var(--fs-body)/var(--h-caption) var(--ui-mono); }
 .off { color: var(--text-faint); }
 @container (max-width: 640px) {
-  .cells { inline-size: 190px; }
-  .line { gap: 5px; }
-  .label { font-size: 12px; }
+  .cells { inline-size: var(--w-scope); }
+  .line { gap: var(--sp-4); }
+  .label { font-size: var(--fs-body); }
   .density, .method { display: none; }
-  .compact .line { block-size: 24px; }
-  .compact .cells { inline-size: 160px; gap: 5px; }
-  .compact .cell, .compact .code, .compact .panel-size { font-size: 11px; }
+  .compact .cells { inline-size: var(--w-slider-min); gap: var(--sp-4); }
+  .compact .cell, .compact .code, .compact .panel-size { font-size: var(--fs-label); }
 }
 </style>

@@ -89,11 +89,11 @@ const props = defineProps<{
   max-width: 40ch;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius);
   box-shadow: 0 6px 22px var(--shadow);
-  padding: 0.5em 0.7em 0.6em;
+  padding: var(--sp-6) var(--sp-8) var(--sp-8);
   color: var(--text-dim);
-  font-size: 0.82em;
+  font-size: var(--fs-label);
   // SNAP: no transition on this feedback path (instant appearance).
   * {
     user-select: none;
@@ -103,12 +103,12 @@ const props = defineProps<{
 .live-head {
   display: flex;
   align-items: center;
-  gap: 0.8ch;
-  padding-bottom: 0.4em;
-  margin-bottom: 0.4em;
+  gap: var(--sp-6);
+  padding-bottom: var(--sp-4);
+  margin-bottom: var(--sp-4);
   border-bottom: 1px solid var(--tint-1);
   font-family: var(--font-mono);
-  font-size: 0.92em;
+  font-size: var(--fs-label);
 
   .live-state {
     color: var(--ok);
@@ -127,15 +127,15 @@ const props = defineProps<{
 
 .stream {
   & + .stream {
-    margin-top: 0.5em;
-    padding-top: 0.4em;
+    margin-top: var(--sp-6);
+    padding-top: var(--sp-4);
     border-top: 1px solid var(--tint-1);
   }
   .stream-head {
     display: flex;
     align-items: baseline;
-    gap: 0.6ch;
-    margin-bottom: 0.3em;
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-4);
     .side {
       color: var(--accent-bright);
       font-weight: 600;
@@ -154,8 +154,8 @@ const props = defineProps<{
   margin: 0;
   display: grid;
   grid-template-columns: max-content 1fr;
-  column-gap: 1.2ch;
-  row-gap: 0.12em;
+  column-gap: var(--sp-8);
+  row-gap: var(--sp-2);
 
   .row {
     display: contents;

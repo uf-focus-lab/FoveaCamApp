@@ -73,7 +73,7 @@ const classes = computed(() => {
     transform: translate(-50%, -50%);
     width: 100%;
     height: 100%;
-    padding: 1em;
+    padding: var(--sp-12);
     box-sizing: border-box;
 
     :not(:hover)>&.hover-only {

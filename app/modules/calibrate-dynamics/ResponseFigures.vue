@@ -136,8 +136,8 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 <style scoped>
 /* The plots give way first: the f₀ strip and the table always show every row. */
 .analysis { display: grid; gap: var(--sp-6); min-width: 0; height: 100%; min-height: 0;
-  grid-template-rows: auto minmax(40px, 1fr) auto minmax(40px, 1fr) auto auto auto; }
-.analysis.fit { grid-template-rows: auto minmax(40px, 3fr) auto minmax(40px, 2fr) auto auto auto; }
+  grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 1fr) auto minmax(calc(2 * var(--h-caption)), 1fr) auto auto auto; }
+.analysis.fit { grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 3fr) auto minmax(calc(2 * var(--h-caption)), 2fr) auto auto auto; }
 .analysis.fit > .gain { max-height: none; }
 header { display: flex; gap: var(--sp-4); align-items: center; }
 thead th { color: var(--text-muted); font-weight: normal; }

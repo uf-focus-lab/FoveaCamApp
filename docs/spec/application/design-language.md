@@ -116,7 +116,7 @@ rung by eye.
 ### Accent / focus / interactive blue — **fragmented**
 | Value | Where | Note |
 |---|---|---|
-| `#08c` | `TitleBar.vue:202` (active), `ConfigEntry.vue:54` (select focus), `calibrate-intrinsic:284` (primary button) | the closest thing to a "primary" |
+| `#08c` | `TitleBar.vue:202` (active), `calibrate-intrinsic:284` (primary button) | the closest thing to a "primary" |
 | `#0af` | `SaveControls.vue:176`, `RecordControls.vue:132` (focus-within), `Sparkline` default `:22`, welcome launcher `:183` | second blue |
 | `#08f` | scattered | third blue |
 | `#00aaff` | `ViewerWindow.vue:112` | fourth blue (series palette) |
@@ -207,7 +207,7 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 
 A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`. Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
 
-`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a multiple of a step above 12 px as spacing, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. Sizes under 20 px are marks, sizes in `ch` count characters, and the plots and pictures listed in the script have their own sizes. Files that were built before these values are counted in `scripts/spacing-debt.json`, where a number may only fall; the survey below describes them.
+`scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a multiple of a step above 12 px as spacing, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. The height of a row and a line is a token at any size; widths, squares and icons under 20 px are marks, and sizes in `ch` count characters. The script names each plot that has its own size by its selector, and the widths where a page or a container turns over. There is no list of exceptions. The survey below describes the pages before these values.
 
 In a drawer every row, a panel's title and a read-out included, stands on one 24 px pitch, and a drawer is as high as its controls: a text box or a list in it takes the height that they set.
 
@@ -232,9 +232,9 @@ In a drawer every row, a panel's title and a read-out included, stands on one 24
   read-outs stand in 14 px lanes.
 - **Scroll containers:** `overflow-y: scroll` (forces a track even when unneeded) appears in
   records lists (`calibrate-extrinsic:384`) alongside `overflow-y: auto` elsewhere — mixed.
-- **`ConfigEntry`** is the standard row primitive: `label` with
-  `justify-content: space-between`, hover/focus-within underline (`#fff4`/`#fff8`), and
-  deep-styled `input`/`select`/`button` children. It's the closest thing to a form system.
+- **`UiRow`** is the row and **`UiPanel`** the panel of every page: label, mode, control and value
+  stand in the lanes of `tokens.css`. No page styles a control or sets its height:
+  `scripts/check-spacing.mjs` fails the gate for either, and for any length off the tokens.
 
 ---
 
@@ -248,7 +248,7 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 | `StreamView` | ring or picture → canvas + overlay + expand | `feed, mat, other, stages, theme, title, footnote, overlay, inspector, projectable` | `theme`→`--theme` outline | wraps `FrameView`; forwards all slots; projection button implicit — the feed carries its stream address (`FrameFeed.source`) |
 | `FrameView` | canvas of the [frame surface](../orchestration/frame-surface.md), drag/mouse, projection btn | `feed, mat, other, stages, theme, title, footnote, projection` | `theme`→`--theme` | **carries orphaned `.no-stream`/`.stream-info` CSS** that StreamView also duplicates (dead in both) |
 | `FrameOverlay` / `Overlay` | glass overlay panel + title-bar overlay host | slot; `Overlay` exports an `overlay` singleton ref | — | overlay-toggle button styling mirrored ad hoc |
-| `ConfigEntry` | labeled form row | slot; deep-styles input/select/button | `#08c` focus | the de-facto form primitive |
+| `UiRow` / `UiPanel` / `UiTabs` / `UiTextField` | row, panel, the sections of a window, one line of text | see `app/src/ui` | `--ui-*` | the form system |
 | `Badge` | pill label | `color, solid`, slot | `--theme` (default `gray`) | **only badge primitive** |
 | `CameraRole` | L/C/R badge | `role` | via `THEME[role]` | thin wrapper over Badge |
 | `RangeSelect` / `RangeSlider` | Numeric range input | See [shared UI](./shared-ui.md) for the slider contract | `color` | `components/RangeSelect` and shared `app/src/ui/RangeSlider.vue` |
@@ -303,11 +303,10 @@ not shared.
   (RecordButton, SaveControls, AppWindow icon-button). But calibrate buttons instead go
   **transparent bg + `#666` outline/text** (`calibrate-intrinsic:297-302`) and extrinsic uses
   `opacity 0.5 + saturate(0.2)` (`:373-376`). Three disabled looks.
-- **Focus state:** `outline: 1px solid #08c` (ConfigEntry) vs `1px solid #0af`
+- **Focus state:** `1px solid #0af`
   (Save/RecordControls) vs browser default elsewhere. No global `:focus-visible` policy.
 - **Active/pressed:** `outline: 2px solid #08c` (TitleBar), `transform: scale(0.98)`
-  (ErrorBoundary), `filter: brightness(1.2)` (action buttons), `background: #fff2`
-  (ConfigEntry). Four idioms.
+  (ErrorBoundary), `filter: brightness(1.2)` (action buttons). Three idioms.
 - **Drag surfaces:** `UiPosView` (XY pad);
   `FrameView`; both send [once per frame](./shared-ui.md#continuous-input);
   `HorizontalDivision` splitter; TitleBar `-webkit-app-region: drag` strips.
@@ -367,7 +366,7 @@ recognizable "error" identity.
    ≥5 peers) — no shared `SplitView`.
 7. Title-bar icon-button CSS re-implemented in `AppWindow.vue:155` with a comment admitting
    it mirrors `Overlay.vue`'s `.overlay-toggle`.
-8. ≥8 independent `<button>` styles: ConfigEntry deep-button, RecordControls/
+8. ≥8 independent `<button>` styles: RecordControls/
    SaveControls `.action`, ProgressMonitor `.dismiss`, ErrorBoundary `.primary`,
    RecordButton `.record-toggle`, FrameView `.fullscreen`, TitleBar `.home-button`,
    calibrate-intrinsic/extrinsic module buttons. **No `<Button>` component exists.**

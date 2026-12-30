@@ -34,12 +34,12 @@ const tooltip = computed(() => (props.disabledReason ? `${props.title} · ${prop
   display: inline-grid;
   place-items: center;
   flex: none;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--h-control);
+  block-size: var(--h-control);
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: none;
   color: var(--text);
   font: inherit;
@@ -63,13 +63,13 @@ const tooltip = computed(() => (props.disabledReason ? `${props.title} · ${prop
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .badge {
   position: absolute;
-  inset: -2px -4px auto auto;
+  inset: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-4)) auto auto;
   min-inline-size: 12px;
-  padding: 0 2px;
-  border-radius: 6px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius);
   background: var(--danger);
   color: white;
-  font: 600 9px/12px var(--font-mono);
+  font: 600 var(--fs-label)/1.2 var(--font-mono);
   text-align: center;
   pointer-events: none;
 }

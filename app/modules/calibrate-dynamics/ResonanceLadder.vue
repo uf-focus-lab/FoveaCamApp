@@ -146,7 +146,7 @@ figcaption { display: flex; gap: var(--sp-6); align-items: center; white-space: 
 figure { outline: 1px solid transparent; outline-offset: 1px; }
 figure.failed { outline-color: color-mix(in srgb, var(--danger-text) 55%, transparent); }
 figure.focused { outline: 2px solid var(--danger-text); }
-.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: var(--sp-4); min-height: 0; }
+.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) var(--h-table-row); column-gap: var(--sp-4); min-height: 0; }
 .y-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); text-align: right; }
 .y-axis span { position: absolute; right: 0; transform: translateY(-50%); }
 svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }

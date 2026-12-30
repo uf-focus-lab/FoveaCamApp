@@ -87,7 +87,7 @@ const projColor = "var(--warn)";
 .cal-viz {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--sp-6);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -104,7 +104,7 @@ const projColor = "var(--warn)";
   min-height: 0;
   width: 100%;
   background: var(--bg-app);
-  border-radius: 4px;
+  border-radius: var(--radius);
 
   .overlay & {
     background: transparent;
@@ -118,7 +118,7 @@ const projColor = "var(--warn)";
 .legend {
   display: flex;
   align-items: center;
-  gap: 1.4ch;
+  gap: var(--sp-8);
   flex-wrap: wrap;
   color: var(--text-muted);
   font-size: var(--fs-label);
@@ -126,14 +126,14 @@ const projColor = "var(--warn)";
   .li {
     display: flex;
     align-items: center;
-    gap: 0.5ch;
+    gap: var(--sp-4);
   }
   .swatch {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.1em;
-    height: 1.1em;
+    width: 12px;
+    height: 12px;
     &.dot {
       border-radius: 50%;
     }

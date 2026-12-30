@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import ConfigEntry from "@src/components/ConfigEntry.vue";
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiRow from "@src/ui/UiRow.vue";
+import "@src/ui/native-controls.css";
 import Marker from "@src/graphics/Marker.vue";
 import { computed, ref } from "vue";
 import {
@@ -110,17 +112,8 @@ const points = new SetPoints();
         </HorizontalDivision>
       </template>
       <template #right>
-        <div class="pad">
-          <ConfigEntry>
-            <span>Marker ID:</span>
-            <input
-              type="number"
-              v-model.number="marker_id"
-              step="1"
-              min="0"
-              style="width: 8ch"
-            />
-          </ConfigEntry>
+        <div class="pad ui-controls native-controls">
+          <UiRow label="Marker ID"><UiNumberField v-model="marker_id" label="Marker ID" :min="0" :step="1" :digits="0" /></UiRow>
           <RangeSlider
             v-model.number="rx"
             :min="-45"
@@ -172,18 +165,17 @@ const points = new SetPoints();
   align-items: center;
   width: 100%;
   min-height: 100%;
-  --size: min(25vw, 50vh);
   .view {
     display: flex;
     flex-direction: row;
     justify-content: space-evenly;
     align-items: center;
     width: 100%;
-    margin: 2rem 0;
+    margin: var(--sp-12) 0;
     svg {
       outline: 4px solid var(--tint-4);
-      width: var(--size);
-      height: var(--size);
+      width: min(25vw, 50vh);
+      height: min(25vw, 50vh);
       &:hover {
         outline-color: var(--tint-8);
       }
@@ -195,7 +187,7 @@ const points = new SetPoints();
 }
 
 .pad {
-  padding: 1rem;
+  padding: var(--sp-12);
   box-sizing: border-box;
 }
 </style>

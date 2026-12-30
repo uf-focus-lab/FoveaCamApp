@@ -15,6 +15,13 @@ import {
   codec as codecSpec,
   type CodecId,
 } from "./export/codecs";
+import UiButton from "../ui/UiButton.vue";
+import UiDialog from "../ui/UiDialog.vue";
+import UiNumberField from "../ui/UiNumberField.vue";
+import UiRow from "../ui/UiRow.vue";
+import UiSelect from "../ui/UiSelect.vue";
+import UiToggle from "../ui/UiToggle.vue";
+import "../ui/native-controls.css";
 import type { ExportRequest, NormalizeMode } from "./export/types";
 
 const props = defineProps<{
@@ -43,6 +50,8 @@ const emit = defineEmits<{
   (e: "submit", request: ExportRequest): void;
   (e: "set-parallel", value: boolean): void;
 }>();
+
+const choices = <Id extends string>(list: readonly { id: Id; label: string }[]) => list.map(({ id, label }) => ({ value: id, label }));
 
 const codec = ref<CodecId>("x264");
 const profile = ref<string>("422");
@@ -117,262 +126,47 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <div class="modal-scrim" @pointerdown.self="emit('close')">
-    <div class="modal export-modal" role="dialog" aria-label="Export video">
-      <header class="head">
-        <span class="title">Export video</span>
-        <span class="stream">{{ channel }}</span>
-      </header>
-
-      <div v-if="!ffmpegAvailable" class="missing">
-        <strong>ffmpeg not found.</strong>
-        Install ffmpeg (e.g. <code>brew install ffmpeg</code>) and reopen this
-        recording to enable video export.
+  <div class="ui-controls native-controls">
+    <UiDialog title="Export video" open @update:open="$event || emit('close')">
+      <div v-if="!ffmpegAvailable" class="missing">ffmpeg not found · <code>brew install ffmpeg</code>, then reopen this recording</div>
+      <div v-else class="fields">
+        <UiRow label="Stream"><template #value>{{ channel }} · {{ width }}×{{ height }}</template></UiRow>
+        <UiRow label="Format"><UiSelect class="wide" v-model="codec" label="Format" :options="choices(CODECS)" /></UiRow>
+        <UiRow v-if="isProRes" label="Profile"><UiSelect class="wide" v-model="profile" label="Profile" :options="choices(spec.profiles ?? [])" /></UiRow>
+        <UiRow label="Pixel format"><UiSelect class="wide" v-model="pixfmt" label="Pixel format" :options="choices(pixfmtOptions)" /></UiRow>
+        <UiRow label="Frame rate">
+          <!-- Without a detected rate there is nothing to go back to. -->
+          <UiButton variant="quiet" icon="reset" :title="`Reset to detected · ${Math.round(defaultFps) || '—'} fps`" aria-label="Reset to the detected rate" :disabled="!Math.round(defaultFps)"
+            @click="fps = Math.max(1, Math.round(defaultFps))" />
+          <UiNumberField class="fps" v-model="fps" label="Frame rate" unit="fps" :min="1" :step="1" live />
+        </UiRow>
+        <UiRow label="Timing">
+          <UiSelect class="wide" v-model="normalize" label="Timing" :options="[{ value: 'as-is', label: 'As-is (aligned frames)' }, { value: 'resample', label: 'More accurate (resample + blend)' }]" />
+        </UiRow>
+        <UiRow label="Undistort" :title="undistortAvailable ? 'Correct lens distortion' : undistortReason">
+          <UiToggle v-model="undistort" label="Undistort" :title="undistortAvailable ? 'Correct lens distortion' : undistortReason" :disabled="!undistortAvailable" />
+        </UiRow>
+        <!-- Off while alpha is unavailable; the choice comes back with it. -->
+        <UiRow label="Transparency" :title="alphaEnabled ? 'Out-of-bounds regions transparent' : alphaReason">
+          <UiToggle :model-value="effectiveAlpha" label="Transparency" :title="alphaEnabled ? 'Out-of-bounds regions transparent' : alphaReason" :disabled="!alphaEnabled" @update:model-value="alpha = $event" />
+        </UiRow>
+        <UiRow label="Parallel exports" title="Run multiple exports at once instead of one after another · applies to all exports">
+          <UiToggle :model-value="parallel" label="Parallel exports" @update:model-value="emit('set-parallel', $event)" />
+        </UiRow>
+        <UiRow label="Output" :title="outName"><template #value>{{ outName }}</template></UiRow>
       </div>
-
-      <div v-else class="body">
-        <label class="field">
-          <span class="lbl">Format</span>
-          <select v-model="codec">
-            <option v-for="c in CODECS" :key="c.id" :value="c.id">{{ c.label }}</option>
-          </select>
-        </label>
-
-        <label v-if="isProRes" class="field">
-          <span class="lbl">Profile</span>
-          <select v-model="profile">
-            <option v-for="p in spec.profiles" :key="p.id" :value="p.id">{{ p.label }}</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span class="lbl">Pixel format</span>
-          <select v-model="pixfmt">
-            <option v-for="p in pixfmtOptions" :key="p.id" :value="p.id">{{ p.label }}</option>
-          </select>
-        </label>
-
-        <label class="field">
-          <span class="lbl">Frame rate</span>
-          <span class="fps">
-            <input type="number" min="1" step="1" v-model.number="fps" :class="{ invalid: !fpsValid }" />
-            <span class="unit">fps</span>
-            <!-- Disabled when nothing was detected — the reset must never jump
-                 to an arbitrary value the label doesn't show. -->
-            <button
-              type="button"
-              class="link"
-              title="Reset to detected"
-              :disabled="!Math.round(defaultFps)"
-              @click="fps = Math.max(1, Math.round(defaultFps))"
-            >
-              detected {{ Math.round(defaultFps) || "—" }}
-            </button>
-          </span>
-        </label>
-
-        <label class="field">
-          <span class="lbl">Timing</span>
-          <select v-model="normalize">
-            <option value="as-is">As-is (aligned frames)</option>
-            <option value="resample">More accurate (resample + blend)</option>
-          </select>
-        </label>
-
-        <div class="field toggle" :class="{ disabled: !undistortAvailable }">
-          <span class="lbl">Undistort</span>
-          <label class="chk" :title="undistortAvailable ? '' : undistortReason">
-            <input type="checkbox" v-model="undistort" :disabled="!undistortAvailable" />
-            <span>Correct lens distortion</span>
-          </label>
-          <span v-if="!undistortAvailable" class="hint">{{ undistortReason }}</span>
-        </div>
-
-        <div class="field toggle" :class="{ disabled: !alphaEnabled }">
-          <span class="lbl">Transparency</span>
-          <label class="chk" :title="alphaEnabled ? '' : alphaReason">
-            <!-- Shows the EFFECTIVE state: a disabled checkbox must never read
-                 "checked" while alpha is off. The user's intent (`alpha`)
-                 survives a codec round-trip, so re-enabling restores the
-                 checkmark. -->
-            <input
-              type="checkbox"
-              :checked="effectiveAlpha"
-              :disabled="!alphaEnabled"
-              @change="alpha = ($event.target as HTMLInputElement).checked"
-            />
-            <span>Out-of-bounds regions transparent</span>
-          </label>
-          <span v-if="!alphaEnabled" class="hint">{{ alphaReason }}</span>
-        </div>
-
-        <div class="field toggle">
-          <span class="lbl">Queue</span>
-          <label class="chk" title="Run multiple exports at once instead of one after another">
-            <input
-              type="checkbox"
-              :checked="parallel"
-              @change="emit('set-parallel', ($event.target as HTMLInputElement).checked)"
-            />
-            <span>Run exports in parallel <em class="global-note">(applies to all exports)</em></span>
-          </label>
-        </div>
-
-        <div class="field meta">
-          <span class="lbl">Output</span>
-          <span class="out">{{ width }}×{{ height }} · <code>{{ outName }}</code></span>
-        </div>
-      </div>
-
-      <footer class="actions">
-        <button class="ghost" @click="emit('close')">Cancel</button>
-        <button
-          class="primary"
-          :disabled="!ffmpegAvailable || !fpsValid || busy"
-          @click="confirm"
-        >
-          {{ busy ? "…" : "Export…" }}
-        </button>
-      </footer>
-    </div>
+      <template #actions>
+        <UiButton @click="emit('close')">Cancel</UiButton>
+        <UiButton variant="primary" :disabled="!ffmpegAvailable || !fpsValid" :pending="busy" @click="confirm">Export…</UiButton>
+      </template>
+    </UiDialog>
   </div>
 </template>
 
-<style scoped lang="scss">
-// Unified with the viewer's confirm-dialog shell (ViewerWindow `.modal-scrim`/
-// `.modal`): same scrim + z-index 100 + surface tokens so the two never read as
-// different modal languages. The export form keeps its wider form factor via
-// `.export-modal`.
-.modal-scrim {
-  position: fixed;
-  inset: 0;
-  background: #000a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-}
-.modal {
-  background: var(--bg-panel-alt);
-  border: 1px solid var(--tint-3);
-  border-radius: 8px;
-  box-shadow: 0 8px 32px var(--shadow);
-  color: var(--text);
-  font-size: var(--fs-body);
-}
-.export-modal {
-  width: 30rem;
-  max-width: 92vw;
-  max-height: 90vh;
-  overflow: auto;
-}
-.head {
-  display: flex;
-  align-items: baseline;
-  gap: 1ch;
-  padding: 0.9rem 1.1rem;
-  border-bottom: 1px solid var(--border);
-  .title { font-weight: 600; }
-  .stream { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-label); }
-}
-.missing {
-  padding: 1.1rem;
-  color: var(--text-dim);
-  code { font-family: var(--font-mono); color: var(--text-bright); }
-}
-.body {
-  padding: 0.8rem 1.1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-.field {
-  display: grid;
-  grid-template-columns: 8rem 1fr;
-  align-items: center;
-  gap: 0.6rem;
-  .lbl { color: var(--text-muted); }
-  select,
-  input[type="number"] {
-    // Recessed against the panel-alt modal surface (kept darker for contrast
-    // after the shell unified onto the confirm-modal tokens).
-    background: var(--bg-chrome);
-    color: var(--text);
-    border: 1px solid var(--border-muted);
-    border-radius: 0.3ch;
-    padding: 0.25rem 0.4rem;
-    font-size: var(--fs-body);
-  }
-  input.invalid { border-color: var(--danger-strong); }
-}
-.fps {
-  display: flex;
-  align-items: center;
-  gap: 0.5ch;
-  input { width: 5rem; }
-  .unit { color: var(--text-faint); }
-  .link {
-    background: none;
-    border: none;
-    color: var(--accent-bright);
-    cursor: pointer;
-    font-size: var(--fs-label);
-    padding: 0;
-  }
-}
-.toggle {
-  align-items: start;
-  &.disabled .chk { color: var(--text-disabled); }
-  .chk {
-    display: flex;
-    align-items: center;
-    gap: 0.6ch;
-    cursor: pointer;
-  }
-  .hint {
-    grid-column: 2;
-    color: var(--text-faint);
-    font-size: var(--fs-label);
-    margin-top: 0.2rem;
-  }
-  .global-note {
-    color: var(--text-faint);
-    font-style: normal;
-    font-size: var(--fs-label);
-  }
-}
-.meta .out {
-  color: var(--text-dim);
-  font-size: var(--fs-label);
-  code { font-family: var(--font-mono); color: var(--text-strong); }
-}
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.6ch;
-  padding: 0.8rem 1.1rem;
-  border-top: 1px solid var(--border);
-  // No resting borders on inline buttons. The SECONDARY
-  // (Cancel) button reads as a faint fill on hover; the PRIMARY action keeps its
-  // solid accent fill (emphasis via fill, not a border). :focus-visible stays.
-  button {
-    padding: 0.35rem 0.9rem;
-    border-radius: 0.3ch;
-    cursor: pointer;
-    font-size: var(--fs-body);
-    border: none;
-    background: transparent;
-    &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  }
-  .ghost {
-    color: var(--text-dim);
-    &:hover { background: var(--tint-2); color: var(--text-bright); }
-  }
-  .primary {
-    background: var(--accent);
-    color: white;
-    &:hover:not(:disabled) { background: var(--accent-bright); }
-    &:disabled { opacity: 0.5; cursor: not-allowed; }
-  }
-}
+<style scoped>
+.fields { display: flex; flex-direction: column; gap: var(--sp-2); inline-size: calc(var(--w-slider) + var(--w-slider-min)); }
+div.fields .wide { inline-size: 100%; }
+div.fields .fps { flex: none; inline-size: var(--w-choice); }
+.missing { color: var(--text-dim); }
+code { color: var(--text-bright); user-select: text; }
 </style>

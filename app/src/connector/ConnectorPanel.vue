@@ -7,6 +7,8 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
+import UiTextField from "@src/ui/UiTextField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
@@ -138,9 +140,7 @@ function run(command: string, moves: boolean) {
       </UiSegmented>
       <div class="url" :class="{ off: !listening }" :title="state.urls.join('\n')">
         <span>ws://</span>
-        <select v-if="addresses.length > 1" :value="address.host" @change="chosenHost = ($event.target as HTMLSelectElement).value" title="Address" aria-label="Address">
-          <option v-for="{ host } in addresses" :key="host" :value="host">{{ host }}</option>
-        </select>
+        <UiSelect v-if="addresses.length > 1" class="host-choice" :model-value="address.host" title="Address" label="Address" :options="addresses.map(({ host }) => ({ value: host, label: host }))" @update:model-value="chosenHost = $event" />
         <span v-else class="host">{{ address.host }}</span>
         <span>:</span>
         <UiNumberField class="port" :model-value="port" label="Port" :min="0" :max="65535" :step="1" :digits="0"
@@ -177,15 +177,15 @@ function run(command: string, moves: boolean) {
           <span v-else-if="peer.connectedAt !== undefined" class="outcome"><StateGlyph state="ok" :size="12" title="Connected" /></span>
         </button>
         <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
-        <span v-if="peer.dial" class="dial-acts">
+        <span v-if="peer.dial" class="dial-acts ui-small">
           <UiButton v-if="peer.dial.state === 'error'" variant="quiet" icon="refresh" title="Dial now" :aria-label="`Dial ${peer.name} now`" @click="bridge.redialConnectorPeer(peer.dial.url)" />
           <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Remove" :aria-label="`Remove ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
         </span>
       </div>
       <div v-if="!peers.length" class="none">No accessories</div>
     </RowScroller>
-    <form class="dial-add" @submit.prevent="addDial">
-      <input v-model="dialText" type="text" :class="{ invalid: dialInvalid }" placeholder="host:port" title="Dial a peer that waits for the app, by its address" aria-label="Address of a peer to dial" :aria-invalid="dialInvalid" spellcheck="false" />
+    <form class="dial-add ui-small" @submit.prevent="addDial">
+      <UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" @keydown.enter="addDial" />
       <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" />
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
       <span class="refused" role="alert" :title="fault || undefined"><template v-if="fault"><StateGlyph state="fault" :size="12" /><span>{{ fault }}</span></template></span>
@@ -196,7 +196,7 @@ function run(command: string, moves: boolean) {
         <span class="list">
           <template v-for="command in group.commands" :key="command.id">
             <span class="command" :class="{ unavailable: !command.available }" :title="command.title">
-              <UiButton v-if="command.runnable" class="run" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
+              <UiButton v-if="command.runnable" class="run ui-small" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
                 :aria-label="[`Run ${command.id}`, command.moves && 'moves hardware', armed === command.id && 'armed'].filter(Boolean).join(', ')"
                 :class="{ armed: armed === command.id }" :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id, command.moves)">
                 <span class="text">{{ command.label }}</span><StateGlyph v-if="command.moves" class="moves" state="warning" :size="11" title="Moves hardware" />
@@ -213,45 +213,40 @@ function run(command: string, moves: boolean) {
 </template>
 
 <style scoped>
-.connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: 12px; line-height: 16px; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 8px; border-block-end: 1px solid var(--ui-divider); }
-.url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: 11px; white-space: nowrap; }
-.url.off > span, .url.off select { color: var(--text-faint); }
+.connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); padding: var(--sp-6) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
+.url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: var(--fs-label); white-space: nowrap; }
+.url.off > span, .url.off .host-choice { color: var(--text-faint); }
 /* As wide as the longest IPv4 address, so the port and Copy stay in place. */
-.url select, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + 22px); }
-.url .host { padding-inline-start: 7px; }
-.url select { block-size: 22px; padding: 0 2px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: inherit; }
-.port { flex: none; inline-size: 64px; margin-inline: 2px; }
+.url .host-choice, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + 2 * var(--h-control)); }
+.url .host { padding-inline-start: var(--sp-6); }
+.port { flex: none; inline-size: var(--w-number); margin-inline: var(--sp-2); }
 .hidden { visibility: hidden; }
-.lan-option { display: inline-flex; align-items: center; gap: 3px; }
+.lan-option { display: inline-flex; align-items: center; gap: var(--sp-4); }
 /* Amber, as the glyphs beside them: the listener lets in more than this Mac's commands. */
 .reach.lan :deep(.is-selected) { background: color-mix(in srgb, var(--warn) 20%, var(--ui-bg)); color: var(--warn); }
 .code.on > span { color: var(--warn); }
-.code.on :deep(.ui-toggle-track), .code.on :deep(.ui-toggle:not(:disabled):hover .ui-toggle-track) { background: var(--warn); }
-.code.on :deep(.ui-toggle-track span) { background: var(--ui-bg); }
-.code { display: flex; align-items: center; gap: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
+.code.on { --ui-primary: var(--warn); --ui-on-primary: var(--ui-bg); }
+.code { display: flex; align-items: center; gap: var(--sp-4); padding-inline-start: var(--sp-8); border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
 
 /* Fixed heights: peers come and go without moving the run buttons. */
 .peers { --least-rows: 2; --most-rows: 2; }
 .commands { --least-rows: 4; --most-rows: 4; }
-.peer-row, .none { box-sizing: border-box; block-size: 20px; margin-block-end: 2px; scroll-snap-align: start; }
+.peer-row, .none { box-sizing: border-box; block-size: var(--h-caption); margin-block-end: var(--sp-2); scroll-snap-align: start; }
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
-.peer, .none { padding: 0 4px; }
-.none { display: flex; align-items: center; gap: 6px; color: var(--text-faint); white-space: nowrap; }
-.refused { flex: 1; display: flex; align-items: center; gap: 5px; min-inline-size: 0; color: var(--danger-text); white-space: nowrap; }
+.peer, .none { padding: 0 var(--sp-4); }
+.none { display: flex; align-items: center; gap: var(--sp-6); color: var(--text-faint); white-space: nowrap; }
+.refused { flex: 1; display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; color: var(--danger-text); white-space: nowrap; }
 .refused > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.peer-row { display: grid; grid-template-columns: 20px minmax(0, 130px) 36px 18px minmax(0, 1fr) 40px 40px; column-gap: 5px; align-items: center; }
+.peer-row { display: grid; grid-template-columns: var(--h-caption) minmax(0, 18ch) 5ch var(--h-row) minmax(0, 1fr) 6ch calc(2 * var(--h-caption)); column-gap: var(--sp-4); align-items: center; }
 .peer-row > .stop { grid-area: 1 / 4; }
 .peer {
-  grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: 20px; margin: 0; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: var(--h-caption); margin: 0; border: 0; border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
 }
-.name i { color: var(--ui-muted); font-style: normal; margin-inline-end: 3px; }
-.dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; --ui-control-height: 20px; }
-.dial-add { display: flex; align-items: center; gap: 4px; padding: 3px 18px 3px 8px; border-block-end: 1px solid var(--ui-divider); --ui-control-height: 20px; }
-.dial-add input { flex: 1; min-inline-size: 0; block-size: 20px; padding: 0 5px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: 11px/16px var(--ui-mono); }
-.dial-add input:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -1px; }
-.dial-add input.invalid { border-color: var(--danger-text); outline-color: var(--danger-text); }
-.dial-add .bad { margin-inline: -22px 6px; }
+.name i { color: var(--ui-muted); font-style: normal; margin-inline-end: var(--sp-4); }
+.dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; }
+.dial-add { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
+.dial-add .bad { margin-inline: calc(-1 * var(--sp-12) - var(--sp-8)) var(--sp-4); }
 .peer:hover { background: var(--ui-hover); }
 .peer[aria-pressed="true"] { background: var(--ui-selected); box-shadow: inset 2px 0 var(--ui-accent); }
 .peer:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
@@ -259,20 +254,20 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .name, .last, .owner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .age { color: var(--ui-muted); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .last i { color: var(--ui-muted); font-style: normal; }
-.last { font-family: var(--ui-mono); font-size: 11px; color: var(--text-dim); }
+.last { font-family: var(--ui-mono); font-size: var(--fs-label); color: var(--text-dim); }
 
 .last.warning { color: var(--warn); }
 .last.fault { color: var(--danger-text); }
 .outcome { display: grid; place-items: center; }
-.group { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); column-gap: 10px; margin-block-end: 2px; padding-inline-start: 4px; }
-.owner { line-height: 20px; }
-.list { display: flex; flex-wrap: wrap; gap: 2px 10px; }
-.command { display: inline-flex; align-items: center; gap: 3px; color: var(--text-dim); font-family: var(--ui-mono); font-size: 11px; line-height: 20px; scroll-snap-align: start; }
+.group { display: grid; grid-template-columns: minmax(0, var(--w-choice)) minmax(0, 1fr); column-gap: var(--sp-8); margin-block-end: var(--sp-2); padding-inline-start: var(--sp-4); }
+.owner { line-height: var(--h-caption); }
+.list { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-8); }
+.command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-dim); font-family: var(--ui-mono); font-size: var(--fs-label); line-height: var(--h-caption); scroll-snap-align: start; }
 .command.unavailable { color: var(--text-faint); }
 .unavailable .text { text-decoration: line-through; }
 .armed .moves { color: inherit !important; }
-.commands .run { font: inherit; --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
-.commands .run :deep(.button-label) { display: inline-flex; align-items: center; gap: 3px; }
+.commands .run { font: inherit; gap: var(--sp-4); padding: 0 var(--sp-6) 0 var(--sp-4); font-weight: normal; }
+.commands .run :deep(.button-label) { display: inline-flex; align-items: center; gap: var(--sp-4); }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
 @media (max-height: 420px) { .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

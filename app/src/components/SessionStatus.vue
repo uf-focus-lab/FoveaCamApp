@@ -58,16 +58,15 @@ watch(
   flex: none;
   box-sizing: border-box;
   max-inline-size: calc(100% - 1ch);
-  block-size: 30px;
-  margin-inline-end: 1ch;
-  padding: 0 0.5ch 0 1ch;
-  border-radius: 4px;
+  block-size: calc(100% - var(--sp-2));
+  margin-inline-end: var(--sp-6);
+  padding: 0 var(--sp-4) 0 var(--sp-6);
+  border-radius: var(--radius);
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);
   color: var(--danger-text);
-  font-size: 11px;
-  line-height: 13px;
-  --ui-control-height: 22px;
+  font-size: var(--fs-label);
+  line-height: var(--h-table-row);
 }
 .reason {
   display: -webkit-box;
@@ -81,7 +80,7 @@ watch(
 
 /* No room for the reason: its glyph and Retry. */
 @container (max-width: 279px) {
-  .session-error { padding: 0 0 0 1ch; min-inline-size: 28px; }
+  .session-error { padding: 0 0 0 var(--sp-6); min-inline-size: calc(var(--h-control) + var(--sp-6)); }
   .narrow { display: inline-flex; }
   .wide { display: none; }
   .closed .retry { display: inline-flex; }

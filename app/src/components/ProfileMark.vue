@@ -19,8 +19,8 @@ const state = computed(() => profileMark(props.grant));
 .profile-mark {
   display: inline-block;
   flex: none;
-  inline-size: var(--profile-mark-size, 8px);
-  block-size: var(--profile-mark-size, 8px);
+  inline-size: 8px;
+  block-size: 8px;
   border-radius: 50%;
   box-sizing: border-box;
   border: 1.5px solid var(--text-faint);

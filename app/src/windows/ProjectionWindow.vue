@@ -206,8 +206,8 @@ const subtitle = computed(() =>
   align-items: center;
   justify-content: center;
   color: var(--text-faint);
-  font-size: 1.1em;
+  font-size: var(--fs-title);
   text-align: center;
-  padding: 2em;
+  padding: var(--sp-12);
 }
 </style>

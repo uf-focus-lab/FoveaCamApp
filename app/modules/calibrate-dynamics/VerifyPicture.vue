@@ -179,7 +179,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
 .readouts .before { min-width: 12ch; color: var(--text-muted); }
-.meter { width: 160px; height: 14px; overflow: visible; }
+.meter { width: var(--w-slider-min); height: var(--h-table-row); overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }

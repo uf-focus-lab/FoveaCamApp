@@ -7,6 +7,7 @@ import { computed, nextTick, onMounted, reactive, ref, useTemplateRef, watch } f
 import { connectorJson } from "@lib/connector/log";
 import type { Operation } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import CopyButton from "./CopyButton.vue";
 import StopButton from "./StopButton.vue";
@@ -85,10 +86,7 @@ function details(operation: Operation) {
 <template>
   <section class="operation-log" aria-label="Operations">
     <div class="tools">
-      <select v-model="filter" title="Filter by participant" aria-label="Filter by participant" :class="{ filtered: filter }">
-        <option value="">All</option>
-        <option v-for="name in names" :key="name" :value="name">{{ name }}</option>
-      </select>
+      <UiSelect v-model="filter" class="who-filter" :class="{ filtered: filter }" title="Filter by participant" label="Filter by participant" :options="[{ value: '', label: 'All' }, ...names.map(value => ({ value, label: value }))]" />
       <span class="count" title="Operations">{{ matching.length }}</span>
       <UiButton class="faults" :class="{ some: faults.length }" icon="error" title="Faults only" :aria-label="`Faults only, ${faults.length}`"
         :pressed="faultsOnly" :disabled="!faults.length && !faultsOnly" @click="faultsOnly = !faultsOnly">{{ faults.length }}</UiButton>
@@ -127,29 +125,26 @@ function details(operation: Operation) {
 </template>
 
 <style scoped>
-.operation-log { flex: 1 0 140px; display: flex; flex-direction: column; min-block-size: 0; font-size: 12px; line-height: 16px; }
-.tools { flex: none; display: flex; align-items: center; gap: 6px; padding: 3px 8px; }
-.tools select {
-  box-sizing: border-box; block-size: 22px; inline-size: 150px; padding: 0 4px; border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius); background: var(--ui-bg); color: inherit; font: inherit;
-}
-.tools select.filtered { border-color: var(--ui-accent); }
+.operation-log { flex: 1 0 calc(7 * var(--h-caption)); display: flex; flex-direction: column; min-block-size: 0; font-size: var(--fs-body); line-height: var(--h-table-row); }
+.tools { flex: none; display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-8); }
+.who-filter { inline-size: 24ch; }
+.filtered { color: var(--ui-accent); }
 .count { min-inline-size: 4ch; color: var(--ui-muted); font-variant-numeric: tabular-nums; text-align: end; }
-.faults { gap: 3px; min-inline-size: calc(4ch + 25px); padding: 0 4px; justify-content: start; font-variant-numeric: tabular-nums; }
+.faults { gap: var(--sp-4); min-inline-size: 8ch; padding: 0 var(--sp-4); justify-content: start; font-variant-numeric: tabular-nums; }
 .faults.some { color: var(--danger-text); }
 .fill { flex: 1; }
 .scroller { container-type: inline-size; position: relative; flex: 1 1 0; min-block-size: 0; background: var(--bg-panel-alt); }
 /* Whole rows: the newest stays at the bottom and the oldest is never cut. */
-.list { position: absolute; inset: auto 0 0; block-size: round(down, 100%, 20px); overflow-y: scroll; scrollbar-width: thin; }
+.list { position: absolute; inset: auto 0 0; block-size: round(down, 100%, var(--h-caption)); overflow-y: scroll; scrollbar-width: thin; }
 .list:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .newest:not(:disabled) { color: var(--ui-accent); }
-.entry { position: relative; content-visibility: auto; contain-intrinsic-size: auto 20px; }
+.entry { position: relative; content-visibility: auto; contain-intrinsic-size: auto var(--h-caption); }
 .row {
-  display: grid; grid-template-columns: 12ch var(--who, 15ch) 1ch minmax(0, max-content) minmax(0, 1fr) 7ch 14px;
-  align-items: center; gap: 6px; box-sizing: border-box; inline-size: 100%; block-size: 20px; padding: 0 12px 0 8px; border: 0;
-  background: none; color: var(--text-dim); font: 11px/20px var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
+  display: grid; grid-template-columns: 12ch minmax(11ch, 15ch) 1ch minmax(0, max-content) minmax(0, 1fr) 7ch 14px;
+  align-items: center; gap: var(--sp-6); box-sizing: border-box; inline-size: 100%; block-size: var(--h-caption); padding: 0 var(--sp-12) 0 var(--sp-8); border: 0;
+  background: none; color: var(--text-dim); font: var(--fs-label)/var(--h-caption) var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
 }
-.stop { position: absolute; inset: 1px 10px auto auto; }
+.stop { position: absolute; inset: 1px var(--sp-8) auto auto; }
 .row:hover { background: var(--ui-hover); }
 .row[aria-expanded="true"] { background: var(--ui-surface); }
 .row:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
@@ -158,20 +153,19 @@ function details(operation: Operation) {
 .duration { text-align: end; }
 .command { color: var(--text); }
 .note { color: var(--ui-muted); }
-.fault .row { grid-template-columns: 12ch var(--who, 15ch) 1ch minmax(0, max-content) minmax(max-content, 1fr) 7ch 14px; box-shadow: inset 2px 0 var(--danger-text); }
+.fault .row { grid-template-columns: 12ch minmax(11ch, 15ch) 1ch minmax(0, max-content) minmax(max-content, 1fr) 7ch 14px; box-shadow: inset 2px 0 var(--danger-text); }
 .fault .row:not(:hover, [aria-expanded="true"]) { background: var(--danger-bg); }
 .warning .note { color: var(--warn); }
 .fault .note { color: var(--danger-text); }
-@container (max-width: 520px) { .row { --who: 11ch; } }
-.details { padding: 2px 8px 6px calc(12ch + 6px); font-size: 11px; }
-.part { display: grid; grid-template-columns: 52px minmax(0, 1fr) 24px; align-items: start; }
-.part > span { color: var(--ui-muted); font: 11px/20px var(--ui-mono); }
+.details { padding: var(--sp-2) var(--sp-8) var(--sp-6) calc(var(--sp-12) + var(--sp-6)); font-size: var(--fs-label); }
+.part { display: grid; grid-template-columns: 8ch minmax(0, 1fr) var(--h-control); align-items: start; }
+.part > span { color: var(--ui-muted); font: var(--fs-label)/var(--h-caption) var(--ui-mono); }
 .part > .acked { inline-size: 7ch; color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: end; }
 /* Sent, not acknowledged yet: the ring is dotted and still. */
 .sent :deep(.mark) { border: 1.5px dotted currentColor; animation: none; }
 pre {
-  max-block-size: 132px; margin: 2px 0; overflow: auto; color: var(--text-dim); font: 11px/16px var(--ui-mono);
+  max-block-size: calc(9 * var(--h-table-row)); margin: var(--sp-2) 0; overflow: auto; color: var(--text-dim); font: var(--fs-label)/var(--h-table-row) var(--ui-mono);
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }
-@media (max-height: 420px) { .operation-log { flex-basis: 110px; } }
+@media (max-height: 4var(--h-caption)) { .operation-log { flex-basis: calc(5 * var(--h-caption)); } }
 </style>

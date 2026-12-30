@@ -391,7 +391,7 @@ function mouseEdge(point: FramePointer | null) {
           v-for="{ name, line } in overlayEntries"
           :key="name"
           :title="overlayHints[name]"
-          style="margin: 0.2em 0"
+          class="info-line"
         >
           {{ line }}
         </div>
@@ -520,6 +520,8 @@ function mouseEdge(point: FramePointer | null) {
   &:hover .title {
     color: var(--theme, gray);
   }
+
+  .info-line { margin-block: var(--sp-2); }
 
   .frame-info {
     flex-direction: column;

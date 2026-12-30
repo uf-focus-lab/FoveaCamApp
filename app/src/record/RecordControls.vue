@@ -85,35 +85,35 @@ async function start() {
 <style scoped lang="scss">
 .record-popup {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: var(--sp-8);
+  right: var(--sp-8);
   min-width: 70ch;
   max-width: 120ch;
   /* translucent panel wash (kept literal — no semantic token for the alpha) */
   background: #222e;
   backdrop-filter: blur(12px);
   border: 1px solid var(--tint-3);
-  border-radius: 6px 6px;
-  padding: 0.8em 1em;
+  border-radius: var(--radius) var(--radius);
+  padding: var(--sp-8) var(--sp-12);
   display: flex;
   flex-direction: column;
-  gap: 0.6em;
-  font-size: 0.85em;
+  gap: var(--sp-8);
+  font-size: var(--fs-label);
 }
 
 .title {
   color: var(--text-muted);
   font-weight: 600;
-  font-size: 0.9em;
+  font-size: var(--fs-label);
 }
 
 .path-row {
   display: flex;
   align-items: center;
   border: 1px solid var(--tint-3);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background-color: var(--tint-1);
-  padding: 0.3em 0.5em;
+  padding: var(--sp-4) var(--sp-6);
   font-family: var(--font-mono);
   &:focus-within {
     outline: 1px solid var(--accent-bright);
@@ -128,7 +128,7 @@ async function start() {
   }
   .separator,
   .suffix {
-    padding: 0 0.3ch;
+    padding: 0 var(--sp-2);
     color: var(--text-disabled);
   }
   .suffix {
@@ -146,7 +146,7 @@ async function start() {
   }
   input {
     font-family: var(--font-mono);
-    font-size: 1em;
+    font-size: var(--fs-body);
     width: 100%;
     border: none;
     background: none;
@@ -159,20 +159,20 @@ async function start() {
 
 .buttons {
   display: flex;
-  gap: 0.6em;
+  gap: var(--sp-8);
   justify-content: flex-end;
 }
 
 button.action {
   display: flex;
-  gap: 0.6ch;
+  gap: var(--sp-4);
   align-items: center;
-  padding: 0.4em 0.8em;
+  padding: var(--sp-4) var(--sp-8);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--text);
   font-weight: 600;
-  font-size: 0.9em;
+  font-size: var(--fs-label);
   cursor: pointer;
   &.green {
     background: var(--ok);

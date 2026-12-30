@@ -46,16 +46,13 @@ import { DISARM_REASON } from "../components/controller-status";
 import ProfileMark from "../components/ProfileMark.vue";
 import { THEME } from "@lib/camera-config";
 import Sparkline from "../components/Sparkline.vue";
+import TitleBarButton from "../components/TitleBarButton.vue";
+import UiSelect from "../ui/UiSelect.vue";
+import UiTabs from "../ui/UiTabs.vue";
+import "../ui/native-controls.css";
 import TitleBar from "../components/TitleBar.vue";
-import { overlay } from "../components/Overlay.vue";
+import { overlay } from "../components/overlay";
 import SnapshotOverlay, { snapshotResult } from "./SnapshotOverlay.vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import {
-  faFileExport,
-  faFolderOpen,
-  faSpinner,
-  faThumbtack,
-} from "@fortawesome/free-solid-svg-icons";
 
 // Shared window chrome: the profiler BrowserWindow uses the same
 // hidden-titlebar overlay as every other window class.
@@ -352,15 +349,15 @@ const clockRows = computed(() => {
 // these are plain window prefs), so a fourth `profiler:*` key keeps that idiom.
 const TAB_KEY = "profiler:tab";
 type ProfilerTab = "graph" | "workloads" | "control" | "transport" | "system";
-const TABS: { id: ProfilerTab; label: string }[] = [
-  { id: "graph", label: "Graph" },
-  { id: "workloads", label: "Workloads" },
-  { id: "control", label: "Control" },
-  { id: "transport", label: "Transport" },
-  { id: "system", label: "System" },
+const TABS: { value: ProfilerTab; label: string }[] = [
+  { value: "graph", label: "Graph" },
+  { value: "workloads", label: "Workloads" },
+  { value: "control", label: "Control" },
+  { value: "transport", label: "Transport" },
+  { value: "system", label: "System" },
 ];
 function parseTab(raw: string | null): ProfilerTab {
-  return TABS.some((t) => t.id === raw) ? (raw as ProfilerTab) : "graph";
+  return TABS.some((t) => t.value === raw) ? (raw as ProfilerTab) : "graph";
 }
 const activeTab = ref<ProfilerTab>(parseTab(localStorage.getItem(TAB_KEY)));
 const tabContent = ref<HTMLElement | null>(null);
@@ -383,51 +380,13 @@ watch(activeTab, (t) => {
          matching the recorder's title-bar chrome) sized for the bar;
          the export result (written path / failure) shows in the
          SnapshotOverlay popup, not inline. -->
-    <div class="bar-actions">
-      <select
-        v-model.number="reportIntervalMs"
-        class="report-rate"
-        aria-label="Report rate"
-        title="Report rate — how often perfSnapshot is polled; bounds how often edge stats (incl. max packet interval) are sampled"
-      >
-        <option v-for="o in REPORT_INTERVAL_OPTIONS" :key="o.ms" :value="o.ms">
-          {{ o.label }}
-        </option>
-      </select>
-      <button
-        class="icon-btn pin"
-        :class="{ active: pinned }"
-        @click="togglePinned"
-        :title="
-          pinned
-            ? 'Unpin — stop keeping this window on top'
-            : 'Pin — keep this window on top'
-        "
-        :aria-label="pinned ? 'Unpin window' : 'Pin window on top'"
-      >
-        <Icon :icon="faThumbtack" />
-      </button>
-      <button
-        class="icon-btn"
-        @click="exportSnapshot"
-        :disabled="exporting || sessionEnded"
-        :title="
-          sessionEnded
-            ? 'Session ended — cannot capture a new snapshot (the orchestrator is gone)'
-            : 'Write a perf snapshot JSON to disk'
-        "
-        aria-label="Export snapshot"
-      >
-        <Icon :icon="exporting ? faSpinner : faFileExport" :spin="exporting" />
-      </button>
-      <button
-        class="icon-btn"
-        @click="openSnapshotFolder"
-        title="Reveal the perf-snapshots folder in Finder"
-        aria-label="Open snapshots folder"
-      >
-        <Icon :icon="faFolderOpen" />
-      </button>
+    <div class="bar-actions ui-controls native-controls">
+      <UiSelect v-model="reportIntervalMs" label="Report rate" :options="REPORT_INTERVAL_OPTIONS.map(({ ms, label }) => ({ value: ms, label }))"
+        title="Report rate — how often perfSnapshot is polled; bounds how often edge stats (incl. max packet interval) are sampled" />
+      <TitleBarButton icon="pin" :state="pinned ? 'active' : 'idle'" :title="pinned ? 'Unpin — stop keeping this window on top' : 'Pin — keep this window on top'" @click="togglePinned" />
+      <TitleBarButton icon="file-export" :state="exporting ? 'pending' : 'idle'" title="Write a perf snapshot JSON to disk"
+        :disabled-reason="sessionEnded ? 'session ended, the orchestrator is gone' : ''" @click="exporting || exportSnapshot()" />
+      <TitleBarButton icon="folder" title="Reveal the perf-snapshots folder in Finder" @click="openSnapshotFolder" />
     </div>
   </TitleBar>
   <div class="profiler" :style="{ top: titleBarHeight + 'px' }">
@@ -444,22 +403,9 @@ watch(activeTab, (t) => {
       <span class="banner-detail">{{ endState.detail }}</span>
     </div>
 
-    <!-- Fixed tab strip behind the title bar (the Settings two-tab
-         shell is the precedent) — never scrolls out of view, only .tab-content
-         scrolls. The switch snaps (no transition, per the design language). -->
-    <div class="tabs" role="tablist" aria-label="Profiler sections">
-      <button
-        v-for="t in TABS"
-        :key="t.id"
-        role="tab"
-        :aria-selected="activeTab === t.id"
-        class="tab"
-        :class="{ active: activeTab === t.id }"
-        @click="activeTab = t.id"
-      >
-        {{ t.label }}<span v-if="t.id === 'system' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
-      </button>
-    </div>
+    <UiTabs v-slot="{ value }" v-model="activeTab" label="Profiler sections" :options="TABS">
+      <span v-if="value === 'system' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
+    </UiTabs>
 
     <div
       class="tab-content"
@@ -474,7 +420,7 @@ watch(activeTab, (t) => {
       </section>
 
       <!-- ============ WORKLOADS ============ -->
-      <section v-show="activeTab === 'workloads'">
+      <section v-show="activeTab === 'workloads'" class="whole">
         <h2>Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
         <WorkloadTable :rows="workloads" />
       </section>
@@ -722,51 +668,10 @@ watch(activeTab, (t) => {
 .bar-actions {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--sp-6);
   min-width: 0; // let the path truncate instead of pushing the bar wider
   font-family: var(--font-mono);
 
-  button,
-  select {
-    background: var(--bg-app);
-    color: var(--text-strong);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 0.15rem 0.5rem;
-    font-size: 0.72rem;
-    font-family: inherit;
-    cursor: pointer;
-    white-space: nowrap;
-    &:hover {
-      background: var(--bg-elevated);
-    }
-  }
-
-  // Icon-only bar buttons (FontAwesome — no emoji-as-icon): square hit
-  // target, meaning carried by the tooltip + aria-label.
-  .icon-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.7rem;
-    height: 1.5rem;
-    padding: 0;
-    font-size: 0.78rem;
-
-    &:disabled {
-      cursor: default;
-      opacity: 0.6;
-    }
-  }
-
-  .pin.active {
-    background: #74b1be;
-    color: #10161a;
-    border-color: #74b1be;
-    &:hover {
-      background: #86bfca;
-    }
-  }
 }
 
 .profiler {
@@ -786,48 +691,15 @@ watch(activeTab, (t) => {
   font-family: var(--font-mono);
   box-sizing: border-box;
 
-  // Tab strip — mirrors the Settings shell (ConfigBody): a 2px transparent
-  // bottom border on every tab so selecting only recolors it (no layout shift),
-  // and the switch snaps (no transition) per the design language.
-  .tabs {
-    flex-shrink: 0;
-    display: flex;
-    gap: 0.4ch;
-    padding: 0.5rem 1.5rem 0;
-    border-bottom: 1px solid var(--bg-app);
-  }
-
-  .tab {
-    font-family: inherit;
-    font-size: 0.8rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-muted);
-    background: none;
-    border: none;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-    padding: 0.4em 0.9em;
-    cursor: pointer;
-    outline: none;
-    &:hover {
-      color: var(--text-strong);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-    &.active {
-      color: var(--text-strong);
-      border-bottom-color: var(--accent-bright);
-    }
-  }
-
   .tab-content {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 1rem 1.5rem 3rem;
+    padding: var(--sp-8);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(52ch, 100%), 1fr));
+    gap: var(--sp-8) var(--sp-12);
+    align-content: start;
 
     // Graph tab: the graph fills the tab container and never scrolls;
     // every OTHER tab keeps its normal vertical scroll.
@@ -856,37 +728,39 @@ watch(activeTab, (t) => {
     }
   }
 
+  .whole { grid-column: 1 / -1; }
+
   section {
-    margin-bottom: 1.5rem;
+    min-width: 0;
     h2 {
-      font-size: 0.85rem;
+      font-size: var(--fs-label);
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--text-muted);
-      margin: 0 0 0.5rem;
+      margin: 0 0 var(--sp-6);
       border-bottom: 1px solid var(--bg-app);
-      padding-bottom: 0.25rem;
+      padding-bottom: var(--sp-4);
     }
   }
 
   .row {
     display: flex;
     flex-wrap: wrap;
-    gap: 1rem;
+    gap: var(--sp-12);
   }
 
   .stat {
     label {
       display: block;
-      font-size: 0.75rem;
+      font-size: var(--fs-label);
       color: var(--text-muted);
-      margin-bottom: 0.25rem;
+      margin-bottom: var(--sp-4);
     }
   }
 
   .mono {
     font-family: inherit;
-    font-size: 0.85rem;
+    font-size: var(--fs-label);
   }
 
   .dim {
@@ -908,19 +782,19 @@ watch(activeTab, (t) => {
 
   .badge {
     display: inline-block;
-    margin-inline-start: 0.6ch;
-    padding: 0 0.5ch;
-    border-radius: 3px;
+    margin-inline-start: var(--sp-4);
+    padding: 0 var(--sp-4);
+    border-radius: var(--radius);
     background: var(--danger);
     color: white;
     font-weight: 700;
   }
   table.exits {
     width: auto;
-    td { padding-inline-end: 2ch; }
-    td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: 0.6ch; }
+    td { padding-inline-end: var(--sp-12); }
+    td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: var(--sp-4); }
     .cause td { color: var(--text-muted); }
-    .cause td:first-child { padding-inline-start: calc(14px + 3ch); }
+    .cause td:first-child { padding-inline-start: calc(var(--sp-12) + var(--sp-12)); }
     .cause td.fault { color: var(--danger-text); }
   }
 
@@ -932,17 +806,17 @@ watch(activeTab, (t) => {
   .kv {
     display: grid;
     grid-template-columns: max-content 1fr;
-    gap: 0.15rem 0.75rem;
-    font-size: 0.8rem;
+    gap: var(--sp-2) var(--sp-8);
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
-    margin-bottom: 0.5rem;
+    margin-bottom: var(--sp-6);
     label {
       color: var(--text-muted);
     }
   }
 
   table.lanes {
-    margin-bottom: 0.5rem;
+    margin-bottom: var(--sp-6);
     td.num {
       font-variant-numeric: tabular-nums;
     }
@@ -951,7 +825,7 @@ watch(activeTab, (t) => {
   .hint {
     color: var(--text-disabled);
     font-style: italic;
-    font-size: 0.8rem;
+    font-size: var(--fs-label);
   }
 
   // Frozen session-end banner. Layout-stable: reserves its own strip
@@ -964,23 +838,23 @@ watch(activeTab, (t) => {
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
-    margin: 0.85rem 1.5rem 0.35rem;
-    padding: 0.6rem 0.85rem;
-    border-radius: 6px;
+    gap: var(--sp-2);
+    margin: var(--sp-12) var(--sp-12) var(--sp-4);
+    padding: var(--sp-8) var(--sp-12);
+    border-radius: var(--radius);
     border: 1px solid var(--border-strong);
     border-left: 3px solid var(--warn);
     background: var(--bg-panel-alt);
 
     .banner-title {
-      font-size: 0.85rem;
+      font-size: var(--fs-label);
       font-weight: 700;
       letter-spacing: 0.03em;
       text-transform: uppercase;
       color: var(--warn);
     }
     .banner-detail {
-      font-size: 0.8rem;
+      font-size: var(--fs-label);
       color: var(--text-muted);
     }
 
@@ -1000,11 +874,12 @@ watch(activeTab, (t) => {
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 0.8rem;
+    font-size: var(--fs-label);
     th,
     td {
       text-align: left;
-      padding: 0.2rem 0.6rem 0.2rem 0;
+      block-size: var(--h-row);
+      padding: 0 var(--sp-8) 0 0;
       border-bottom: 1px solid var(--bg-panel-alt);
     }
     th {

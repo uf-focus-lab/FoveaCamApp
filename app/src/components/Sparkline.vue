@@ -62,6 +62,6 @@ watch(() => [props.values, props.max, props.color], draw, { deep: true, immediat
   display: block;
   background: var(--bg-chrome);
   border: 1px solid var(--bg-app);
-  border-radius: 2px;
+  border-radius: var(--radius);
 }
 </style>

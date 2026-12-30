@@ -49,10 +49,10 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
 
 <style scoped>
 .scroll { container-type: inline-size; }
-.workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: .72rem; font-variant-numeric: tabular-nums; }
-th, td { padding: 0 1.2ch 0 0; block-size: 22px; text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--bg-panel-alt); box-sizing: border-box; }
+.workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+th, td { padding: 0 var(--sp-8) 0 0; block-size: var(--h-row); text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--bg-panel-alt); box-sizing: border-box; }
 th { padding: 0; inline-size: 7.6ch; color: var(--text-muted); font-weight: 500; }
-th button { position: relative; inline-size: 100%; block-size: 22px; padding: 0 1.2ch 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+th button { position: relative; inline-size: 100%; block-size: var(--h-row); padding: 0 var(--sp-8) 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
 th button:hover, th[aria-sort] { color: var(--text-strong); }
 th button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 .arrow { position: absolute; inset-inline-end: 0; }
@@ -66,7 +66,7 @@ td.name { color: var(--text-strong); }
 .path .head { overflow: hidden; text-overflow: ellipsis; }
 th.state { inline-size: 10.4ch; }
 td.state { color: var(--text-dim); }
-th.load { inline-size: 80px; }
+th.load { inline-size: var(--w-label); }
 @container (inline-size < 860px) { .load { display: none; } }
 .track { display: flex; block-size: 6px; background: var(--bg-panel-alt); overflow: hidden; }
 .track i { flex: none; }

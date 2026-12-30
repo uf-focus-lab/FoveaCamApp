@@ -112,7 +112,7 @@ function startResize(e: MouseEvent, index: number): void {
   &::after {
     content: "";
     position: absolute;
-    inset: -3px;
+    inset: calc(-1 * var(--sp-4));
   }
 }
 </style>

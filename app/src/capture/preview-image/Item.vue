@@ -59,16 +59,16 @@ onMounted(highlight);
       font-weight: bold;
     }
     .preview {
-      margin-left: 0.5em;
+      margin-left: var(--sp-6);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
   }
   .full {
-    margin-top: 0.5em;
-    padding: 0.5em;
-    border-radius: 4px;
+    margin-top: var(--sp-6);
+    padding: var(--sp-6);
+    border-radius: var(--radius);
     overflow: auto;
   }
 }

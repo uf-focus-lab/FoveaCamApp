@@ -16,6 +16,7 @@ import { THEME } from "@lib/camera-config";
 import StateGlyph from "../components/StateGlyph.vue";
 import PendingWrites from "../components/PendingWrites.vue";
 import UiButton from "../ui/UiButton.vue";
+import UiPanel from "../ui/UiPanel.vue";
 import UiIcon from "../ui/UiIcon.vue";
 import ConfirmPopover from "../ui/ConfirmPopover.vue";
 import { bindStatus, calibrationStatus, recordStatus } from "../components/controller-status";
@@ -101,9 +102,8 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
 </script>
 
 <template>
-  <div class="controller-cal ui-controls">
-    <h3 class="head">
-      Controller
+  <UiPanel class="controller-cal ui-controls" title="Controller" line>
+    <template #head>
       <StateGlyph :state="validity.state" :title="validity.title" />
       <span class="dim" :title="store ? `Store revision ${store.revision} · digest ${store.digest.toString(16)}` : undefined">
         {{ store ? `rev ${store.revision}` : "—" }}
@@ -120,7 +120,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
         <ConfirmPopover icon="discard" action="Format store" danger :disabled="!!actionBlock"
           :disabled-reason="actionBlock" @confirm="format" />
       </span>
-    </h3>
+    </template>
 
     <div v-if="binding" class="binding">
       <template v-for="row in binding.roles" :key="row.role">
@@ -181,39 +181,15 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
         </tr>
       </tbody>
     </table>
-  </div>
+  </UiPanel>
 </template>
 
 <style scoped lang="scss">
-.controller-cal {
-  margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-.head {
-  display: flex;
-  align-items: center;
-  gap: 0.6ch;
-  font-size: var(--fs-body);
-  color: var(--text-dim);
-  font-weight: 600;
-  margin: 0 0 0.8rem;
-  .dim {
-    font-weight: 400;
-    font-size: 0.8em;
-  }
-  .hidden {
-    visibility: hidden;
-  }
-  .actions {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 0.2ch;
-  }
-}
+.hidden { visibility: hidden; }
+.actions { margin-inline-start: auto; display: flex; gap: var(--sp-2); }
 .dim {
   color: var(--text-faint);
+  font-size: var(--fs-label);
 }
 .mono {
   font-family: var(--font-mono);
@@ -224,22 +200,18 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   font-weight: 400;
   color: var(--text-faint);
   border: 1px solid var(--border-muted);
-  border-radius: 999px;
-  padding: 0 0.6ch;
+  border-radius: var(--sp-12);
+  padding: 0 var(--sp-4);
   &.warn {
     color: var(--warn);
     border-color: var(--warn);
-  }
-  &.hidden {
-    visibility: hidden;
   }
 }
 .binding {
   display: grid;
   grid-template-columns: 2ch 14px max-content max-content max-content 1fr;
   align-items: center;
-  gap: 0.3rem 1ch;
-  margin-bottom: 0.8rem;
+  gap: var(--sp-2) var(--sp-6);
   font-size: var(--fs-label);
   .role {
     font-weight: 700;
@@ -254,7 +226,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   .row-actions {
     display: flex;
     justify-content: flex-end;
-    gap: 0.3ch;
+    gap: var(--sp-2);
   }
 }
 table.records {
@@ -264,7 +236,8 @@ table.records {
   th,
   td {
     text-align: left;
-    padding: 0.2rem 0.8ch 0.2rem 0;
+    block-size: var(--h-row);
+    padding: 0 var(--sp-6) 0 0;
     border-bottom: 1px solid var(--bg-panel-alt);
   }
   th {
@@ -294,8 +267,8 @@ table.records {
 .payload {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 0.1rem 1ch;
-  padding: 0.3rem 0 0.3rem 1ch;
+  gap: var(--sp-2) var(--sp-6);
+  padding: var(--sp-4) 0 var(--sp-4) var(--sp-6);
   overflow-wrap: anywhere;
 }
 </style>

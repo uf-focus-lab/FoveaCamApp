@@ -110,14 +110,14 @@ watchEffect(async () => {
 .back {
   display: inline-flex;
   align-items: center;
-  gap: 0.5em;
-  height: 24px;
-  padding-inline: 8px;
+  gap: var(--sp-6);
+  height: var(--h-control);
+  padding-inline: var(--sp-8);
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-body);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--tint-1);
   cursor: pointer;
   &:hover { border-color: var(--text-muted); }
@@ -126,11 +126,11 @@ watchEffect(async () => {
 .inspector-save {
   display: grid;
   place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--h-control);
+  block-size: var(--h-control);
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -142,8 +142,8 @@ watchEffect(async () => {
 
 .notice {
   color: var(--text-faint);
-  font-size: 1.1em;
+  font-size: var(--fs-title);
   text-align: center;
-  padding: 2em;
+  padding: var(--sp-12);
 }
 </style>

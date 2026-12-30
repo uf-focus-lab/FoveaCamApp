@@ -32,15 +32,15 @@ onBeforeUnmount(() => sizes.disconnect());
 
 <style scoped>
 .row-scroller {
-  --row: 22px;
-  flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 18px; box-sizing: content-box; padding: 4px 0 4px 4px;
+  --row: calc(var(--h-caption) + var(--sp-2));
+  flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 18px; box-sizing: content-box; padding: var(--sp-4) 0 var(--sp-4) var(--sp-4);
   min-block-size: calc(var(--least-rows, 1) * var(--row) - 2px); max-block-size: calc(var(--most-rows) * var(--row) - 2px);
   border-block-end: 1px solid var(--ui-divider);
 }
 .scroller { min-block-size: 0; max-block-size: inherit; overflow-y: auto; scroll-snap-type: y mandatory; }
 .more { display: flex; flex-direction: column; justify-content: space-between; }
 .more button {
-  display: grid; place-items: center; inline-size: 18px; block-size: 18px; padding: 0; border: 0; border-radius: 3px;
+  display: grid; place-items: center; inline-size: 18px; block-size: 18px; padding: 0; border: 0; border-radius: var(--radius);
   background: none; color: var(--ui-accent); cursor: pointer; visibility: hidden;
 }
 .more button.shown { visibility: visible; }

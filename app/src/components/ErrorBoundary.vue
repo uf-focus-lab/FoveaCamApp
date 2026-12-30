@@ -77,13 +77,13 @@ function reset() {
     justify-content: center;
     align-items: center;
     background-color: var(--bg-app);
-    padding: 2rem;
+    padding: var(--sp-12);
     overflow: auto;
     font-family: var(--font-mono);
 }
 
 .error-container {
-    max-width: 600px;
+    max-width: 80ch;
     width: 100%;
     display: flex;
     flex-direction: column;
@@ -93,29 +93,29 @@ function reset() {
 
 .error-icon {
     color: var(--danger-strong);
-    margin-bottom: 1.5rem;
+    margin-bottom: var(--sp-12);
 }
 
 h1 {
     font-size: var(--fs-title);
     font-weight: 500;
     color: var(--text-strong);
-    margin: 0 0 1rem 0;
+    margin: 0 0 var(--sp-12) 0;
     text-align: center;
 }
 
 .error-actions {
     display: flex;
-    gap: 1rem;
-    margin-bottom: 2rem;
+    gap: var(--sp-12);
+    margin-bottom: var(--sp-12);
     flex-wrap: wrap;
     justify-content: center;
 
     button {
-        padding: 0.75rem 1.5rem;
+        padding: var(--sp-8) var(--sp-12);
         border: none;
-        border-radius: 0.5rem;
-        font-size: 1rem;
+        border-radius: var(--radius);
+        font-size: var(--fs-body);
         font-family: inherit;
         cursor: pointer;
 
@@ -136,30 +136,30 @@ h1 {
 
 .error-details {
     width: 100%;
-    margin-top: 1rem;
+    margin-top: var(--sp-12);
 }
 
 .detail-section {
-    margin-bottom: 1.5rem;
+    margin-bottom: var(--sp-12);
     max-height: 40vh;
     overflow: auto;
 
     h3 {
         color: var(--text-muted);
-        font-size: 0.9rem;
+        font-size: var(--fs-label);
         font-weight: 500;
         text-transform: uppercase;
-        margin: 0 0 0.5rem 0;
+        margin: 0 0 var(--sp-6) 0;
         letter-spacing: 0.05em;
     }
 
     pre {
         background-color: var(--bg-panel-alt);
         color: var(--danger-text);
-        padding: 1rem;
-        border-radius: 0.5rem;
+        padding: var(--sp-12);
+        border-radius: var(--radius);
         overflow-x: auto;
-        font-size: 0.85rem;
+        font-size: var(--fs-label);
         line-height: 1.5;
         margin: 0;
         font-family: var(--font-mono);

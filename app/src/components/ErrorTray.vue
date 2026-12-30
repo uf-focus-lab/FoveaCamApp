@@ -123,18 +123,18 @@ function clearAll(): void {
 </template>
 
 <style scoped>
-.error-tray { display: inline-flex; font-size: 12px; -webkit-app-region: no-drag; }
+.error-tray { display: inline-flex; font-size: var(--fs-body); -webkit-app-region: no-drag; }
 .tray-popover { padding: 0; overflow: hidden; }
-.panel { display: flex; flex-direction: column; inline-size: min(48ch, 80vw); max-block-size: 60vh; line-height: 16px; }
-.panel-head { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; font-weight: 600; }
+.panel { display: flex; flex-direction: column; inline-size: min(48ch, 80vw); max-block-size: 60vh; line-height: var(--h-row); }
+.panel-head { display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8); font-weight: 600; }
 .panel-head.ok { color: var(--ok); }
 .panel-head.warning { color: var(--warn); }
 .panel-head.fault { color: var(--danger-text); }
 .push { margin-inline-start: auto; }
 .list { list-style: none; margin: 0; padding: 0; overflow-y: auto; scrollbar-width: thin; }
-.row { padding: 2px 4px 5px 8px; border-block-start: 1px solid var(--border); border-inline-start: 2px solid var(--danger); }
+.row { padding: var(--sp-2) var(--sp-4) var(--sp-4) var(--sp-8); border-block-start: 1px solid var(--border); border-inline-start: 2px solid var(--danger); }
 .row.warning { border-inline-start-color: var(--warn); }
-.row-main { display: flex; align-items: center; gap: 6px; }
+.row-main { display: flex; align-items: center; gap: var(--sp-6); }
 .scope { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .times, .age { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .message { color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

@@ -19,7 +19,7 @@ const width = ref(Number(new URLSearchParams(location.search).get("width")) || 6
 </template>
 
 <style scoped>
-main { display: flex; flex-wrap: wrap; align-items: start; gap: 24px; padding: 16px; color: var(--text); background: var(--bg-app); }
+main { display: flex; flex-wrap: wrap; align-items: start; gap: var(--sp-12); padding: var(--sp-12); color: var(--text); background: var(--bg-app); }
 main > input { inline-size: 100%; }
-h2 { font-size: 13px; margin-block-end: 6px; }
+h2 { font-size: var(--fs-title); margin-block-end: var(--sp-6); }
 </style>

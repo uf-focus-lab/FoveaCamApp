@@ -29,7 +29,7 @@ takes effect — **live**, or read once when an app starts.
 
 | Setting | What it does | When it applies |
 |---|---|---|
-| **Default save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red underline means the path isn't writable. | New sub-app sessions |
+| **Default save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red outline means the path isn't writable. | New sub-app sessions |
 | **Recording compression** | How recordings store their raw camera streams: **None (raw)** writes the full uncompressed sensor data (the default), or **zlib (lossless)** compresses each frame with lossless zlib. zlib recordings play back in the Viewer exactly like raw ones — no format change on your side. | Recordings started after the change (running recordings keep their method) |
 | **TeleCanvas** | How the app casts its projection overlay to an external display — see [TeleCanvas](#telecanvas) below. | Live |
 | **Calibration marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
@@ -121,14 +121,14 @@ otherwise it shows the splash, since the live markers come from the app windows.
 ## Device config
 
 The **Device config** tab is scoped to one **triple** (an L / C / R camera set).
-The first row is a **triple picker**: it opens a list of every configured rig,
-with the currently-connected rig badged with a plug icon and selected by default.
+The list beside **Rig** is the **triple picker**: it names every configured rig;
+the currently-connected one is selected by default and marked with a green tick.
 You can also pick a rig that isn't plugged in to edit its stored settings.
 
 ### Nickname
 
 Give the selected rig an optional **Nickname**. It shows in the triple picker
-(above its camera serials) and in the **Welcome** window whenever that rig is the
+(before its camera serials) and in the **Welcome** window whenever that rig is the
 one connected — a quick way to confirm you're on the bench you think you are.
 Leave it empty to fall back to the camera serials.
 
@@ -152,7 +152,7 @@ Distortion** marker spacing **live**.
 trigger-sync exposure in Manual Control and Disparity Scope; it applies on the
 next session start.
 
-### Device settings: Export / Import / Clear
+### Device settings: Export / Import / Reset
 
 - **Export** writes this rig's settings (nickname, baseline, zoom, settle)
   **and all its calibration records** to one JSON file. The records are attached
@@ -163,7 +163,7 @@ next session start.
   attached record whose calibration data already exists here simply gains an
   association to this rig (identical data is never duplicated); a record with new
   data is created.
-- **Clear** resets this rig's settings to defaults after a confirm. Its
+- **Reset** resets this rig's settings to defaults after a confirm. Its
   calibration records are left untouched.
 
 ### Calibration records
@@ -191,12 +191,12 @@ The **Import** button at the right end of the list title reads a record JSON fil
 into the selected rig (existing data → a new association; new data → a new
 record).
 
-**Aggregate.** Tick the checkboxes on two or more **extrinsic** records and an
-**Aggregate** button appears in the list title. It combines the selected records'
+**Aggregate.** Switch on two or more **extrinsic** records and press
+**Aggregate** in the list title. It combines the selected records'
 datapoints into a **new** record (with a fresh identity that notes its sources);
 the originals are left as they are. Aggregation is extrinsic-only (an intrinsic
 solve isn't a combinable datapoint set), so the button stays disabled unless
-every ticked row is extrinsic.
+every chosen row is extrinsic.
 
 **Discard is refcounted — nothing is hard-deleted.** A record can be associated
 with several rigs. **Discard** removes only *this* rig's association; the record

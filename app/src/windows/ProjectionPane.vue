@@ -307,9 +307,9 @@ function onDrop(e: DragEvent): void {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 0.6ch;
-  height: 1.9em;
-  padding: 0 0.6ch;
+  gap: var(--sp-4);
+  height: var(--h-control);
+  padding: 0 var(--sp-4);
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
@@ -333,14 +333,14 @@ function onDrop(e: DragEvent): void {
   }
   .term-tag {
     color: var(--danger-text);
-    font-size: 0.85em;
+    font-size: var(--fs-label);
   }
   .close {
     background: none;
     border: none;
     color: var(--text-faint);
     cursor: pointer;
-    padding: 0 0.3ch;
+    padding: 0 var(--sp-2);
     &:hover {
       color: var(--text);
     }
@@ -366,21 +366,21 @@ function onDrop(e: DragEvent): void {
   align-items: center;
   justify-content: center;
   color: var(--text-faint);
-  font-size: 1em;
+  font-size: var(--fs-body);
   text-align: center;
-  padding: 1em;
+  padding: var(--sp-12);
   pointer-events: none;
 }
 
 .idle-note {
   position: absolute;
-  top: 0.6em;
-  right: 0.8em;
+  top: var(--sp-8);
+  right: var(--sp-8);
   color: var(--text-dim);
   background: #000a; /* translucent scrim over the canvas (alpha kept literal) */
   border: 1px solid var(--tint-3);
-  border-radius: 3px;
-  padding: 0.1em 0.7em;
+  border-radius: var(--radius);
+  padding: var(--sp-2) var(--sp-8);
   font-size: var(--fs-label);
   pointer-events: none;
 }
@@ -392,20 +392,20 @@ function onDrop(e: DragEvent): void {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.8em;
+  gap: var(--sp-8);
   background: #000a; /* dim the frozen frame beneath (alpha kept literal) */
   backdrop-filter: blur(1px);
 
   .cover-text {
     color: var(--danger-text);
-    font-size: 1.1em;
+    font-size: var(--fs-title);
   }
   .cover-dismiss {
     background: var(--bg-elevated);
     color: var(--text);
     border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    padding: 0.3em 1.2em;
+    border-radius: var(--radius);
+    padding: var(--sp-4) var(--sp-12);
     cursor: pointer;
     &:hover {
       border-color: var(--border-muted);

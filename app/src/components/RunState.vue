@@ -32,8 +32,8 @@ const title = computed(() => {
 <style scoped>
 .run-state {
   display: inline-grid; place-items: center; flex: none;
-  inline-size: 24px; block-size: 24px; padding: 0;
-  border: 0; border-radius: 5px; background: transparent; font: inherit; cursor: pointer;
+  inline-size: var(--h-control); block-size: var(--h-control); padding: 0;
+  border: 0; border-radius: var(--radius); background: transparent; font: inherit; cursor: pointer;
 }
 .run-state:not(:disabled):hover { background: var(--tint-2); }
 .run-state:not(:disabled):active { background: var(--tint-3); }

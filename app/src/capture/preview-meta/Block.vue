@@ -33,15 +33,15 @@ const data = computed(() => {
 
 <style lang="scss" scoped>
 .meta {
-  padding: 8px;
+  padding: var(--sp-8);
   border-bottom: 1px solid var(--tint-3);
 }
 
 .grid {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: 1ch;
-  font-size: 0.85em;
+  column-gap: var(--sp-6);
+  font-size: var(--fs-label);
 }
 
 .header {

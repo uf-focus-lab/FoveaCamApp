@@ -40,5 +40,5 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 <style scoped>
 .connector-window { position: fixed; inset: 0; display: flex; flex-direction: column; }
-.acts { display: inline-flex; gap: 2px; font-size: 12px; }
+.acts { display: inline-flex; gap: var(--sp-2); font-size: var(--fs-body); }
 </style>

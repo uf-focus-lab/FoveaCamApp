@@ -88,7 +88,7 @@ watch(dir, () => requestAnimationFrame(showTail));
   box-sizing: border-box;
   min-inline-size: 0;
   block-size: var(--ui-control-height, var(--h-control));
-  padding: 0 6px 0 2px;
+  padding: 0 var(--sp-6) 0 var(--sp-2);
   border: 1px solid var(--ui-border, var(--border-strong));
   border-radius: var(--ui-radius, var(--radius));
   background: var(--ui-bg, var(--bg-app));
@@ -106,9 +106,9 @@ input {
   color: inherit;
   font: inherit;
 }
-.dir { flex: 1 1 12ch; color: var(--ui-muted, var(--text-muted)); text-align: left; text-overflow: ellipsis; padding-inline-start: 4px; }
+.dir { flex: 1 1 12ch; color: var(--ui-muted, var(--text-muted)); text-align: left; text-overflow: ellipsis; padding-inline-start: var(--sp-4); }
 .name { flex: 0 1 auto; color: var(--ui-text, var(--text)); }
 .bad { text-decoration: underline wavy var(--ui-danger, var(--danger-text)) 1px; text-underline-offset: 3px; }
 .sep, .ext { flex: none; color: var(--ui-muted, var(--text-muted)); }
-.sep { padding-inline: .5ch; }
+.sep { padding-inline: var(--sp-4); }
 </style>

@@ -12,6 +12,16 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import UiDialog from "@src/ui/UiDialog.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
+import UiRow from "@src/ui/UiRow.vue";
+import UiSelect from "@src/ui/UiSelect.vue";
+import UiTabs from "@src/ui/UiTabs.vue";
+import UiTextField from "@src/ui/UiTextField.vue";
+import UiToggle from "@src/ui/UiToggle.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import "@src/ui/native-controls.css";
 import { computed, onMounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
@@ -67,20 +77,10 @@ import {
 import CalibrationVisualizer from "../components/CalibrationVisualizer.vue";
 import ControllerCalibration from "./ControllerCalibration.vue";
 import { useProbeCameras } from "../composables/useProbeCameras";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faArrowsRotate, faChevronDown } from "./icons";
-import {
-  faTrash,
-  faPlug,
-  faMagnifyingGlass,
-  faFileExport,
-  faFileImport,
-  faLayerGroup,
-  faEye,
-} from "@fortawesome/free-solid-svg-icons";
 
 // ---- Tabs (fixed header; only the content below scrolls) -------------------
 type Tab = "global" | "device";
+const TABS = [{ value: "global", label: "Global config" }, { value: "device", label: "Device config" }] as const;
 const activeTab = ref<Tab>("global");
 // One shared scroller hosts both v-show sections (preserves expanded/transient
 // state across switches) — reset it on tab change so Device doesn't open
@@ -120,6 +120,10 @@ async function checkSaveDir() {
   saveDirValid.value = v === "" ? true : await window.foveaBridge.validateWritablePath(v);
 }
 void checkSaveDir();
+function setSaveDir(value: string) {
+  default_save_dir.value = value;
+  void checkSaveDir();
+}
 
 // ---- Known cameras (friendly names) ----------------------------------------
 const cameras = ref<KnownCamera[]>([]);
@@ -171,7 +175,10 @@ const selectedTripleKey = ref<string | null>(null);
 const selectedTriple = computed(
   () => orderedTriples.value.find((t) => t.key === selectedTripleKey.value) ?? null,
 );
-const tripleDialogOpen = ref(false);
+const tripleOptions = computed(() => orderedTriples.value.map((t) => ({
+  value: t.key,
+  label: [nicknames.value[t.key], t.label, t.detail].filter(Boolean).join(" · "),
+})));
 
 // Reactive triple docs, opened lazily on selection. `Store.open` returns a
 // reactive object; mutating one field re-persists the WHOLE document, so
@@ -211,11 +218,6 @@ watch(
   },
   { immediate: true },
 );
-
-function selectTriple(key: string) {
-  selectedTripleKey.value = key;
-  tripleDialogOpen.value = false; // instant close (no fade)
-}
 
 /** Read a triple's current zoom_override (0 / absent = none). */
 function zoomOf(key: string): number {
@@ -258,18 +260,8 @@ function setSettleMs(key: string, ms: number) {
   else doc.settle_time_us = Math.round(ms * 1000);
 }
 
-// ---- Two-step delete confirm -----------------------------------------------
-const confirming = ref<string | null>(null);
-
-function askDelete(e: CalEntry) {
-  confirming.value = entryId(e);
-}
-function cancelDelete() {
-  confirming.value = null;
-}
 async function doDelete(e: CalEntry) {
   await deleteCalibrationEntry(calStore, e);
-  confirming.value = null;
   delete tripleDocs.value[e.key];
   // Dropping the selected triple's doc → let the watcher re-resolve a default.
   if (e.category === "triples" && selectedTripleKey.value === e.key)
@@ -302,8 +294,6 @@ const records = ref<CalibrationRecord[]>([]);
 const nicknames = ref<Record<string, string>>({});
 const inspecting = ref<CalibrationRecord | null>(null);
 const message = ref<string | null>(null);
-const confirmDiscardId = ref<string | null>(null);
-const confirmClearDevice = ref(false);
 // Cross-window overlay toggle — a main-backed doc so the calibrate-extrinsic
 // view (or any StreamView) shows the overlay live when it targets its camera.
 const overlayState = await Store.open<OverlayState, OverlayState>(OVERLAY_DOC, {
@@ -331,7 +321,7 @@ const tripleRecords = computed<CalibrationRecord[]>(() =>
     ? recordsForTriple(records.value, selectedTripleKey.value, liveKeys.value)
     : [],
 );
-const recordRows = computed(() => tripleRecords.value.map(recordRow));
+const recordRows = computed(() => tripleRecords.value.map((record) => ({ record, row: recordRow(record) })));
 const selectedCount = computed(() => selectedIds.value.size);
 const selectedRecords = computed(() => tripleRecords.value.filter((r) => selectedIds.value.has(r.id)));
 const aggregateBlocked = computed(() => aggregateBlock(selectedRecords.value));
@@ -394,7 +384,6 @@ function wouldOrphan(rec: CalibrationRecord): boolean {
 }
 
 async function doDiscardRecord(rec: CalibrationRecord): Promise<void> {
-  confirmDiscardId.value = null;
   if (!selectedTripleKey.value) return;
   // A discarded record must not stay overlaid: the toggle row disappears from
   // the list with it, leaving the live view stuck with no affordance to turn
@@ -565,7 +554,6 @@ async function applyDeviceImport(
 }
 
 async function doClearDevice(): Promise<void> {
-  confirmClearDevice.value = false;
   const key = selectedTripleKey.value;
   if (!key) return;
   const doc = tripleDocs.value[key];
@@ -607,1250 +595,198 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="config-root">
-    <!-- Fixed tab header — never scrolls out of view (only .tab-content does).
-         Tab switch is instant (no fade/slide). -->
-    <div class="tabs" role="tablist" aria-label="Settings sections">
-      <button
-        role="tab"
-        :aria-selected="activeTab === 'global'"
-        class="tab"
-        :class="{ active: activeTab === 'global' }"
-        @click="activeTab = 'global'"
-      >
-        Global config
-      </button>
-      <button
-        role="tab"
-        :aria-selected="activeTab === 'device'"
-        class="tab"
-        :class="{ active: activeTab === 'device' }"
-        @click="activeTab = 'device'"
-      >
-        Device config
-      </button>
-    </div>
+  <div class="config-root ui-controls native-controls">
+    <UiTabs v-model="activeTab" label="Settings sections" :options="TABS" />
 
-    <div class="tab-content ui-controls native-controls" ref="tabContent">
-      <!-- ============ GLOBAL config ============ -->
-      <section v-show="activeTab === 'global'">
-      <h2>Application</h2>
+    <div ref="tabContent" class="tab-content">
+      <section v-show="activeTab === 'global'" class="columns">
+        <div class="column">
+          <UiPanel title="Files" line>
+            <UiRow label="Default save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
+              <UiTextField :model-value="default_save_dir ?? ''" label="Default save directory" :invalid="!saveDirValid"
+                placeholder="auto (external drive or ~/Downloads)" @update:model-value="setSaveDir" />
+            </UiRow>
+            <UiRow label="Recording compression" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
+              <UiSelect class="field" v-model="record_compression" label="Recording compression" :options="[{ value: 'none', label: 'None (raw)' }, { value: 'zlib', label: 'zlib (lossless)' }]" />
+            </UiRow>
+          </UiPanel>
 
-      <label class="row" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red underline = not writable. New destinations only.">
-        <span class="label">Default save directory</span>
-        <input
-          type="text"
-          :class="{ invalid: !saveDirValid }"
-          v-model.lazy="default_save_dir"
-          placeholder="auto (external drive or ~/Downloads)"
-          @change="checkSaveDir"
-        />
-      </label>
+          <UiPanel title="Calibration marker" line>
+            <UiRow label="Size" title="Applies live to open Extrinsic / Drift calibration windows.">
+              <UiNumberField class="field" v-model="cal_marker_size_mm" label="Calibration marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
+            </UiRow>
+            <UiRow label="Ratio" title="Inner/outer marker diameter ratio. Applies live.">
+              <UiNumberField class="field" v-model="cal_marker_ratio" label="Calibration marker ratio" unit="×" :min="0.1" :max="2" :step="0.01" :digits="2" />
+            </UiRow>
+          </UiPanel>
 
-      <label class="row" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
-        <span class="label">Recording compression</span>
-        <span class="field">
-          <select v-model="record_compression">
-            <option value="none">None (raw)</option>
-            <option value="zlib">zlib (lossless)</option>
-          </select>
-        </span>
-      </label>
-
-      <TeleCanvasSettings />
-
-      <label class="row" title="Applies live to open Extrinsic / Drift calibration windows.">
-        <span class="label">Calibration marker size</span>
-        <span class="field">
-          <UiNumberField v-model="cal_marker_size_mm" label="Calibration marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
-        </span>
-      </label>
-
-      <label class="row" title="Inner/outer marker diameter ratio. Applies live.">
-        <span class="label">Calibration marker ratio</span>
-        <span class="field">
-          <UiNumberField v-model="cal_marker_ratio" label="Calibration marker ratio" unit="×" :min="0.1" :max="2" :step="0.01" :digits="2" />
-        </span>
-      </label>
-
-      <div class="stacked-row">
-        <span class="label" title="Left/right eye colors for the anaglyph 3D view. Applies live to Disparity Scope's Anaglyph view and the viewer's 3D mode.">Anaglyph style</span>
-        <div class="anaglyph-cards" role="group" aria-label="Anaglyph style">
-          <button
-            v-for="card in anaglyphCardList"
-            :key="card.style"
-            type="button"
-            class="anaglyph-card"
-            :class="{ selected: card.selected }"
-            :aria-pressed="card.selected"
-            :title="`Left ${card.leftColor}, right ${card.rightColor}`"
-            @click="selectAnaglyph(card.style)"
-          >
-            <!-- Swatch halves = the RESOLVED channel colors (content, not
-                 palette tokens) — what the compose actually paints, should a
-                 future style's eyes ever share a channel. -->
-            <span class="swatch" aria-hidden="true">
-              <span class="half" :style="{ backgroundColor: card.leftCss }">L</span>
-              <span class="half" :style="{ backgroundColor: card.rightCss }">R</span>
-            </span>
-            <span class="card-name">{{ card.label }}</span>
-          </button>
+          <UiPanel title="Application" line>
+            <UiRow label="Anaglyph style" title="Left/right eye colors for the anaglyph 3D view. Applies live to Disparity Scope's Anaglyph view and the viewer's 3D mode.">
+              <div class="anaglyph" role="group" aria-label="Anaglyph style">
+                <UiButton v-for="card in anaglyphCardList" :key="card.style" class="swatch" :class="{ selected: card.selected }" :pressed="card.selected"
+                  :aria-label="card.label" :title="`${card.label} · left ${card.leftColor}, right ${card.rightColor}`" @click="selectAnaglyph(card.style)">
+                  <span :style="{ backgroundColor: card.leftCss }">L</span><span :style="{ backgroundColor: card.rightCss }">R</span>
+                </UiButton>
+              </div>
+            </UiRow>
+            <UiRow label="Auto-close empty projections" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
+              <UiToggle :model-value="projection_auto_close ?? true" @update:model-value="projection_auto_close = $event" label="Auto-close empty projections" />
+            </UiRow>
+            <UiRow label="Profiler hover card" title="Where the pipeline-graph hover card sits. Applies live to an open Profiler.">
+              <UiSelect class="field" v-model="profiler_hover_card" label="Profiler hover card" :options="[{ value: 'follow', label: 'Follow cursor' }, { value: 'corner', label: 'Snap to corner' }]" />
+            </UiRow>
+            <UiRow label="Scan laps" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
+              <UiSelect class="field" v-model="scan_laps" label="Scan laps" :options="[{ value: 'streamed', label: 'Streamed' }, { value: 'repeated', label: 'Repeated' }]" />
+            </UiRow>
+            <UiRow label="Check for updates" title="Asks GitHub for the latest release once a day; sends only the app version. Nothing is downloaded. Applies live.">
+              <UiToggle :model-value="update_check ?? true" @update:model-value="update_check = $event" label="Check for updates" />
+            </UiRow>
+          </UiPanel>
         </div>
-      </div>
 
-      <label class="row" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
-        <span class="label">Auto-close empty projections</span>
-        <span class="field">
-          <input type="checkbox" v-model="projection_auto_close" />
-        </span>
-      </label>
-
-      <label class="row" title="Where the pipeline-graph hover card sits. Applies live to an open Profiler.">
-        <span class="label">Profiler hover card</span>
-        <span class="field">
-          <select v-model="profiler_hover_card">
-            <option value="follow">Follow cursor</option>
-            <option value="corner">Snap to corner</option>
-          </select>
-        </span>
-      </label>
-
-      <label class="row" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
-        <span class="label">Scan laps</span>
-        <span class="field">
-          <select v-model="scan_laps">
-            <option value="streamed">Streamed</option>
-            <option value="repeated">Repeated</option>
-          </select>
-        </span>
-      </label>
-
-      <label class="row" title="Asks GitHub for the latest release once a day; sends only the app version. Nothing is downloaded. Applies live.">
-        <span class="label">Check for updates</span>
-        <span class="field">
-          <input type="checkbox" v-model="update_check" />
-        </span>
-      </label>
+        <UiPanel class="column"><TeleCanvasSettings /></UiPanel>
       </section>
 
-      <!-- ============ DEVICE config (per-triple) ============ -->
-      <section v-show="activeTab === 'device'">
-        <h2>Device configuration</h2>
+      <!-- Everything of one rig: its overrides and records on the left, the stores on the right. -->
+      <section v-show="activeTab === 'device'" class="columns">
+        <div class="column">
+          <UiPanel title="Rig" line>
+            <template #head>
+              <UiSelect v-if="orderedTriples.length" class="triple" :model-value="selectedTripleKey ?? ''" title="Editing an unplugged rig saves to its stored config" label="Rig"
+                :options="tripleOptions" @update:model-value="selectedTripleKey = $event" />
+              <span v-else class="dim" title="No triples configured">—</span>
+              <StateGlyph v-if="selectedTriple" :state="selectedTriple.connected ? 'ok' : 'idle'" :title="selectedTriple.connected ? 'Connected rig' : 'Not connected'" />
+              <span v-if="selectedTripleKey" class="acts">
+                <UiButton icon="file-export" variant="quiet" title="Export this rig's settings + records to a JSON file" aria-label="Export the rig" @click="exportDevice" />
+                <UiButton icon="file-import" variant="quiet" title="Import a device-config JSON file into this rig" aria-label="Import into the rig" @click="importDevice" />
+                <ConfirmPopover icon="reset" action="Reset the rig's settings" title="Reset this rig's settings to defaults — calibration records are kept" danger @confirm="doClearDevice" />
+              </span>
+            </template>
+            <template v-if="selectedTripleKey">
+              <UiRow label="Nickname" title="Shown in the rig picker and in Welcome when this rig is connected. Empty falls back to the camera serials. Applies live.">
+                <UiTextField :model-value="nicknameOf(selectedTripleKey)" label="Nickname" placeholder="optional" @update:model-value="setNickname(selectedTripleKey!, $event)" />
+              </UiRow>
+              <UiRow label="Zoom override" title="0 uses the calibration-measured magnification. Drives Disparity Scope's Auto match zoom at the next session start.">
+                <UiNumberField class="field" :model-value="zoomOf(selectedTripleKey)" label="Zoom override" unit="×" :empty-value="0" placeholder="none"
+                  :min="0" :max="100" :step="0.1" :digits="2" @update:model-value="setZoom(selectedTripleKey!, $event)" />
+              </UiRow>
+              <UiRow label="Baseline" title="Physical stereo baseline. Empty uses the app default. Sets Disparity Scope verge limits (next session) and calibration marker spacing (live).">
+                <UiNumberField class="field" :model-value="baselineOf(selectedTripleKey)" label="Baseline" unit="mm" :empty-value="0" :placeholder="String(DEFAULT_BASELINE_MM)"
+                  :min="0" :max="10000" :step="1" :digits="1" @update:model-value="setBaseline(selectedTripleKey!, $event)" />
+              </UiRow>
+              <UiRow label="Settle time" title="Trigger delay after a stream switch in Manual Control and Disparity Scope. Applies next session.">
+                <UiNumberField class="field" :model-value="settleMsOf(selectedTripleKey)" label="Settle time" unit="ms" :empty-value="0" placeholder="none"
+                  :min="0" :max="20" :step="0.1" :digits="3" @update:model-value="setSettleMs(selectedTripleKey!, $event)" />
+              </UiRow>
+            </template>
+          </UiPanel>
 
-        <!-- Triple selector: the FIRST item. Opens a centered modal list of
-             every configured triple; the connected rig is badged + default. -->
-        <div class="row selector-row">
-          <span class="label">Triple</span>
-          <button
-            class="triple-select"
-            :disabled="orderedTriples.length === 0"
-            :title="orderedTriples.length === 0 ? 'No triples configured' : 'Editing an unplugged rig saves to its stored config'"
-            @click="tripleDialogOpen = true"
-          >
-            <Icon
-              v-if="selectedTriple?.connected"
-              :icon="faPlug"
-              class="conn-icon"
-              title="Connected rig"
-            />
-            <span class="sel-label">{{
-              selectedTriple
-                ? nicknames[selectedTriple.key] || selectedTriple.label
-                : "No triples configured"
-            }}</span>
-            <span v-if="selectedTriple && !selectedTriple.connected" class="disc-chip"
-              >not connected</span
-            >
-            <Icon :icon="faChevronDown" class="caret" />
-          </button>
+          <UiPanel v-if="selectedTripleKey" title="Calibration records" line>
+            <template #head>
+              <span class="dim">{{ recordRows.length || "—" }}</span>
+              <span class="acts">
+                <UiButton icon="layers" variant="quiet" :disabled="!!aggregateBlocked"
+                  :title="aggregateBlocked ?? 'Aggregate the selected records into a new record (sources are kept)'" @click="aggregateSelected">Aggregate{{ selectedCount >= 2 ? ` ${selectedCount}` : "" }}</UiButton>
+                <UiButton icon="file-import" variant="quiet" title="Import a calibration record from a JSON file" aria-label="Import a record" @click="importRecordFile" />
+              </span>
+            </template>
+            <div v-for="{ row, record } in recordRows" :key="row.id" class="entry ui-small">
+              <UiToggle :model-value="selectedIds.has(row.id)" label="Select for aggregation" @update:model-value="toggleSelect(row.id)" />
+              <span class="kind" :class="row.kind">{{ row.kind }}</span>
+              <span class="name" :title="contentText(row)">{{ contentText(row) }}</span>
+              <span class="role">{{ row.role }}</span>
+              <span class="dim tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : row.label">{{ row.aggregated ? "aggregate" : row.label }}</span>
+              <span class="dim time" :title="row.localeTime">{{ row.localeTime }}</span>
+              <span class="acts">
+                <UiButton icon="eye" variant="quiet" :pressed="overlayOn(record)" :disabled="row.kind !== 'extrinsic'" aria-label="Overlay"
+                  :title="row.kind === 'extrinsic' ? 'Toggle live overlay on the calibration view' : 'Overlay is available for extrinsic records only'" @click="toggleOverlay(record)" />
+                <UiButton icon="search" variant="quiet" :disabled="row.kind !== 'extrinsic'" aria-label="Inspect"
+                  :title="row.kind === 'extrinsic' ? `Inspect (${row.computed ? 'computed' : 'observed'} vs projected)` : 'The visualizer is available for extrinsic records only'" @click="inspectRecord(record)" />
+                <UiButton icon="file-export" variant="quiet" title="Export this record to a JSON file" aria-label="Export" @click="exportRecord(record)" />
+                <ConfirmPopover icon="trash" :action="wouldOrphan(record) ? 'Discard the record' : 'Discard from this rig'" danger
+                  :title="`Discard this record's association with this rig · ${wouldOrphan(record) ? 'the last one: the file moves to the OS trash (recoverable)' : 'the record stays for its other rigs'}`" @confirm="doDiscardRecord(record)" />
+              </span>
+            </div>
+          </UiPanel>
         </div>
 
-        <!-- Per-triple overrides for the SELECTED triple ------------------- -->
-        <template v-if="selectedTripleKey">
-          <label class="row" title="Shown in the triple picker and in Welcome when this rig is connected. Empty falls back to the camera serials. Applies live.">
-            <span class="label">Nickname</span>
-            <input
-              type="text"
-              class="nickname-input"
-              placeholder="optional (shown in the picker &amp; Welcome)"
-              :value="nicknameOf(selectedTripleKey)"
-              @change="
-                (ev) =>
-                  setNickname(selectedTripleKey!, (ev.target as HTMLInputElement).value)
-              "
-            />
-          </label>
+        <div class="column">
+          <ControllerCalibration />
 
-          <label class="row" title="0 uses the calibration-measured magnification. Drives Disparity Scope's Auto match zoom at the next session start.">
-            <span class="label">Zoom override</span>
-            <span class="field">
-              <UiNumberField :model-value="zoomOf(selectedTripleKey)" label="Zoom override" unit="×" :empty-value="0" placeholder="none"
-                :min="0" :max="100" :step="0.1" :digits="2" @update:model-value="setZoom(selectedTripleKey!, $event)" />
-            </span>
-          </label>
-
-          <label class="row" title="Physical stereo baseline. Empty uses the app default. Sets Disparity Scope verge limits (next session) and calibration marker spacing (live).">
-            <span class="label">Baseline</span>
-            <span class="field">
-              <UiNumberField :model-value="baselineOf(selectedTripleKey)" label="Baseline" unit="mm" :empty-value="0" :placeholder="String(DEFAULT_BASELINE_MM)"
-                :min="0" :max="10000" :step="1" :digits="1" @update:model-value="setBaseline(selectedTripleKey!, $event)" />
-            </span>
-          </label>
-
-          <label class="row" title="Trigger delay after a stream switch in Manual Control and Disparity Scope. Applies next session.">
-            <span class="label">Settle time</span>
-            <span class="field">
-              <UiNumberField :model-value="settleMsOf(selectedTripleKey)" label="Settle time" unit="ms" :empty-value="0" placeholder="none"
-                :min="0" :max="20" :step="0.1" :digits="3" @update:model-value="setSettleMs(selectedTripleKey!, $event)" />
-            </span>
-          </label>
-
-          <!-- Device settings import / export / clear ---------------------- -->
-          <div class="row device-actions">
-            <span class="label">Device settings</span>
-            <span class="field btn-group">
-              <button class="btn" title="Export this rig's settings + records to a JSON file" @click="exportDevice">
-                <Icon :icon="faFileExport" /> Export
-              </button>
-              <button class="btn" title="Import a device-config JSON file into this rig" @click="importDevice">
-                <Icon :icon="faFileImport" /> Import
-              </button>
-              <button class="btn danger" title="Reset this rig's settings to defaults — calibration records are kept" @click="confirmClearDevice = true">
-                Clear
-              </button>
-            </span>
-          </div>
-
-          <!-- Confirm device clear (in-place, layout-stable) --------------- -->
-          <div v-if="confirmClearDevice" class="confirm-inline" role="alert">
-            <span class="warn">Reset all settings for this rig to defaults? Calibration records are kept.</span>
-            <span class="confirm-actions">
-              <button class="btn danger" @click="doClearDevice">Reset</button>
-              <button class="btn" @click="confirmClearDevice = false">Cancel</button>
-            </span>
-          </div>
-        </template>
-        <!-- ===== Calibration records (selected triple) ===================== -->
-        <div v-if="selectedTripleKey" class="records">
-          <h3 class="rec-head">
-            Calibration records
-            <span class="count" v-if="recordRows.length">({{ recordRows.length }})</span>
-            <span class="head-actions">
-              <!-- Always rendered (disabled+hinted below 2 selections) — a
-                   v-if reflowed the header row AND hid the feature from anyone
-                   who hadn't selected two rows yet. -->
-              <button
-                class="btn"
-                :disabled="!!aggregateBlocked"
-                :title="aggregateBlocked ?? 'Aggregate the selected records into a new record (sources are kept)'"
-                @click="aggregateSelected"
-              >
-                <Icon :icon="faLayerGroup" />
-                Aggregate{{ selectedCount >= 2 ? ` ${selectedCount}` : "" }}
-              </button>
-              <button
-                class="icon-button"
-                title="Import a calibration record from a JSON file"
-                @click="importRecordFile"
-              >
-                <Icon :icon="faFileImport" />
-              </button>
-            </span>
-          </h3>
-
-          <p v-if="recordRows.length === 0" class="empty small">No calibration records</p>
-
-          <div v-for="row in recordRows" :key="row.id" class="rec-entry">
-            <div class="rec-row">
-              <input
-                type="checkbox"
-                class="rec-check"
-                :checked="selectedIds.has(row.id)"
-                :title="'Select for aggregation'"
-                @change="toggleSelect(row.id)"
-              />
-              <span class="rec-main">
-                <span class="rec-title">
-                  <span class="rec-kind" :class="row.kind">{{ row.kind }}</span>
-                  {{ contentText(row) }}
-                  <span v-if="row.role" class="rec-role">{{ row.role }}</span>
-                  <span v-if="row.aggregated" class="rec-tag">aggregate</span>
-                  <span v-else-if="row.label" class="rec-tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : undefined">{{ row.label }}</span>
-                </span>
-                <span class="rec-time">{{ row.localeTime }}</span>
-              </span>
-              <span class="rec-actions">
-                <button
-                  class="icon-button"
-                  :class="{ active: overlayOn(tripleRecords.find((r) => r.id === row.id)!) }"
-                  :disabled="row.kind !== 'extrinsic'"
-                  :title="
-                    row.kind === 'extrinsic'
-                      ? 'Toggle live overlay on the calibration view'
-                      : 'Overlay is available for extrinsic records only'
-                  "
-                  @click="toggleOverlay(tripleRecords.find((r) => r.id === row.id)!)"
-                >
-                  <Icon :icon="faEye" />
-                </button>
-                <button
-                  class="icon-button"
-                  :disabled="row.kind !== 'extrinsic'"
-                  :title="
-                    row.kind === 'extrinsic'
-                      ? `Inspect (${row.computed ? 'computed' : 'observed'} vs projected)`
-                      : 'The visualizer is available for extrinsic records only'
-                  "
-                  @click="inspectRecord(tripleRecords.find((r) => r.id === row.id)!)"
-                >
-                  <Icon :icon="faMagnifyingGlass" />
-                </button>
-                <button
-                  class="icon-button"
-                  title="Export this record to a JSON file"
-                  @click="exportRecord(tripleRecords.find((r) => r.id === row.id)!)"
-                >
-                  <Icon :icon="faFileExport" />
-                </button>
-                <button
-                  class="icon-button"
-                  :class="{ arming: confirmDiscardId === row.id }"
-                  title="Discard this record's association with this rig"
-                  @click="confirmDiscardId = row.id"
-                >
-                  <Icon :icon="faTrash" />
-                </button>
-              </span>
-            </div>
-            <!-- The genuinely destructive zero-association case gets the danger
-                 border back (nested normally mutes it) — the wording alone
-                 didn't escalate visually. -->
-            <div
-              v-if="confirmDiscardId === row.id"
-              class="confirm-inline nested"
-              :class="{ orphan: wouldOrphan(tripleRecords.find((r) => r.id === row.id)!) }"
-              role="alert"
-            >
-              <span class="warn">
-                {{
-                  wouldOrphan(tripleRecords.find((r) => r.id === row.id)!)
-                    ? "Last association — the record file moves to the OS trash (recoverable)."
-                    : "Removes this rig's association only; the record stays for its other rigs."
-                }}
-              </span>
-              <span class="confirm-actions">
-                <button class="btn danger" @click="doDiscardRecord(tripleRecords.find((r) => r.id === row.id)!)">
-                  Discard
-                </button>
-                <button class="btn" @click="confirmDiscardId = null">Cancel</button>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <ControllerCalibration />
-
-        <!-- Full calibration-data inventory. Camera-bound intrinsic/extrinsic
-             docs can't be reverse-mapped from a triple hash, so the WHOLE
-             inventory stays reachable here (orphaned entries for disconnected
-             rigs included); the per-triple fields above scope the editable
-             overrides to the selected rig. -->
-        <div class="inventory">
-          <h3 class="inv-head">
-            Calibration data
-            <span class="count" v-if="entries.length">({{ entries.length }})</span>
-            <button class="icon-button" title="Refresh calibration data" @click="refresh">
-              <Icon :icon="faArrowsRotate" />
-            </button>
-          </h3>
-
-          <p v-if="!loading && entries.length === 0" class="empty">
-            No stored calibration data.
-          </p>
-
-          <div v-for="g in grouped" :key="g.category" class="group">
-            <h3>{{ g.title }}</h3>
-            <div v-for="e in g.items" :key="entryId(e)" class="entry">
-              <div class="entry-head">
-                <Icon
-                  v-if="e.category === 'triples' && e.key === connectedKey"
-                  :icon="faPlug"
-                  class="conn-icon"
-                  title="Connected rig"
-                />
-                <span v-else class="expander-spacer"></span>
-                <span class="entry-label" :title="e.key">{{ e.label }}</span>
-                <span class="entry-detail">{{ e.detail }}</span>
-                <button
-                  class="icon-button"
-                  :class="{ arming: confirming === entryId(e) }"
-                  title="Delete this calibration data"
-                  @click="askDelete(e)"
-                >
-                  <Icon :icon="faTrash" />
-                </button>
+          <!-- Every stored document, also those of rigs that are not connected. -->
+          <UiPanel title="Calibration data" line>
+            <template #head>
+              <span class="dim">{{ entries.length || (loading ? "" : "—") }}</span>
+              <span class="acts"><UiButton icon="refresh" variant="quiet" title="Refresh calibration data" aria-label="Refresh" @click="refresh" /></span>
+            </template>
+            <template v-for="g in grouped" :key="g.category">
+              <h4>{{ g.title }}</h4>
+              <div v-for="e in g.items" :key="entryId(e)" class="entry ui-small">
+                <StateGlyph v-if="e.category === 'triples' && e.key === connectedKey" state="ok" title="Connected rig" />
+                <span class="name" :title="e.key">{{ e.label }}</span>
+                <span class="dim">{{ e.detail }}</span>
+                <span class="acts"><ConfirmPopover icon="trash" action="Delete permanently" danger
+                  title="Delete this calibration data · permanent; a running app keeps its loaded copy until its next session" @confirm="doDelete(e)" /></span>
               </div>
-
-              <!-- Two-step confirm as an in-place OVERLAY (absolute, anchored
-                   under the row) so revealing it never reflows the rows below. -->
-              <div v-if="confirming === entryId(e)" class="confirm-pop" role="alert">
-                <p class="warn">
-                  Deletes this data permanently. A running app keeps its loaded
-                  copy until its next session.
-                </p>
-                <div class="confirm-actions">
-                  <button class="btn danger" @click="doDelete(e)">Confirm delete</button>
-                  <button class="btn" @click="cancelDelete">Cancel</button>
-                </div>
-              </div>
-            </div>
-          </div>
+            </template>
+          </UiPanel>
         </div>
       </section>
     </div>
 
-    <!-- Triple picker modal (same DOM, centered floating scrollable list —
-         reuses the app's .modal-scrim/.modal shell). Opening it does not shift
-         the underlying layout (fixed scrim); no fade/slide. -->
-    <div
-      v-if="tripleDialogOpen"
-      class="modal-scrim"
-      @click.self="tripleDialogOpen = false"
-    >
-      <div class="modal triple-dialog" role="dialog" aria-label="Select a triple">
-        <h3>Select a triple</h3>
-        <ul class="triple-list">
-          <li v-for="t in orderedTriples" :key="t.key">
-            <button
-              class="triple-item"
-              :class="{ active: t.key === selectedTripleKey }"
-              @click="selectTriple(t.key)"
-            >
-              <Icon
-                v-if="t.connected"
-                :icon="faPlug"
-                class="conn-icon"
-                title="Connected rig"
-              />
-              <span v-else class="conn-spacer"></span>
-              <span class="ti-label" :title="t.key">
-                {{ nicknames[t.key] || t.label }}
-                <span v-if="nicknames[t.key]" class="ti-sub">{{ t.label }}</span>
-              </span>
-              <span class="ti-detail">{{ t.detail }}</span>
-            </button>
-          </li>
-        </ul>
-        <div class="modal-actions">
-          <button @click="tripleDialogOpen = false">Close</button>
-        </div>
+    <UiDialog title="Calibration record" :open="!!inspecting" @update:open="$event || (inspecting = null)">
+      <div v-if="inspecting" class="viz-body">
+        <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" :computed="!!inspecting.inner.computed" />
       </div>
-    </div>
+      <template #actions>
+        <UiButton v-if="inspecting" icon="eye" :pressed="overlayOn(inspecting)" title="Toggle this record as a live overlay on the calibration view" @click="toggleOverlay(inspecting)">Overlay</UiButton>
+      </template>
+    </UiDialog>
 
-    <!-- Inspect: the observed-vs-projected visualizer (virtual stream). -->
-    <div v-if="inspecting" class="modal-scrim" @click.self="inspecting = null">
-      <div class="modal viz-dialog" role="dialog" aria-label="Calibration record inspector">
-        <h3>
-          Calibration record
-          <button
-            class="btn overlay-toggle"
-            :class="{ active: overlayOn(inspecting) }"
-            title="Toggle this record as a live overlay on the calibration view"
-            @click="toggleOverlay(inspecting)"
-          >
-            <Icon :icon="faEye" /> {{ overlayOn(inspecting) ? "Overlay on" : "Overlay off" }}
-          </button>
-        </h3>
-        <div class="viz-body">
-          <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" :computed="!!inspecting?.inner.computed" />
-        </div>
-        <div class="modal-actions">
-          <button @click="inspecting = null">Close</button>
-        </div>
-      </div>
-    </div>
+    <!-- Another rig's file asks for this rig's name. -->
+    <UiDialog title="Name this rig" :open="!!pendingDeviceImport" @update:open="$event || (pendingDeviceImport = null)">
+      <UiTextField v-if="pendingDeviceImport" v-model="pendingDeviceImport.nickname" live label="Rig nickname" placeholder="Rig nickname" autofocus
+        title="Imported from a different rig" @keydown.enter="confirmDeviceImport" />
+      <template #actions>
+        <UiButton @click="pendingDeviceImport = null">Cancel</UiButton>
+        <UiButton variant="primary" @click="confirmDeviceImport">Import</UiButton>
+      </template>
+    </UiDialog>
 
-    <!-- Cross-triple device import → prompt for a new nickname. -->
-    <div
-      v-if="pendingDeviceImport"
-      class="modal-scrim"
-      @click.self="pendingDeviceImport = null"
-    >
-      <div class="modal prompt-dialog" role="dialog" aria-label="Name the imported rig">
-        <h3>Name this rig</h3>
-        <p class="hint">Imported from a different rig — name it for the selected one.</p>
-        <!-- Enter-to-confirm implies typing-first: focus on mount. -->
-        <input
-          v-model="pendingDeviceImport.nickname"
-          type="text"
-          placeholder="Rig nickname"
-          autofocus
-          @vue:mounted="({ el }: any) => (el as HTMLInputElement).focus()"
-          @keyup.enter="confirmDeviceImport"
-        />
-        <div class="modal-actions">
-          <button @click="pendingDeviceImport = null">Cancel</button>
-          <button class="primary" @click="confirmDeviceImport">Import</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Transient status toast (import/export outcomes). -->
     <div v-if="message" class="toast" role="status">{{ message }}</div>
   </div>
 </template>
 
-<style scoped lang="scss">
-// Fixed tab header + independently-scrolling content: the header never leaves
-// the viewport (flex-shrink:0), only `.tab-content` scrolls.
-.config-root {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
+<style scoped>
+.config-root { display: flex; flex-direction: column; block-size: 100%; }
+.tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
+.columns .column .field { flex: none; inline-size: var(--w-slider-min); }
+/* Below this a column is too narrow for the TeleCanvas read-outs. */
+@media (min-width: 900px) {
+  .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-block-size: 100%; }
+  .column + .column { border-inline-start: 1px solid var(--border); }
 }
-
-.tabs {
-  flex-shrink: 0;
-  display: flex;
-  gap: 0.4ch;
-  padding: 0.6rem 1.5rem 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
-}
-
-.tab {
-  font-family: inherit;
-  font-size: var(--fs-body);
-  color: var(--text-muted);
-  background: none;
-  border: none;
-  // 2px bottom border always present (transparent) so selecting only recolors
-  // it — no layout shift; the switch snaps (no transition).
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  padding: 0.5em 1em;
-  cursor: pointer;
-  outline: none;
-  &:hover {
-    color: var(--text);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  &.active {
-    color: var(--text);
-    border-bottom-color: var(--accent-bright);
-  }
-}
-
-.tab-content {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 1rem 1.5rem 3rem;
-}
-
-section {
-  margin-bottom: 2rem;
-
-  h2 {
-    display: flex;
-    align-items: center;
-    gap: 0.6ch;
-    font-size: var(--fs-title);
-    color: var(--text-dim);
-    font-weight: 600;
-    margin: 0 0 1rem;
-    padding-bottom: 0.4rem;
-    border-bottom: 1px solid var(--border);
-
-    .count {
-      color: var(--text-faint);
-      font-size: 0.7em;
-      font-weight: 400;
-    }
-    .icon-button {
-      margin-left: auto;
-    }
-  }
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1ch;
-  padding: 0.3rem 0;
-  min-height: 2.2em; // layout-stable
-
-  .label {
-    color: var(--text-muted);
-  }
-
-  input[type="text"] {
-    flex: 1;
-    min-width: 20ch;
-    max-width: 42ch;
-  }
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 0.5ch;
-  .unit {
-    color: var(--text-faint);
-    min-width: 2ch;
-  }
-  .number {
-    width: 13ch;
-  }
-}
-
-input {
-  font-family: inherit;
-  font-size: 1em;
-  color: var(--text);
-  background-color: var(--bg-chrome);
-  border: none;
-  border-bottom: 2px solid var(--border-muted);
-  outline: none;
-  padding: 0.3em 0.5em;
-  &:hover {
-    border-bottom-color: var(--text-muted);
-  }
-  &:focus {
-    border-bottom-color: var(--accent-bright);
-  }
-  &.invalid {
-    border-bottom-color: var(--danger);
-  }
-}
-
-.hint {
-  color: var(--text-faint);
-  font-size: var(--fs-label);
-  margin: 0 0 0.6rem;
-  &.err {
-    color: var(--danger-text);
-  }
-}
-
-// Label-above-content row (for controls too wide for the inline `.row`).
-.stacked-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.3rem 0;
-
-  .label {
-    color: var(--text-muted);
-  }
-}
-
-.anaglyph-cards {
-  display: flex;
-  flex-wrap: wrap; // wrap on narrow
-  gap: 0.6rem;
-}
-
-.anaglyph-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.5rem;
-  background: var(--bg-chrome);
-  border-radius: 6px;
-  cursor: pointer;
-  color: var(--text-muted);
-  font-family: inherit;
-  // 2px border always present (transparent) so selecting only recolors it —
-  // no layout shift (design-language: layout-stable, instant cue). No
-  // transition: control-path feedback snaps, and the
-  // selected state never relies on animation (prefers-reduced-motion safe).
-  border: 2px solid transparent;
-  outline: none;
-
-  &:hover {
-    border-color: var(--border-muted);
-    color: var(--text);
-  }
-  // Focus ring is DISTINCT from selection: an offset outline (the app's focus
-  // convention) rather than the selection border, so a keyboard-focused card
-  // reads apart from the accent-bordered selected one.
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  &.selected {
-    border-color: var(--accent-bright);
-    color: var(--text);
-  }
-}
-
-.swatch {
-  display: flex;
-  width: 72px;
-  height: 46px;
-  border-radius: 4px;
-  overflow: hidden;
-
-  .half {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    // White glyph on every half — a surrounding dark halo (not just a drop
-    // shadow) keeps it legible on the lighter halves too (resolved cyan/green
-    // sit ~0.4 luminance, where flat white alone is marginal). Per-half text
-    // treatment only; the swatch color itself is never tinted (stays truthful).
-    color: #fff;
-    font-weight: 700;
-    font-size: var(--fs-label);
-    text-shadow:
-      0 0 3px rgba(0, 0, 0, 0.7),
-      0 1px 2px rgba(0, 0, 0, 0.6);
-  }
-}
-
-.card-name {
-  font-size: var(--fs-label);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.03em;
-}
-
-select {
-  font-family: inherit;
-  font-size: 1em;
-  color: var(--text);
-  background-color: var(--bg-chrome);
-  border: none;
-  border-bottom: 2px solid var(--border-muted);
-  outline: none;
-  padding: 0.3em 0.5em;
-  cursor: pointer;
-  &:hover {
-    border-bottom-color: var(--text-muted);
-  }
-  &:focus {
-    border-bottom-color: var(--accent-bright);
-  }
-}
-
-.empty {
-  color: var(--text-faint);
-  padding: 1rem 0;
-}
-
-.group {
-  margin-bottom: 1rem;
-  h3 {
-    font-size: 1em;
-    color: var(--text-faint);
-    font-weight: 600;
-    margin: 0.5rem 0;
-  }
-}
-
-.entry {
-  position: relative; // anchor for the in-place delete-confirm overlay
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  margin-bottom: 0.4rem;
-  background-color: var(--bg-panel-alt);
-}
-
-.entry-head {
-  display: flex;
-  align-items: center;
-  gap: 1ch;
-  padding: 0.5em 0.7em;
-
-  .entry-label {
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1;
-    min-width: 8ch;
-  }
-  .entry-detail {
-    color: var(--text-faint);
-    font-size: var(--fs-label);
-    white-space: nowrap;
-  }
-}
-
-.expander-spacer {
-  width: 1.6em;
-  flex-shrink: 0;
-}
-
-// Inline "none" hint shared by the per-triple number fields (Device tab).
-// ---- Device-config triple selector -----------------------------------------
-.selector-row {
-  min-height: 2.4em;
-}
-
-.triple-select {
-  display: flex;
-  align-items: center;
-  gap: 0.8ch;
-  flex: 1;
-  min-width: 24ch;
-  max-width: 42ch;
-  font-family: inherit;
-  font-size: 1em;
-  color: var(--text);
-  background: var(--bg-chrome);
-  border: none;
-  border-bottom: 2px solid var(--border-muted);
-  outline: none;
-  padding: 0.35em 0.6em;
-  cursor: pointer;
-  text-align: left;
-  &:hover:not(:disabled) {
-    border-bottom-color: var(--text-muted);
-  }
-  &:focus-visible {
-    border-bottom-color: var(--accent-bright);
-  }
-  &:disabled {
-    color: var(--text-faint);
-    cursor: default;
-  }
-  .sel-label {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .caret {
-    color: var(--text-faint);
-    flex-shrink: 0;
-  }
-}
-
-.conn-icon {
-  color: var(--accent-bright);
-  flex-shrink: 0;
-}
-.inline-icon {
-  color: var(--accent-bright);
-}
-.conn-spacer {
-  width: 1em;
-  flex-shrink: 0;
-}
-.disc-chip {
-  font-size: var(--fs-label);
-  color: var(--text-faint);
-  white-space: nowrap;
-  padding: 0.05em 0.5em;
-  border: 1px solid var(--border-muted);
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-// ---- Calibration-data inventory (Device tab, below the per-triple fields) ---
-.inventory {
-  margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-.inv-head {
-  display: flex;
-  align-items: center;
-  gap: 0.6ch;
-  font-size: var(--fs-body);
-  color: var(--text-dim);
-  font-weight: 600;
-  margin: 0 0 0.8rem;
-  .count {
-    color: var(--text-faint);
-    font-size: 0.8em;
-    font-weight: 400;
-  }
-  .icon-button {
-    margin-left: auto;
-  }
-}
-
-// ---- Triple picker modal (reuses the app .modal-scrim / .modal shell) -------
-.modal-scrim {
-  position: fixed;
-  inset: 0;
-  background: #000a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-}
-.triple-dialog {
-  background: var(--bg-panel-alt);
-  border: 1px solid var(--tint-3);
-  border-radius: 8px;
-  padding: 1.2em 1.3em;
-  width: min(52ch, 90vw);
-  max-height: 80vh;
-  display: flex;
-  flex-direction: column;
-  color: var(--text-strong);
-  box-shadow: 0 8px 30px var(--shadow);
-  h3 {
-    margin: 0 0 0.8em;
-    color: var(--text);
-  }
-}
-.triple-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto; // the list scrolls; the dialog shell stays put
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
-.triple-item {
-  display: flex;
-  align-items: center;
-  gap: 1ch;
-  width: 100%;
-  font-family: inherit;
-  font-size: 1em;
-  color: var(--text);
-  background: var(--bg-panel-alt);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0.5em 0.7em;
-  cursor: pointer;
-  text-align: left;
-  outline: none;
-  &:hover {
-    background: var(--tint-1);
-    border-color: var(--border-muted);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  &.active {
-    border-color: var(--accent-bright);
-  }
-  .ti-label {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .ti-detail {
-    color: var(--text-faint);
-    font-size: var(--fs-label);
-    white-space: nowrap;
-  }
-}
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 1ch;
-  margin-top: 1em;
-  button {
-    background: var(--bg-app);
-    color: var(--text-strong);
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    padding: 0.35em 1.1em;
-    cursor: pointer;
-    &:hover {
-      background: var(--bg-elevated);
-    }
-  }
-}
-
-// In-place confirm overlay: floats over the rows below (never reflows them).
-.confirm-pop {
-  position: absolute;
-  top: calc(100% - 1px);
-  right: -1px;
-  left: -1px;
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5em;
-  padding: 0.6em 0.8em;
-  border: 1px solid var(--danger);
-  border-radius: 0 0 4px 4px;
-  background-color: var(--bg-elevated);
-  box-shadow: 0 4px 10px var(--shadow);
-}
-.confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.6ch;
-}
-
-.warn {
-  color: var(--danger-text);
-  font-size: var(--fs-label);
-  margin: 0;
-}
-
-.btn {
-  font-family: inherit;
-  font-size: 0.85em;
-  padding: 0.3em 0.8em;
-  border-radius: 4px;
-  border: 1px solid var(--border-muted);
-  background: var(--bg-elevated);
-  color: var(--text);
-  cursor: pointer;
-  white-space: nowrap;
-  &:hover {
-    background: var(--tint-2);
-  }
-  &.danger {
-    border-color: var(--danger);
-    color: var(--danger-text);
-    &:hover {
-      background: var(--danger-bg);
-    }
-  }
-}
-
-.icon-button {
-  background: none;
-  border: none;
-  padding: 0.4em;
-  margin: 0;
-  cursor: pointer;
-  color: inherit;
-  border-radius: 4px;
-  outline: 1px solid transparent;
-  &:not(:disabled):hover {
-    background: var(--tint-1);
-    outline: 1px solid var(--border-muted);
-  }
-  &.arming {
-    color: var(--danger-text);
-  }
-  &.active {
-    color: var(--accent-bright);
-  }
-}
-
-// ---- Nickname + device-config actions --------------------------------------
-.nickname-input {
-  flex: 1;
-  min-width: 20ch;
-  max-width: 42ch;
-}
-.device-actions {
-  margin-top: 0.6rem;
-}
-.btn-group {
-  display: flex;
-  gap: 0.5ch;
-  flex-wrap: wrap;
-}
-.btn {
-  // (Base `.btn` already defined above.) Icon spacing inside a button.
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5ch;
-}
-.confirm-inline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1ch;
-  flex-wrap: wrap;
-  padding: 0.5em 0.7em;
-  margin: 0 0 0.6rem;
-  border: 1px solid var(--danger);
-  border-radius: 4px;
-  background: var(--bg-elevated);
-  &.nested {
-    margin: 0.2rem 0 0;
-    border-color: var(--border-muted);
-    // Zero-association discard = the file leaves the store (OS trash) — keep
-    // the danger chrome for that case only.
-    &.orphan {
-      border-color: var(--danger);
-    }
-  }
-}
-
-// ---- Calibration records list ----------------------------------------------
-.records {
-  margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-.rec-head {
-  display: flex;
-  align-items: center;
-  gap: 0.6ch;
-  font-size: var(--fs-body);
-  color: var(--text-dim);
-  font-weight: 600;
-  margin: 0 0 0.8rem;
-  .count {
-    color: var(--text-faint);
-    font-size: 0.8em;
-    font-weight: 400;
-  }
-  .head-actions {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 0.5ch;
-  }
-}
-.empty.small {
-  padding: 0.6rem 0;
-  font-size: var(--fs-label);
-}
-.rec-entry {
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  margin-bottom: 0.4rem;
-  background-color: var(--bg-panel-alt);
-  padding: 0.2rem 0.3rem;
-}
-.rec-row {
-  display: flex;
-  align-items: center;
-  gap: 1ch;
-  padding: 0.35em 0.4em;
-}
-.rec-check {
-  flex-shrink: 0;
-  cursor: pointer;
-}
-.rec-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.1em;
-}
-.rec-title {
-  display: flex;
-  align-items: center;
-  gap: 0.8ch;
-  color: var(--text);
-  .rec-role {
-    font-weight: 700;
-    color: var(--accent-bright);
-  }
-  .rec-tag {
-    font-size: var(--fs-label);
-    color: var(--text-faint);
-    border: 1px solid var(--border-muted);
-    border-radius: 999px;
-    padding: 0 0.6ch;
-  }
-  // Kind badge — reads which calibration a record holds at a glance. Extrinsic
-  // is the common case (muted); intrinsic is accented so it stands apart.
-  .rec-kind {
-    font-size: var(--fs-label);
-    letter-spacing: 0.02em;
-    border-radius: 999px;
-    padding: 0 0.6ch;
-    border: 1px solid var(--border-muted);
-    color: var(--text-faint);
-    &.intrinsic {
-      color: var(--accent-bright);
-      border-color: var(--accent-bright);
-    }
-  }
-}
-.rec-time {
-  color: var(--text-faint);
-  font-size: var(--fs-label);
-  font-variant-numeric: tabular-nums;
-}
-.rec-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.2ch;
-  flex-shrink: 0;
-}
-
-// ---- Inspector / prompt modals + toast -------------------------------------
-.viz-dialog {
-  background: var(--bg-panel-alt);
-  border: 1px solid var(--tint-3);
-  border-radius: 8px;
-  padding: 1.2em 1.3em;
-  width: min(80ch, 92vw);
-  height: min(80vh, 720px);
-  display: flex;
-  flex-direction: column;
-  color: var(--text-strong);
-  box-shadow: 0 8px 30px var(--shadow);
-  h3 {
-    display: flex;
-    align-items: center;
-    gap: 1ch;
-    margin: 0 0 0.8em;
-    color: var(--text);
-  }
-  .overlay-toggle {
-    margin-left: auto;
-    &.active {
-      border-color: var(--accent-bright);
-      color: var(--accent-bright);
-    }
-  }
-}
-.viz-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-}
-.prompt-dialog {
-  background: var(--bg-panel-alt);
-  border: 1px solid var(--tint-3);
-  border-radius: 8px;
-  padding: 1.2em 1.3em;
-  width: min(48ch, 90vw);
-  display: flex;
-  flex-direction: column;
-  gap: 0.6em;
-  color: var(--text-strong);
-  box-shadow: 0 8px 30px var(--shadow);
-  h3 {
-    margin: 0;
-    color: var(--text);
-  }
-  input {
-    max-width: none;
-  }
-  .modal-actions .primary {
-    border-color: var(--accent-bright);
-    color: var(--accent-bright);
-  }
-}
-.ti-sub {
-  display: block;
-  font-size: var(--fs-label);
-  color: var(--text-faint);
-}
+.anaglyph { display: flex; gap: var(--sp-4); }
+.anaglyph .swatch { overflow: hidden; padding: 0; }
+.swatch :deep(.button-label) { display: flex; }
+.swatch :deep(.button-label > span) { inline-size: var(--h-control); line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; text-shadow: 0 0 3px #000; }
+.swatch.selected { outline: 2px solid var(--accent-bright); }
+.triple { flex: 0 1 42ch; }
+.acts { flex: none; display: flex; gap: var(--sp-2); margin-inline-start: auto; }
+.dim { color: var(--text-faint); font-size: var(--fs-label); white-space: nowrap; }
+h4 { margin: var(--sp-4) 0 0; color: var(--text-muted); font-size: var(--fs-label); font-weight: 600; }
+.entry { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-control); white-space: nowrap; }
+.entry + .entry { border-block-start: 1px solid var(--tint-2); }
+.name { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.kind { flex: none; inline-size: 9ch; color: var(--text-muted); font-size: var(--fs-label); }
+.kind.intrinsic, .role { color: var(--accent-bright); }
+.role { flex: none; inline-size: 2ch; font-weight: 700; }
+.tag { flex: 0 1 12ch; overflow: hidden; text-overflow: ellipsis; }
+.time { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.viz-body { display: flex; inline-size: 72ch; max-inline-size: 100%; block-size: 60vh; }
 .toast {
-  position: fixed;
-  left: 50%;
-  bottom: 1.5rem;
-  transform: translateX(-50%);
-  z-index: 200;
-  padding: 0.5em 1em;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  color: var(--text-strong);
-  box-shadow: 0 4px 16px var(--shadow);
-  font-size: var(--fs-label);
+  position: fixed; z-index: 200; inset-block-end: var(--sp-12); inset-inline-start: 50%; transform: translateX(-50%);
+  padding: var(--sp-6) var(--sp-12); border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--bg-elevated); color: var(--text-strong); box-shadow: 0 4px 16px var(--shadow);
 }
 </style>

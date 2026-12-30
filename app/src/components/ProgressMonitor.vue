@@ -69,16 +69,16 @@ const stateAt = (index: number): DisplayedStepState =>
 
 .dismiss {
   position: absolute;
-  top: 0.75em;
-  right: 0.75em;
-  width: 2em;
-  height: 2em;
+  top: var(--sp-8);
+  right: var(--sp-8);
+  width: var(--h-control);
+  height: var(--h-control);
   padding: 0;
   border: 1px solid var(--border-muted);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background: var(--bg-app);
   color: var(--text-dim);
-  font-size: 1.1em;
+  font-size: var(--fs-title);
   line-height: 1;
   cursor: pointer;
   // Dim resting affordance (prefer dim-resting over invisible)
@@ -101,14 +101,14 @@ const stateAt = (index: number): DisplayedStepState =>
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75em;
+  gap: var(--sp-8);
 }
 
 .step {
   display: flex;
   align-items: center;
-  gap: 0.75ch;
-  font-size: 1.05em;
+  gap: var(--sp-4);
+  font-size: var(--fs-title);
   // Progress vocab: pending (dim) → active (bright) → done (ok green).
   color: var(--text-faint);
 
@@ -134,8 +134,8 @@ const stateAt = (index: number): DisplayedStepState =>
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.4em;
-  height: 1.4em;
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 

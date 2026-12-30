@@ -21,7 +21,7 @@ defineProps<{
     padding: 0 var(--sp-4);
     border-radius: var(--radius);
     font-size: var(--fs-label);
-    line-height: 13px;
+    line-height: var(--h-table-row);
     font-weight: normal;
     color: var(--theme);
     border: 1.5px solid var(--theme);

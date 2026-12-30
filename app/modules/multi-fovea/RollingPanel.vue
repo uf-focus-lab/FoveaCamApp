@@ -555,7 +555,7 @@ b { color: var(--tint); }
   .target-actions strong { font-size: var(--fs-title); }
   .targets { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); min-height: 0; }
 }
-@media (max-width: 820px) {
+@media (max-width: 900px) {
   .desk { display: block; container-type: normal; height: auto; }
   .scene { container-type: normal; display: block; }
   /* No narrower than the picture's header needs. */

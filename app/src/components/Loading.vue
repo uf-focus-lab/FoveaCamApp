@@ -1,6 +1,6 @@
 <template>
     <div class="loading-overlay">
-        <svg viewBox="0 0 24 24" style="width: 5em">
+        <svg viewBox="0 0 24 24">
             <g class="spinner">
                 <circle cx="12" cy="2.5" r="1.5" opacity=".14" />
                 <circle cx="16.75" cy="3.77" r="1.5" opacity=".29" />
@@ -25,6 +25,8 @@
     background-color: var(--bg-app);
     user-select: none;
 }
+
+svg { inline-size: var(--w-number); }
 
 .spinner {
     transform-origin: center;

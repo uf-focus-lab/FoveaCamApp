@@ -100,7 +100,7 @@ function openConfig() {
     <div class="preview-pane">
       <div class="preview">
         <div class="no-preview">
-          <img src="/FoveaCam Duo Mini.png" style="max-width: 55%" />
+          <img src="/FoveaCam Duo Mini.png" style="max-width: 70%" />
         </div>
       </div>
       <div class="rig-name" v-if="rigNickname">{{ rigNickname }}</div>
@@ -194,14 +194,14 @@ function openConfig() {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2em;
+    gap: var(--sp-12);
   }
 
   .rig-name {
-    padding: 0.6em 1em 0;
+    padding: var(--sp-4) var(--sp-8) 0;
     color: var(--accent-bright);
     font-weight: 700;
-    font-size: 1.05em;
+    font-size: var(--fs-title);
     border-top: 1px solid var(--tint-2);
 
     & + .camera-list {
@@ -212,16 +212,16 @@ function openConfig() {
   .camera-list {
     display: flex;
     flex-direction: column;
-    gap: 0.25em;
-    padding: 0.6em 1em;
+    gap: var(--sp-2);
+    padding: var(--sp-4) var(--sp-8);
     border-top: 1px solid var(--tint-2);
 
     .camera {
       display: flex;
       align-items: center;
-      gap: 1ch;
+      gap: var(--sp-6);
       color: var(--text-dim);
-      font-size: 0.9em;
+      font-size: var(--fs-label);
 
       .cam-icon {
         color: var(--ok);
@@ -242,15 +242,15 @@ function openConfig() {
   .status-row {
     display: flex;
     align-items: center;
-    gap: 1ch;
+    gap: var(--sp-6);
     color: var(--text-dim);
-    padding: 0.6em 1em;
+    padding: var(--sp-4) var(--sp-8);
     border-top: 1px solid var(--tint-2);
-    font-size: 0.9em;
+    font-size: var(--fs-label);
 
     .dot {
-      width: 0.7em;
-      height: 0.7em;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       background: var(--danger);
       &.ok {
@@ -265,64 +265,38 @@ function openConfig() {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  min-width: 32ch;
-  border-left: 1px solid var(--tint-4);
+  min-width: 30ch;
+  border-left: 1px solid var(--border);
   overflow-y: auto;
   --color: white;
 
-  .group {
-    display: flex;
-    flex-direction: column;
-    padding: 0.25rem 0;
-    margin: 0.25rem 0;
-    &:not(:first-child) {
-      border-top: 1px solid var(--tint-4);
-    }
-    h2 {
-      font-size: 1em;
-      margin: 0.5rem 1.5rem;
-      color: var(--text-dim);
-      font-weight: bolder;
-    }
-  }
+  .group { display: flex; flex-direction: column; padding: var(--sp-4) 0; }
+  .group:not(:first-child) { border-top: 1px solid var(--border); }
+  h2 { margin: 0; padding-inline: var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); font-weight: 600; line-height: var(--h-row); }
 
   button {
-    font-size: 1.2em;
-    padding: 0.3em 0.8em;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-6);
+    block-size: var(--h-control);
+    padding: 0 var(--sp-8) 0 var(--sp-6);
+    border: 0;
+    border-inline-start: 2px solid transparent;
     background: none;
-    border: none;
     color: var(--color);
+    font: inherit;
     filter: saturate(0.6);
     cursor: pointer;
-    min-width: 12ch;
-    text-align: left;
-    font-family: inherit;
-    font-weight: 500;
-    border-left: 0.8ch solid transparent;
-
-    &:hover {
-      filter: saturate(1);
-      border-left: 0.8ch solid var(--color);
-      background-color: var(--tint-1);
-    }
-
-    &:active {
-      filter: saturate(1);
-      border-left: 0.8ch solid var(--color);
-      background-color: var(--tint-2);
-    }
   }
-
-  // The smallest window shows every application.
-  @media (max-height: 640px) {
-    .group h2 { margin-block: 0.25rem; }
-    button { padding-block: 0.12em; }
-  }
+  button > :deep(svg) { inline-size: 16px; }
+  button:is(:hover, :focus-visible) { filter: none; border-color: var(--color); background: var(--tint-1); outline: none; }
+  button:active { background: var(--tint-2); }
 
   .footnote {
     color: var(--text-disabled);
+    font-size: var(--fs-label);
     text-align: center;
-    padding: 0.5em 0;
+    padding: var(--sp-6) 0;
   }
 }
 </style>

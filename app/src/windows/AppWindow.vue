@@ -23,7 +23,7 @@ import CrashReport from "../components/CrashReport.vue";
 import { CRASH_BAR_HEIGHT, crashShown, sessionDown } from "../components/crash-bar";
 import { guardDeadSession } from "../components/dead-session";
 import "../components/dead-session.css";
-import { overlay } from "../components/Overlay.vue";
+import { overlay } from "../components/overlay";
 import ErrorTray from "../components/ErrorTray.vue";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import { inTray } from "@lib/orchestrator/command-failure";
@@ -269,14 +269,14 @@ onUnmounted(() => {
 .capture-notice {
   position: fixed;
   z-index: 1000;
-  bottom: 1rem;
-  left: 1rem;
-  right: 1rem;
-  padding: 0.75rem 1rem;
+  bottom: var(--sp-12);
+  left: var(--sp-12);
+  right: var(--sp-12);
+  padding: var(--sp-8) var(--sp-12);
   background: var(--bg, #202428);
   color: var(--text);
   border: 1px solid var(--border-muted);
-  border-radius: 6px;
+  border-radius: var(--radius);
   overflow-wrap: anywhere;
   cursor: pointer;
   &.failed { border-color: var(--danger); }
@@ -299,24 +299,22 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   height: 100%;
-  font-size: 1.2em;
+  font-size: var(--fs-title);
 }
 
-// Mirrors `Overlay.vue`'s `.overlay-toggle` so plain (non-overlay) title-bar
-// icon buttons look consistent with the ones next to it (ported from App.vue).
 .icon-button {
   display: inline-grid;
   place-items: center;
   flex: none;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--h-control);
+  block-size: var(--h-control);
   background: none;
   border: none;
   padding: 0;
   margin: 0;
   cursor: pointer;
   color: inherit;
-  border-radius: 4px;
+  border-radius: var(--radius);
   outline: 1px solid transparent;
 
   &:enabled:hover {

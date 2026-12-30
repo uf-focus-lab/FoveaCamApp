@@ -10,7 +10,7 @@ import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
 import WindowChrome from "../ui/WindowChrome.vue";
 import ConnectorItem from "../connector/ConnectorItem.vue";
 import HardwareNotice from "./HardwareNotice.vue";
-import { overlay } from "./Overlay.vue";
+import { overlay } from "./overlay";
 import UpdateItem from "./UpdateItem.vue";
 
 const props = defineProps<{

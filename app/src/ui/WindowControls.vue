@@ -16,7 +16,7 @@ defineEmits<{ close: []; minimize: []; maximize: [] }>();
 </template>
 
 <style scoped>
-.traffic-lights { display: flex; gap: 7px; padding: 0 6px 0 11px; }
+.traffic-lights { display: flex; gap: var(--sp-6); padding: 0 var(--sp-6) 0 var(--sp-12); }
 .traffic-lights button {
   width: 13px;
   height: 13px;
@@ -26,7 +26,7 @@ defineEmits<{ close: []; minimize: []; maximize: [] }>();
   place-items: center;
   padding: 0;
   color: transparent;
-  font: bold 11px/1 system-ui, sans-serif;
+  font: bold var(--fs-label)/1 system-ui, sans-serif;
   cursor: pointer;
 }
 .traffic-lights:hover button, .traffic-lights button:focus-visible { color: #322328; }

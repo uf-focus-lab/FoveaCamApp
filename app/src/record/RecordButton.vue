@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faCircle } from "@fortawesome/free-solid-svg-icons";
-import { overlay } from "@src/components/Overlay.vue";
+import { overlay } from "@src/components/overlay";
 import { sessionDown } from "@src/components/crash-bar";
 import { current_recording } from ".";
 import RecordControls from "./RecordControls.vue";
@@ -126,15 +126,15 @@ function handleClick() {
 .record-toggle {
   display: grid;
   place-items: center;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: var(--h-control);
+  block-size: var(--h-control);
   background: none;
   border: none;
   padding: 0;
   margin: 0;
   cursor: pointer;
   color: inherit;
-  border-radius: 4px;
+  border-radius: var(--radius);
   // Critical control (record toggle): instant hover feedback, no transition
   // (realtime feedback / snap over smooth).
   outline: 1px solid transparent;
@@ -155,9 +155,9 @@ function handleClick() {
   .circle-outline {
     border-radius: 50%;
     outline: 1.5px solid currentColor;
-    width: 1.6em;
-    height: 1.6em;
-    font-size: 0.6em;
+    width: var(--h-control);
+    height: var(--h-control);
+    font-size: var(--fs-label);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -193,21 +193,21 @@ function handleClick() {
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: 4px;
-  padding: 0.5em 0.8em;
+  margin-top: var(--sp-4);
+  padding: var(--sp-6) var(--sp-8);
   /* translucent panel wash (kept literal — no semantic token for the alpha) */
   background: #222e;
   backdrop-filter: blur(8px);
   border: 1px solid var(--tint-3);
-  border-radius: 4px;
+  border-radius: var(--radius);
   white-space: nowrap;
-  font-size: 0.75em;
+  font-size: var(--fs-label);
   z-index: 100;
   pointer-events: none;
 
   th {
     font-family: var(--font-mono);
-    padding: 0 0.5ch 0.2em;
+    padding: 0 var(--sp-4) var(--sp-2);
     color: var(--text-faint);
     font-weight: 600;
     text-align: right;
@@ -218,7 +218,7 @@ function handleClick() {
 
   td {
     font-family: var(--font-mono);
-    padding: 0 0.5ch;
+    padding: 0 var(--sp-4);
     &.stream-name {
       color: var(--text-muted);
     }
@@ -248,7 +248,7 @@ function handleClick() {
       }
       .drop-cause {
         color: #b77;
-        font-size: 0.85em;
+        font-size: var(--fs-label);
       }
     }
   }

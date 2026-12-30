@@ -857,7 +857,7 @@ sentence; then the `perf.motion` bookkeeping (exposures ok / late / missed / oth
 `eyeScanPlan(profile).periodUs`, then rounded — never from the rounded
 readout), or the blocked status title followed by "· Start re-checks" (the block is
 latched, §lifecycle). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
-`<label>`/ConfigEntry: a label would forward a status-span click to the button and
+`<label>`: a label would forward a status-span click to the button and
 toggle the hardware override; the button's own explanation rides the ROW's `title`
 (a disabled button suppresses hover). The drawer carries FOUR columns (nested
 `HorizontalDivision`s, ≈ 0.20 / 0.23 / 0.27 / 0.30 — the two right columns carry the

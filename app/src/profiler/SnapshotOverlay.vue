@@ -5,7 +5,7 @@
  --------------------------------------------------------- -->
 
 <!-- Snapshot-export result popup, raised through the shared title-bar
-     overlay mechanism (Overlay.vue / TitleBar's overlay pane — the same
+     overlay mechanism (overlay.ts / TitleBar's overlay pane — the same
      surface the recorder's RecordControls uses). TitleBar mounts overlay
      components without props, so the result rides in a module-scope ref
      set by ProfilerWindow right before it raises the overlay (the exact
@@ -19,13 +19,8 @@ export const snapshotResult = ref<SnapshotResult | null>(null);
 
 <script setup lang="ts">
 import { computed } from "vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import StateGlyph from "@src/components/StateGlyph.vue";
-import {
-  faFileExport,
-  faFolderOpen,
-  faXmark,
-} from "@fortawesome/free-solid-svg-icons";
+import UiButton from "../ui/UiButton.vue";
+import "../ui/native-controls.css";
 
 const emit = defineEmits(["exit"]);
 
@@ -45,17 +40,13 @@ function reveal(): void {
 </script>
 
 <template>
-  <div class="snapshot-popup">
+  <div class="snapshot-popup ui-controls native-controls">
     <template v-if="path">
-      <div class="title"><Icon :icon="faFileExport" /> Snapshot exported</div>
+      <div class="title">Snapshot exported</div>
       <div class="path-row">{{ path }}</div>
       <div class="buttons">
-        <button class="action green" @click="reveal">
-          <Icon :icon="faFolderOpen" /> <span>Reveal in Finder</span>
-        </button>
-        <button class="action" @click="emit('exit')">
-          <Icon :icon="faXmark" /> <span>Close</span>
-        </button>
+        <UiButton icon="folder" variant="primary" @click="reveal">Reveal in Finder</UiButton>
+        <UiButton @click="emit('exit')">Close</UiButton>
       </div>
     </template>
     <template v-else>
@@ -64,9 +55,7 @@ function reveal(): void {
       </div>
       <div class="path-row error">{{ error ?? "unknown error" }}</div>
       <div class="buttons">
-        <button class="action red" @click="emit('exit')">
-          <Icon :icon="faXmark" /> <span>Close</span>
-        </button>
+        <UiButton @click="emit('exit')">Close</UiButton>
       </div>
     </template>
   </div>
@@ -75,29 +64,29 @@ function reveal(): void {
 <style scoped lang="scss">
 .snapshot-popup {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: var(--sp-8);
+  right: var(--sp-8);
   min-width: 50ch;
   max-width: 100ch;
   /* translucent panel wash (kept literal — alpha on --bg-app) */
   background: #222e;
   backdrop-filter: blur(12px);
   border: 1px solid var(--tint-3);
-  border-radius: 6px;
-  padding: 0.8em 1em;
+  border-radius: var(--radius);
+  padding: var(--sp-8) var(--sp-12);
   display: flex;
   flex-direction: column;
-  gap: 0.6em;
-  font-size: 0.85em;
+  gap: var(--sp-8);
+  font-size: var(--fs-label);
 }
 
 .title {
   color: var(--text-muted);
   font-weight: 600;
-  font-size: 0.9em;
+  font-size: var(--fs-label);
   display: flex;
   align-items: center;
-  gap: 0.6ch;
+  gap: var(--sp-4);
   &.error {
     color: var(--danger-text);
   }
@@ -105,9 +94,9 @@ function reveal(): void {
 
 .path-row {
   border: 1px solid var(--tint-3);
-  border-radius: 4px;
+  border-radius: var(--radius);
   background-color: var(--tint-1);
-  padding: 0.3em 0.5em;
+  padding: var(--sp-4) var(--sp-6);
   font-family: var(--font-mono);
   color: var(--text);
   word-break: break-all;
@@ -120,30 +109,8 @@ function reveal(): void {
 
 .buttons {
   display: flex;
-  gap: 0.6em;
+  gap: var(--sp-8);
   justify-content: flex-end;
 }
 
-button.action {
-  display: flex;
-  gap: 0.6ch;
-  align-items: center;
-  padding: 0.4em 0.8em;
-  border: none;
-  border-radius: 4px;
-  background: var(--tint-2);
-  color: var(--text);
-  font-weight: 600;
-  font-size: 0.9em;
-  cursor: pointer;
-  &.green {
-    background: var(--ok);
-  }
-  &.red {
-    background: var(--danger);
-  }
-  &:hover {
-    filter: brightness(1.2);
-  }
-}
 </style>

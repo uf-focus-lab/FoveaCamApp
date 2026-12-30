@@ -50,35 +50,34 @@ onBeforeUnmount(() => clearTimeout(timer));
 .badge {
   position: absolute;
   z-index: 2;
-  inset-block-start: -16px;
-  inset-inline-start: calc(100% - 12px);
+  inset-block-start: calc(-1 * var(--sp-12));
+  inset-inline-start: calc(100% - var(--sp-12));
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  block-size: 16px;
-  min-inline-size: 20px;
-  padding: 0 2px;
+  gap: var(--sp-4);
+  block-size: var(--h-row);
+  min-inline-size: var(--h-caption);
+  padding: 0 var(--sp-2);
   border: 1px solid var(--accent);
-  border-radius: 8px;
+  border-radius: var(--sp-12);
   background: var(--bg-elevated);
   color: var(--accent-bright);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-label);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
 }
-.slider :deep(.range-slider .intent > span:nth-of-type(2)) { anchor-name: --claimed-value; }
 .slider > .badge {
   position-anchor: --claimed-value;
-  inset-block-start: calc(50% - 8px);
-  inset-inline: auto calc(anchor(left) + 1ch);
+  inset-block-start: calc(50% - var(--sp-8));
+  inset-inline: auto calc(anchor(left) + var(--sp-6));
 }
 .badge .action { display: none; }
-.badge:is(:hover, :focus-visible) { padding-inline: 6px 8px; color: var(--text); }
+.badge:is(:hover, :focus-visible) { padding-inline: var(--sp-6) var(--sp-8); color: var(--text); }
 .badge:is(:hover, :focus-visible) .action { display: inline; }
 .badge:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
 </style>

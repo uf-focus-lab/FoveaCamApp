@@ -20,13 +20,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import {
-  faArrowsToDot,
-  faCompress,
-  faExpand,
-  faRotateLeft,
-} from "@fortawesome/free-solid-svg-icons";
+import TitleBarButton from "./TitleBarButton.vue";
 import {
   effectiveOpacity,
   hoverDistances,
@@ -678,25 +672,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="chips">
-      <button
-        type="button"
-        @click="resetLayout"
-        title="Forget dragged positions, re-run auto layout, reset zoom/pan"
-        aria-label="Reset layout"
-      >
-        <Icon :icon="faRotateLeft" />
-      </button>
-      <button type="button" @click="fitView" title="Fit the whole graph into view" aria-label="Fit into view">
-        <Icon :icon="faArrowsToDot" />
-      </button>
-      <button
-        type="button"
-        @click="toggleFullscreen"
-        :title="isFullscreen ? 'Exit full screen' : 'Show the graph full screen'"
-        :aria-label="isFullscreen ? 'Exit full screen' : 'Full screen'"
-      >
-        <Icon :icon="isFullscreen ? faCompress : faExpand" />
-      </button>
+      <TitleBarButton icon="reset" title="Forget dragged positions, re-run auto layout, reset zoom/pan" @click="resetLayout" />
+      <TitleBarButton icon="fit" title="Fit the whole graph into view" @click="fitView" />
+      <TitleBarButton :icon="isFullscreen ? 'shrink' : 'expand'" :title="isFullscreen ? 'Exit full screen' : 'Show the graph full screen'" @click="toggleFullscreen" />
     </div>
 
     <div
@@ -728,7 +706,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   border: 1px solid #23262b;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: #101215;
   overflow: hidden;
 
@@ -783,7 +761,7 @@ onBeforeUnmount(() => {
     }
     .edge-label {
       fill: #9aa3ad;
-      font: 8px var(--font-mono, monospace);
+      font: var(--fs-label) var(--font-mono, monospace);
       &.dropping {
         fill: #ff8896;
       }
@@ -820,7 +798,7 @@ onBeforeUnmount(() => {
     }
     .node-label {
       fill: #d8dde3;
-      font: 9px var(--font-mono, monospace);
+      font: var(--fs-label) var(--font-mono, monospace);
       pointer-events: none;
       user-select: none;
     }
@@ -857,37 +835,12 @@ onBeforeUnmount(() => {
   // --- Chips (top-right) -----------------------------------------------------
   .chips {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: var(--sp-8);
+    right: var(--sp-8);
     display: flex;
-    gap: 6px;
+    gap: var(--sp-6);
     z-index: 2;
-
-    button {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 24px;
-      height: 22px;
-      background: transparent;
-      color: #9aa3ad;
-      border: 1px solid transparent;
-      border-radius: 4px;
-      padding: 0;
-      font-size: 0.7rem;
-      font-family: inherit;
-      cursor: pointer;
-      white-space: nowrap;
-
-      &:hover {
-        background: #1e2126;
-        border-color: #2a2f36;
-        color: #d8dde3;
-      }
-      &:focus-visible {
-        outline: 1px solid #74b1be;
-      }
-    }
+    color: #9aa3ad;
   }
 
   // --- Hover detail card (positioned by hover-card-placement) ----------------
@@ -897,18 +850,18 @@ onBeforeUnmount(() => {
     pointer-events: none;
     background: #16181bf2;
     border: 1px solid #2a2f36;
-    border-radius: 5px;
-    padding: 6px 9px;
-    font-size: 0.68rem;
+    border-radius: var(--radius);
+    padding: var(--sp-6) var(--sp-8);
+    font-size: var(--fs-label);
     color: #c3cad2;
-    max-width: 32rem;
+    max-width: 60ch;
 
     .hover-title {
       font-family: var(--font-mono);
       color: #d8dde3;
       white-space: nowrap;
-      margin-bottom: 3px;
-      padding-bottom: 3px;
+      margin-bottom: var(--sp-4);
+      padding-bottom: var(--sp-4);
       border-bottom: 1px solid #23262b;
     }
 
@@ -921,7 +874,7 @@ onBeforeUnmount(() => {
       }
       .k {
         color: #7d8590;
-        padding-right: 1.2ch;
+        padding-right: var(--sp-8);
         text-align: right;
       }
       .v {
@@ -938,7 +891,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     color: #667;
-    font-size: 0.85rem;
+    font-size: var(--fs-label);
     pointer-events: none;
   }
 }

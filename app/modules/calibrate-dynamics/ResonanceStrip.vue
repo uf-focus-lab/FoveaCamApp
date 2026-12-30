@@ -155,7 +155,7 @@ const title = (r: ResonanceRow) => [
 <style scoped>
 .strip { display: grid; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
 .row { position: relative; display: grid; grid-template-columns: 4ch minmax(0, 1fr) 7ch; align-items: center;
-  height: 14px; }
+  height: var(--h-table-row); }
 .name { font-weight: 600; white-space: nowrap; }
 .track { width: 100%; height: 12px; display: block; }
 .track * { vector-effect: non-scaling-stroke; }
@@ -181,8 +181,8 @@ const title = (r: ResonanceRow) => [
 .gap { stroke: var(--decide); stroke-width: 1px; }
 .cause { color: var(--decide); white-space: nowrap; text-align: right; font-size: var(--fs-xs); }
 .hidden { visibility: hidden; }
-.ticks { height: 12px; color: var(--text-muted); font-size: var(--fs-xs); }
-.labels { position: relative; height: 12px; }
+.ticks { height: var(--h-table-row); color: var(--text-muted); font-size: var(--fs-xs); }
+.labels { position: relative; height: var(--h-table-row); }
 .labels > span { position: absolute; transform: translateX(-50%); }
 .unit { text-align: right; }
 </style>

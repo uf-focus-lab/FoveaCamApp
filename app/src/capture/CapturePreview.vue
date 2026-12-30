@@ -26,6 +26,9 @@ import { isEmpty } from "@lib/util";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import { captureContract } from "./contract";
 import Capture from "./index";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import "@src/ui/native-controls.css";
 import SaveControls from "./SaveControls.vue";
 import PreviewMeta from "./preview-meta/index.vue";
 import PreviewImage from "./preview-image/index.vue";
@@ -173,18 +176,8 @@ function save(directory: string, sequence: string, img_format: string) {
 </script>
 
 <template>
-  <div class="container">
-    <div class="trigger-bar" v-if="save_state === null">
-      <span v-if="props.session === 'mirror-link'">
-        Press Ctrl/Cmd-S in MirrorLink to capture the displayed preview.
-      </span>
-      <button v-else :disabled="captureBusy" @click="triggerCapture">
-        {{ captureBusy ? "Capturing…" : "Capture shot" }}
-      </button>
-      <span class="cap-error" v-if="capture_error">{{ capture_error }}</span>
-    </div>
+  <div class="container ui-controls native-controls">
     <SaveControls
-      style="height: 4rem"
       :capture="cap"
       @save="save"
       @exit="discard"
@@ -192,7 +185,11 @@ function save(directory: string, sequence: string, img_format: string) {
       :png16="png16"
       :saving="save_state !== null"
       :locked="discarding"
-    />
+    >
+      <UiButton v-if="props.session !== 'mirror-link'" icon="camera" :pending="captureBusy" title="Capture a shot" @click="triggerCapture">Capture</UiButton>
+      <StateGlyph v-else state="idle" title="Press Ctrl/Cmd-S in MirrorLink to capture the displayed preview" />
+      <StateGlyph v-if="capture_error" state="fault" :title="capture_error" />
+    </SaveControls>
     <HorizontalDivision :division="0.2" class="content">
       <template #left>
         <div class="meta-container">
@@ -220,45 +217,13 @@ function save(directory: string, sequence: string, img_format: string) {
 
 <style scoped lang="scss">
 .container {
-  width: 100%;
-  height: 100%;
   position: absolute;
   inset: 0;
-  background-color: var(--bg-chrome);
-  .content {
-    position: absolute;
-    top: 4rem;
-    left: 0;
-    right: 0;
-    bottom: 0;
-  }
-}
-
-// Floating in-window capture trigger (non-invasive overlay — leaves the
-// SaveControls/content absolute layout untouched).
-.trigger-bar {
-  position: absolute;
-  right: 1.5rem;
-  bottom: 1.5rem;
-  z-index: 5;
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  button {
-    padding: 0.5rem 1rem;
-    font-size: 0.95rem;
-    cursor: pointer;
-  }
-  button:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
-  .cap-error {
-    color: var(--danger-text);
-    font-size: 0.85rem;
-    max-width: 20rem;
-  }
+  flex-direction: column;
+  background-color: var(--bg-chrome);
 }
+.content { flex: 1; min-block-size: 0; }
 
 .meta-container,
 .frame-container {
@@ -276,13 +241,13 @@ function save(directory: string, sequence: string, img_format: string) {
 }
 // Responsive tile grid. The TILE (preview-image/index.vue) owns its own box,
 // clipping and the explicit size it hands FrameView — this rule only lays the
-// tracks out. `min(22rem, 100%)` keeps a narrow pane from clipping a tile;
+// tracks out. `min(…, 100%)` keeps a narrow pane from clipping a tile;
 // `scrollbar-gutter` keeps the gutter from reflowing the grid.
 .frame-container {
-  padding: 2rem;
+  padding: var(--sp-8);
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr));
-  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--w-side), 100%), 1fr));
+  gap: var(--sp-8);
   align-content: start;
   align-items: start;
   overflow-x: hidden;

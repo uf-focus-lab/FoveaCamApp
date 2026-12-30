@@ -337,7 +337,7 @@ td.fate > * + * { margin-left: var(--sp-4); }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 /* Below the width that holds one line, the save row has its own. */
-@media (max-width: 1099px) {
+@media (width < 1100px) {
   section.records { display: grid; grid-template-columns: auto auto; justify-content: start; gap: var(--sp-6) var(--sp-12); }
   .save-row { grid-column: 1 / -1; }
 }

@@ -40,8 +40,8 @@ const data = computed(() => {
 <style lang="scss" scoped>
 .image {
   border: 1px solid #ccc;
-  border-radius: 4px;
-  padding: 8px;
+  border-radius: var(--radius);
+  padding: var(--sp-8);
 }
 
 .header {

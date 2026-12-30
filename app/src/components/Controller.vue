@@ -122,8 +122,8 @@ onMounted(connect);
 
 <style scoped lang="scss">
 div.indicator {
-    padding: 0.2em;
-    border-radius: 0.2em;
+    padding: var(--sp-2);
+    border-radius: var(--radius);
     background-color: #0000;
     display: flex;
     align-items: center;
@@ -141,9 +141,8 @@ div.indicator {
 
     .profile {
         position: absolute;
-        top: 0.05em;
-        right: 0.05em;
-        --profile-mark-size: 0.4em;
+        top: var(--sp-2);
+        right: var(--sp-2);
         pointer-events: none;
     }
 
@@ -153,7 +152,7 @@ div.indicator {
         display: grid;
         place-items: center;
         color: var(--text-dim);
-        font-size: 0.75em;
+        font-size: var(--fs-label);
         font-weight: 700;
         pointer-events: none;
     }
@@ -166,8 +165,8 @@ div.indicator {
     }
 
     svg.icon {
-        width: 1.2em;
-        height: 1.2em;
+        width: 16px;
+        height: 16px;
 
         .body {
             fill: none;
@@ -191,22 +190,22 @@ div.indicator {
         min-width: 20ch;
 
         .dropdown-intent {
-            margin: 0.2em;
-            padding: 0.5em;
+            margin: var(--sp-2);
+            padding: var(--sp-6);
             background-color: var(--bg-app);
             border: 1px solid var(--border-strong);
-            border-radius: 4px;
+            border-radius: var(--radius);
             color: var(--text);
         }
 
         .title {
             font-weight: bold;
-            margin-bottom: 0.5em;
+            margin-bottom: var(--sp-6);
             border-bottom: 2px solid var(--border-muted);
         }
 
         .config {
-            font-size: 0.9em;
+            font-size: var(--fs-label);
             display: flex;
             justify-content: space-between;
             align-items: center;
@@ -216,12 +215,12 @@ div.indicator {
                 text-wrap: nowrap;
             }
 
-            margin: 0.4em 0;
+            margin: var(--sp-4) 0;
         }
 
         .id {
             width: 6ch;
-            padding: 1px 2px;
+            padding: 1px var(--sp-2);
             border: 2px solid transparent;
             text-align: center;
             color: var(--text-dim);
@@ -230,7 +229,7 @@ div.indicator {
         button {
             width: 100%;
             text-align: center;
-            margin-top: 0.5em;
+            margin-top: var(--sp-6);
         }
 
     }

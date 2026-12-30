@@ -117,18 +117,13 @@ import {
   dismiss as bannerDismiss,
   bannerVisible,
 } from "../viewer/export/banner";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import {
-  faArrowsRotate,
-  faChevronDown,
-  faChevronUp,
-  faFolderOpen,
-  faTableColumns,
-  faFileExport,
-  faXmark,
-  faPlay,
-  faPause,
-} from "../windows/icons";
+import TitleBarButton from "../components/TitleBarButton.vue";
+import UiButton from "../ui/UiButton.vue";
+import UiDialog from "../ui/UiDialog.vue";
+import UiRow from "../ui/UiRow.vue";
+import UiSelect from "../ui/UiSelect.vue";
+import UiToggle from "../ui/UiToggle.vue";
+import "../ui/native-controls.css";
 
 const props = defineProps<{ path: string }>();
 
@@ -575,8 +570,9 @@ function keepLayout(): void {
   confirmReset.value = null;
   persist();
 }
-function dismissConfirm(): void {
-  // Corrupt "Not now": keep in-memory defaults, do NOT overwrite the file.
+/** Keeps what is saved: a corrupt file as it is, a layout merged with the new streams. */
+function leaveConfirm(): void {
+  if (confirmReset.value?.reason === "mismatch") keepLayout();
   confirmReset.value = null;
 }
 
@@ -671,8 +667,8 @@ function togglePlay(): void {
     send({ type: "play", rate: rate.value });
   }
 }
-function setRate(event: Event): void {
-  rate.value = Number((event.target as HTMLSelectElement).value);
+function setRate(value: number): void {
+  rate.value = value;
   if (playing.value) send({ type: "play", rate: rate.value });
 }
 function seekTo(tNs: number): void {
@@ -1449,8 +1445,8 @@ function reorderTiles(from: number, insertBefore: number): void {
 }
 
 /** Set the single GLOBAL 3D mode — applies to every pair. */
-function setThreeDMode(event: Event): void {
-  threeD.value = (event.target as HTMLSelectElement).value as ThreeDMode;
+function setThreeDMode(mode: ThreeDMode): void {
+  threeD.value = mode;
   persist();
 }
 
@@ -1509,8 +1505,7 @@ function onKeydown(e: KeyboardEvent): void {
       e.preventDefault();
       // Non-destructive resolution: keep the reconciled layout on a mismatch,
       // keep in-memory defaults (no overwrite) on a corrupt sidecar.
-      if (confirmReset.value.reason === "mismatch") keepLayout();
-      else dismissConfirm();
+      leaveConfirm();
       return;
     }
     if (exportDialogChannel.value) {
@@ -1678,7 +1673,7 @@ function toggleCollapse(): void {
   else collapseTimeline();
 }
 const previewFlex = computed(() =>
-  timelineCollapsed.value ? "1 1 auto" : `0 0 ${(split.value * 100).toFixed(2)}%`,
+  timelineCollapsed.value ? "1 1 auto" : `1 0 ${(split.value * 100).toFixed(2)}%`,
 );
 
 // --- tile divider resize -----------------------------------------
@@ -1816,12 +1811,12 @@ function onPanelResizeUp(): void {
 </script>
 
 <template>
-  <div ref="mainEl" class="main" :style="{ top: titleBarHeight + 'px' }">
+  <div ref="mainEl" class="main ui-controls native-controls" :style="{ top: titleBarHeight + 'px' }">
     <!-- Live-capture warning banner: layout-stable
          (pushes content down, no overlay), instant (no slide), dismissable. -->
     <div v-if="showBanner" class="session-banner">
       <span class="msg">A live capture session is running — viewer playback and export may be degraded.</span>
-      <button class="dismiss" title="Dismiss" @click="dismissBanner"><Icon :icon="faXmark" /></button>
+      <UiButton icon="close" variant="quiet" title="Dismiss" aria-label="Dismiss" @click="dismissBanner" />
     </div>
     <div v-if="openError" class="notice">{{ openError }}</div>
     <div v-else-if="!file" class="notice">Opening {{ basename }}…</div>
@@ -1835,18 +1830,12 @@ function onPanelResizeUp(): void {
               no wide designation
             </span>
             <div class="head-controls">
-              <label
+              <UiRow
                 v-if="footprintCapable"
-                class="proj-toggle"
+                inline
+                label="Projections"
                 title="Show fovea footprint projections for every stream at the playhead. Off: only the hovered/focused stream projects."
-              >
-                <input
-                  type="checkbox"
-                  :checked="showAllProjections"
-                  @change="showAllProjections = ($event.target as HTMLInputElement).checked"
-                />
-                <span>show all projections</span>
-              </label>
+              ><UiToggle v-model="showAllProjections" label="Show all projections" /></UiRow>
             </div>
           </header>
         <div
@@ -1895,7 +1884,7 @@ function onPanelResizeUp(): void {
               @contextmenu="onTileContextMenu($event, slot.tile)"
             >
               <div
-                class="tile-head"
+                class="tile-head ui-small"
                 :class="{ 'drag-handle': !groupedVisits }"
                 :style="{ '--track-color': slotColor(slot) }"
                 :title="groupedVisits ? undefined : 'Drag to reorder tiles'"
@@ -1905,14 +1894,16 @@ function onPanelResizeUp(): void {
                 <span class="tile-name" :class="{ master: slot.tile.kind === 'single' && isMasterChannel(slot.tile.channel) }">
                   {{ tileLabel(slot.tile) }}
                 </span>
-                <button
+                <UiButton
                   v-if="groupedVisits"
                   class="expand-tile"
+                  variant="quiet"
+                  :icon="enlargedTile ? 'close' : 'expand'"
                   :title="enlargedTile ? 'Show all views' : 'Enlarge view'"
                   :aria-label="enlargedTile ? 'Show all views' : `Enlarge ${tileLabel(slot.tile)}`"
                   @click.stop="toggleEnlarged(slot.tile)"
                   @dblclick.stop
-                >{{ enlargedTile ? '↙' : '↗' }}</button>
+                />
               </div>
               <div class="tile-body">
                 <FrameView
@@ -2024,14 +2015,14 @@ function onPanelResizeUp(): void {
               <span class="panel-state" :class="{ off: !focusedDetail.enabled }">
                 {{ focusedDetail.enabled ? "enabled" : "disabled" }}
               </span>
-              <button
+              <UiButton
                 v-if="frameChannels.includes(focusedDetail.name)"
                 class="panel-export"
+                icon="file-export"
+                variant="quiet"
                 :title="file?.ffmpegAvailable ? 'Export this stream to video' : 'ffmpeg not found — install ffmpeg to enable video export'"
                 @click="openExportDialog(focusedDetail.name)"
-              >
-                <Icon :icon="faFileExport" /> Export…
-              </button>
+              >Export</UiButton>
             </div>
             <dl class="panel-rows">
               <div class="row"><dt>channel</dt><dd>{{ focusedDetail.name }}</dd></div>
@@ -2080,12 +2071,8 @@ function onPanelResizeUp(): void {
         @pointercancel="onDividerUp"
       >
         <div class="bar-group left" @pointerdown.stop>
-          <button class="play" @click="togglePlay" :title="playing ? 'Pause (Space)' : 'Play (Space)'" :aria-label="playing ? 'Pause' : 'Play'">
-            <Icon :icon="playing ? faPause : faPlay" />
-          </button>
-          <select :value="rate" @change="setRate" title="Playback rate">
-            <option v-for="r in RATES" :key="r" :value="r">{{ r }}×</option>
-          </select>
+          <UiButton :icon="playing ? 'pause' : 'play'" variant="quiet" :title="playing ? 'Pause (Space)' : 'Play (Space)'" :aria-label="playing ? 'Pause' : 'Play'" @click="togglePlay" />
+          <UiSelect :model-value="rate" title="Playback rate" label="Playback rate" :options="RATES.map(value => ({ value, label: `${value}×` }))" @update:model-value="setRate" />
         </div>
         <div class="bar-group center">
           <span class="timecode" title="Playhead · total (← → to step, Shift for 1 s)">
@@ -2093,18 +2080,11 @@ function onPanelResizeUp(): void {
           </span>
         </div>
         <div class="bar-group right" @pointerdown.stop>
-          <label v-if="hasPairs" class="threed-global" title="3D View — applies to every L/R pair">
-            <span>3D</span>
-            <select :value="threeD" @change="setThreeDMode">
-              <option v-for="m in THREE_D_MODES" :key="m" :value="m">{{ m }}</option>
-            </select>
-          </label>
-          <button class="bar-btn" :class="{ active: panelOpen }" @click="togglePanel" title="Toggle property panel">
-            <Icon :icon="faTableColumns" />
-          </button>
-          <button class="bar-btn" @click="toggleCollapse" :title="timelineCollapsed ? 'Show timeline' : 'Collapse timeline'">
-            <Icon :icon="timelineCollapsed ? faChevronUp : faChevronDown" />
-          </button>
+          <UiRow v-if="hasPairs" inline label="3D" title="3D View — applies to every L/R pair">
+            <UiSelect :model-value="threeD" label="3D view" :options="THREE_D_MODES.map(value => ({ value, label: value }))" @update:model-value="setThreeDMode" />
+          </UiRow>
+          <UiButton icon="inspector" variant="quiet" :pressed="panelOpen" title="Toggle property panel" aria-label="Property panel" @click="togglePanel" />
+          <UiButton :icon="timelineCollapsed ? 'chevron-up' : 'chevron-down'" variant="quiet" :title="timelineCollapsed ? 'Show timeline' : 'Collapse timeline'" :aria-label="timelineCollapsed ? 'Show timeline' : 'Collapse timeline'" @click="toggleCollapse" />
         </div>
       </div>
 
@@ -2229,27 +2209,13 @@ function onPanelResizeUp(): void {
       :three-d-mode="statsThreeDLabel"
     />
 
-    <!-- ===== confirm dialog (corrupt / mismatch) ===== -->
-    <div v-if="confirmReset" class="modal-scrim">
-      <div class="modal">
-        <template v-if="confirmReset.reason === 'corrupt'">
-          <h3>View layout unreadable</h3>
-          <p>The saved view state (<code>{{ basename }}.ui.json</code>) is corrupt. Reset it to a fresh auto-packed layout?</p>
-          <div class="modal-actions">
-            <button class="danger" @click="resetUiState">Reset</button>
-            <button @click="dismissConfirm">Not now</button>
-          </div>
-        </template>
-        <template v-else>
-          <h3>Streams changed</h3>
-          <p>This recording's streams differ from your saved layout. Reset to a fresh auto-packed layout, or keep and merge your layout?</p>
-          <div class="modal-actions">
-            <button class="danger" @click="resetUiState">Reset</button>
-            <button @click="keepLayout">Keep mine</button>
-          </div>
-        </template>
-      </div>
-    </div>
+    <UiDialog :title="confirmReset?.reason === 'corrupt' ? 'View layout unreadable' : 'Streams changed'" :open="!!confirmReset" @update:open="$event || leaveConfirm()">
+      <p>{{ confirmReset?.reason === "corrupt" ? `${basename}.ui.json is corrupt` : "The recording's streams differ from the saved layout" }}</p>
+      <template #actions>
+        <UiButton @click="leaveConfirm">{{ confirmReset?.reason === "corrupt" ? "Not now" : "Keep and merge" }}</UiButton>
+        <UiButton variant="danger" title="Reset to a fresh auto-packed layout" @click="resetUiState">Reset layout</UiButton>
+      </template>
+    </UiDialog>
   </div>
 
   <TitleBar title="Viewer" :subtitle="basename" @height="(h) => (titleBarHeight = h)">
@@ -2259,12 +2225,8 @@ function onPanelResizeUp(): void {
       @abort="abortExport"
       @clear="send({ type: 'export-clear-finished' })"
     />
-    <button v-if="file" class="icon-button" title="Reset UI state (re-run auto layout)" @click="resetUiState">
-      <Icon :icon="faArrowsRotate" />
-    </button>
-    <button v-if="file" class="icon-button"  :title="`Reveal in Finder · ${props.path}`" @click="openFolder">
-      <Icon :icon="faFolderOpen" />
-    </button>
+    <TitleBarButton v-if="file" icon="reset" title="Reset UI state (re-run auto layout)" @click="resetUiState" />
+    <TitleBarButton v-if="file" icon="folder" :title="`Reveal in Finder · ${props.path}`" @click="openFolder" />
   </TitleBar>
 
   <!-- Per-stream export dialog (spec 1–8). -->
@@ -2285,15 +2247,14 @@ function onPanelResizeUp(): void {
   />
 
   <!-- Abort-on-close confirm (spec 11). -->
-  <div v-if="confirmClose" class="modal-scrim">
-    <div class="modal">
-      <h3>Exports in progress</h3>
-      <p>This window has running video exports. Closing will abort them and delete the partial files. Close anyway?</p>
-      <div class="modal-actions">
-        <button class="danger" @click="confirmAbortAndClose">Abort &amp; close</button>
-        <button @click="cancelClose">Keep open</button>
-      </div>
-    </div>
+  <div class="ui-controls native-controls">
+    <UiDialog title="Exports in progress" :open="confirmClose" @update:open="$event || cancelClose()">
+      <p>Closing aborts them and deletes the partial files</p>
+      <template #actions>
+        <UiButton @click="cancelClose">Keep open</UiButton>
+        <UiButton variant="danger" @click="confirmAbortAndClose">Abort &amp; close</UiButton>
+      </template>
+    </UiDialog>
   </div>
 </template>
 
@@ -2314,9 +2275,9 @@ function onPanelResizeUp(): void {
 
 .notice {
   color: var(--text-faint);
-  font-size: 1.05em;
+  font-size: var(--fs-title);
   text-align: center;
-  padding: 2em;
+  padding: var(--sp-12);
   flex-grow: 1;
 }
 
@@ -2326,43 +2287,16 @@ function onPanelResizeUp(): void {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 1ch;
-  padding: 0.4rem 0.9rem;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-12);
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-strong);
   color: var(--warn);
   font-size: var(--fs-label);
   .msg { flex: 1; }
-  .dismiss {
-    background: transparent;
-    border: none;
-    color: var(--text-muted);
-    cursor: pointer;
-    border-radius: 0.3ch;
-    padding: 0 0.4ch;
-    &:hover { color: var(--text); background: var(--tint-2); }
-    &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  }
 }
 
-// no resting border — a faint fill reads as interactive; stronger on
-// hover. (This is a secondary action; the danger/primary buttons keep fill.)
-.panel-export {
-  margin-left: auto;
-  align-self: center;
-  background: transparent;
-  border: none;
-  color: var(--text-dim);
-  border-radius: 0.3ch;
-  padding: 0.15rem 0.6ch;
-  cursor: pointer;
-  font-size: var(--fs-label);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4ch;
-  &:hover { color: var(--text-bright); background: var(--tint-2); }
-  &:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-}
+.panel-export { margin-inline-start: auto; align-self: center; }
 
 // ---- preview area (tile strip + optional property panel) ----
 .preview-area {
@@ -2384,11 +2318,12 @@ function onPanelResizeUp(): void {
   .preview-head {
     display: flex;
     align-items: center;
-    gap: 1.2ch;
-    padding: 0.35em 1em;
+    gap: var(--sp-8);
+    block-size: var(--h-control);
+    padding: 0 var(--sp-8);
     border-bottom: 1px solid var(--tint-1);
     background: var(--bg-panel-alt);
-    font-size: 0.82em;
+    font-size: var(--fs-label);
     color: var(--text-muted);
     .count {
       color: var(--text-dim);
@@ -2396,21 +2331,14 @@ function onPanelResizeUp(): void {
     .hint {
       color: var(--warn);
       border: 1px solid #fa06;
-      border-radius: 3px;
-      padding: 0 0.5em;
+      border-radius: var(--radius);
+      padding: 0 var(--sp-6);
     }
     .head-controls {
       margin-left: auto;
       display: flex;
       align-items: center;
-      gap: 1.4ch;
-    }
-    .proj-toggle {
-      display: flex;
-      align-items: center;
-      gap: 0.5ch;
-      color: var(--text-faint);
-      cursor: pointer;
+      gap: var(--sp-8);
     }
   }
 
@@ -2446,7 +2374,7 @@ function onPanelResizeUp(): void {
     display: flex;
     flex-direction: row;
     width: 100%;
-    padding: 0.5em;
+    padding: var(--sp-6);
     // the tiles row ALWAYS fills 100% and never scrolls — widths are
     // flex-grow fractions, dividers carve the pairs.
     overflow: hidden;
@@ -2455,10 +2383,10 @@ function onPanelResizeUp(): void {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       grid-auto-rows: minmax(0, 1fr);
-      gap: 0.5em;
+      gap: var(--sp-6);
       &.enlarged { grid-template-columns: minmax(0, 1fr); }
-      .tile-head { padding-right: 3ch; }
-      :deep(.title) { font-size: 0.72em; }
+      .tile-head { padding-right: var(--sp-12); }
+      :deep(.title) { font-size: var(--fs-label); }
     }
     // While a tile reorder is in progress, the grabbed header reads as grabbing.
     &.reordering .tile.dragging {
@@ -2470,24 +2398,15 @@ function onPanelResizeUp(): void {
     }
   }
 
-  .expand-tile {
-    margin-left: 0.25ch;
-    padding: 0 0.35em;
-    border: 0;
-    border-radius: 3px;
-    background: transparent;
-    color: var(--text-dim);
-    cursor: pointer;
-    &:hover, &:focus-visible { background: var(--tint-2); color: var(--text-bright); }
-  }
+  .expand-tile { margin-inline-start: auto; }
 
   // Divider handle between two adjacent tiles: a few px, faint at
   // rest per the borderless idiom, accent + grab cursor on hover/drag.
   .tile-divider {
     flex: 0 0 6px;
     align-self: stretch;
-    margin: 0.2em 0;
-    border-radius: 3px;
+    margin: var(--sp-2) 0;
+    border-radius: var(--radius);
     cursor: col-resize;
     touch-action: none;
     background: var(--tint-1);
@@ -2505,7 +2424,7 @@ function onPanelResizeUp(): void {
   .tile-drop-indicator {
     flex: 0 0 2px;
     align-self: stretch;
-    margin: 0.2em 0;
+    margin: var(--sp-2) 0;
     background: var(--accent-bright);
     border-radius: 1px;
   }
@@ -2521,7 +2440,7 @@ function onPanelResizeUp(): void {
     // Borderless at rest: a faint track-hue outline
     // that RAISES on highlight/focus rather than a loud constant border.
     border: 1px solid transparent;
-    border-radius: 4px;
+    border-radius: var(--radius);
     overflow: hidden;
     outline: none;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--track-color, var(--tint-2)) 22%, transparent);
@@ -2545,9 +2464,11 @@ function onPanelResizeUp(): void {
     .tile-head {
       display: flex;
       align-items: center;
-      gap: 0.5ch;
-      padding: 0.2em 0.6em;
-      font-size: 0.78em;
+      gap: var(--sp-4);
+      flex: none;
+      block-size: var(--h-caption);
+      padding: 0 var(--sp-8);
+      font-size: var(--fs-label);
       color: var(--text-dim);
       background: var(--bg-panel-alt);
       border-bottom: 1px solid var(--tint-1);
@@ -2556,9 +2477,9 @@ function onPanelResizeUp(): void {
       // Track-hue chip: a small color swatch keyed to the lane hue.
       .chip {
         flex: 0 0 auto;
-        width: 0.7ch;
-        height: 0.7ch;
-        border-radius: 2px;
+        width: 6px;
+        height: 6px;
+        border-radius: var(--radius);
         background: var(--track-color, transparent);
       }
       .tile-tag {
@@ -2593,9 +2514,9 @@ function onPanelResizeUp(): void {
     }
     .tile-placeholder {
       color: var(--text-disabled);
-      font-size: 0.85em;
+      font-size: var(--fs-label);
       text-align: center;
-      padding: 0 0.6em;
+      padding: 0 var(--sp-8);
     }
   }
 }
@@ -2608,18 +2529,18 @@ function onPanelResizeUp(): void {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  padding: 0.6em 0.9em 0.9em;
+  padding: var(--sp-8);
   background: var(--bg-panel-alt);
   border-left: 1px solid var(--tint-2);
   color: var(--text-dim);
-  font-size: 0.82em;
+  font-size: var(--fs-label);
 
   // Left-edge resize handle (wider than its 1px seam so it's easy to grab).
   .panel-resize {
     position: absolute;
     top: 0;
     bottom: 0;
-    left: -3px;
+    left: calc(-1 * var(--sp-4));
     width: 8px;
     cursor: col-resize;
     z-index: 2;
@@ -2630,7 +2551,7 @@ function onPanelResizeUp(): void {
 
   .panel-empty {
     margin: auto;
-    padding: 2em 1em;
+    padding: var(--sp-12) var(--sp-12);
     text-align: center;
     color: var(--text-disabled);
   }
@@ -2638,9 +2559,9 @@ function onPanelResizeUp(): void {
   .panel-head {
     display: flex;
     align-items: baseline;
-    gap: 0.8ch;
-    padding-bottom: 0.4em;
-    margin-bottom: 0.5em;
+    gap: var(--sp-6);
+    padding-bottom: var(--sp-4);
+    margin-bottom: var(--sp-6);
     border-bottom: 1px solid var(--tint-1);
     .panel-name {
       color: var(--text-bright);
@@ -2663,16 +2584,16 @@ function onPanelResizeUp(): void {
     margin: 0;
     display: grid;
     grid-template-columns: max-content 1fr;
-    column-gap: 1.2ch;
-    row-gap: 0.16em;
+    column-gap: var(--sp-8);
+    row-gap: var(--sp-2);
 
     .group {
       grid-column: 1 / -1;
-      margin-top: 0.7em;
-      padding-top: 0.3em;
+      margin-top: var(--sp-8);
+      padding-top: var(--sp-4);
       border-top: 1px solid var(--tint-1);
       color: var(--text-faint);
-      font-size: 0.9em;
+      font-size: var(--fs-label);
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
@@ -2705,8 +2626,8 @@ function onPanelResizeUp(): void {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 1ch;
-  padding: 0.4em 1em;
+  gap: var(--sp-6);
+  padding: var(--sp-2) var(--sp-8);
   background: var(--bg-app);
   border-top: 1px solid var(--tint-2);
   border-bottom: 1px solid var(--tint-1);
@@ -2720,7 +2641,7 @@ function onPanelResizeUp(): void {
   .bar-group {
     display: flex;
     align-items: center;
-    gap: 1ch;
+    gap: var(--sp-6);
     cursor: default; // the islands aren't drag handles
     &.left {
       flex: 1 1 0;
@@ -2751,76 +2672,6 @@ function onPanelResizeUp(): void {
     }
   }
 
-  // inline controls carry NO resting border/outline — a
-  // faint element background reads as the interactive surface, darker on hover,
-  // stronger while active. :focus-visible outlines stay for a11y.
-  .play {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    color: var(--text-strong);
-    border: none;
-    border-radius: 4px;
-    padding: 0.3em 0;
-    width: 2.6em;
-    cursor: pointer;
-    &:hover {
-      background: var(--tint-2);
-    }
-    &:active {
-      background: var(--tint-4);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-  }
-  select {
-    background: transparent;
-    color: var(--text-dim);
-    border: none;
-    border-radius: 3px;
-    padding: 0.15em 0.3ch;
-    cursor: pointer;
-    &:hover {
-      background: var(--tint-2);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-  }
-  .threed-global {
-    display: flex;
-    align-items: center;
-    gap: 0.6ch;
-    color: var(--text-faint);
-    font-size: 0.85em;
-  }
-  .bar-btn {
-    background: transparent;
-    color: var(--text-strong);
-    border: none;
-    border-radius: 4px;
-    padding: 0.3em 0.55em;
-    cursor: pointer;
-    &:hover {
-      background: var(--tint-2);
-    }
-    &:active {
-      background: var(--tint-4);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-    // Active (panel open) — accent color + a faint fill; no border.
-    &.active {
-      color: var(--accent-bright);
-      background: var(--tint-3);
-    }
-  }
 }
 
 // ---- timeline panel ----
@@ -2828,7 +2679,9 @@ function onPanelResizeUp(): void {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  flex-grow: 1;
+  /* No taller than its tracks: the pictures get the rest. */
+  flex: 10000 1 0;
+  max-block-size: max-content;
   background: var(--bg-chrome);
 
   .tracks {
@@ -2837,7 +2690,7 @@ function onPanelResizeUp(): void {
     overflow-y: auto;
     overflow-x: hidden;
     // Top padding reserves the ruler strip's height.
-    padding: 1.5em 0 0.4em;
+    padding: calc(var(--h-row) + var(--sp-2)) 0 var(--sp-4);
     min-height: 0;
 
     // Bleed strips: dimmed hatched areas outside [0,duration]. They
@@ -2868,7 +2721,7 @@ function onPanelResizeUp(): void {
       top: 0;
       left: 0;
       right: 0;
-      height: 1.5em;
+      height: var(--h-row);
       z-index: 4;
       cursor: ew-resize;
       border-bottom: 1px solid var(--tint-1);
@@ -2884,9 +2737,9 @@ function onPanelResizeUp(): void {
         }
         .tick-label {
           position: absolute;
-          left: 0.3ch;
-          top: 0.1em;
-          font-size: 0.62em;
+          left: var(--sp-2);
+          line-height: var(--h-row);
+          font-size: var(--fs-label);
           color: var(--text-faint);
           font-family: var(--font-mono);
           white-space: nowrap;
@@ -2899,8 +2752,8 @@ function onPanelResizeUp(): void {
     // block drag hovers a lane boundary. SNAP: instant.
     .lane-insert {
       height: 3px;
-      margin: 0 0.6em;
-      border-radius: 2px;
+      margin: 0 var(--sp-8);
+      border-radius: var(--radius);
       background: var(--accent-bright);
       position: relative;
       z-index: 3;
@@ -2959,13 +2812,13 @@ function onPanelResizeUp(): void {
     }
 
     &[data-visit-tracks] .lane {
-      height: 1.35em;
+      height: var(--h-table-row);
     }
 
     .lane {
       position: relative;
-      height: 2.4em;
-      margin: 0.3em 0;
+      height: var(--h-control);
+      margin: var(--sp-2) 0;
       background: #ffffff06;
       overflow: hidden;
 
@@ -2975,17 +2828,19 @@ function onPanelResizeUp(): void {
       &.drop-ok { background: #0af2; }
       &.drop-bad { background: #f552; }
       &.new-row {
-        height: 1.8em;
+        height: var(--h-row);
         border: 1px dashed var(--tint-1);
-        border-radius: 4px;
+        border-radius: var(--radius);
         opacity: 0.6;
       }
       .lane-tag {
         position: absolute;
-        left: 0.6ch;
-        top: 0.2em;
-        font-size: 0.68em;
-        color: var(--track-color, var(--text-disabled));
+        z-index: 2;
+        inset-block: 0;
+        right: var(--sp-6);
+        align-content: center;
+        font-size: var(--fs-label);
+        color: color-mix(in srgb, var(--track-color, var(--text-disabled)), white 55%);
         pointer-events: none;
       }
     }
@@ -2994,10 +2849,10 @@ function onPanelResizeUp(): void {
       position: absolute;
       inset-block: 0;
       min-width: 2px;
-      border-radius: 4px;
+      border-radius: var(--radius);
       background-color: color-mix(in srgb, var(--block-color) 48%, #1c2740);
       color: #fff;
-      font-size: 0.8em;
+      font-size: var(--fs-label);
       opacity: 0.68;
       overflow: hidden;
       cursor: grab;
@@ -3005,8 +2860,8 @@ function onPanelResizeUp(): void {
       display: flex;
       align-items: center;
 
-      .pair-top & { border-radius: 4px 4px 1px 1px; }
-      .pair-bottom & { border-radius: 1px 1px 4px 4px; }
+      .pair-top & { border-radius: var(--radius) var(--radius) 1px 1px; }
+      .pair-bottom & { border-radius: 1px 1px var(--radius) var(--radius); }
 
       .frame-marks {
         position: absolute;
@@ -3041,7 +2896,7 @@ function onPanelResizeUp(): void {
         z-index: 6;
       }
       .block-name {
-        margin-inline: 0.65ch;
+        margin-inline: var(--sp-4);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -3050,83 +2905,5 @@ function onPanelResizeUp(): void {
   }
 }
 
-// ---- modal ----
-.modal-scrim {
-  position: fixed;
-  inset: 0;
-  background: #000a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  .modal {
-    background: var(--bg-panel-alt);
-    border: 1px solid var(--tint-3);
-    border-radius: 8px;
-    padding: 1.2em 1.4em;
-    max-width: 34ch;
-    color: var(--text-strong);
-    h3 {
-      margin: 0 0 0.6em;
-      color: var(--text);
-    }
-    p {
-      margin: 0 0 1em;
-      font-size: 0.9em;
-      color: var(--text-dim);
-      line-height: 1.4;
-    }
-    code {
-      color: #9cf;
-      font-size: 0.85em;
-    }
-    .modal-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 1ch;
-      // SECONDARY buttons are borderless (faint fill on hover); the
-      // PRIMARY/destructive action keeps emphasis via a solid fill, not a border.
-      button {
-        background: transparent;
-        color: var(--text-strong);
-        border: none;
-        border-radius: 4px;
-        padding: 0.35em 1.1em;
-        cursor: pointer;
-        &:hover {
-          background: var(--tint-2);
-        }
-        &:focus-visible {
-          outline: 2px solid var(--accent);
-          outline-offset: 1px;
-        }
-        &.danger {
-          background: var(--danger);
-          color: #fff;
-          &:hover {
-            background: var(--danger-strong);
-          }
-        }
-      }
-    }
-  }
-}
-
-// ---- title-bar buttons (icon-only) ----
-// Mirrors AppWindow.vue's `.icon-button` so viewer chrome matches the app.
-.icon-button {
-  background: none;
-  border: none;
-  padding: 0.4em;
-  margin: 0 0 0 0.2ch;
-  cursor: pointer;
-  color: inherit;
-  border-radius: 4px;
-  outline: 1px solid transparent;
-  // SNAP: no transition on the control path.
-  &:not(:disabled):hover {
-    background: var(--tint-1);
-    outline: 1px solid var(--border-muted);
-  }
-}
+p { margin: 0; color: var(--text-dim); }
 </style>
