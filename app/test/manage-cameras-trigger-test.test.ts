@@ -69,7 +69,7 @@ it("waits for the frame of a long exposure", async () => {
 
 it.each([
   ["dropped by the planner", { status: "Late", triggerNs: null }, "not-fired", ["warning: A hardware leg: no pulse (Late)"]],
-  ["never heard of", null, "not-fired", []],
+  ["never heard of", null, "no-record", ["warning: A hardware leg: no record of the pulse"]],
   ["fired without a strobe", { status: "Timeout", triggerNs: 1n }, "fail", []],
 ] as const)("blames the wiring only for a pulse the controller fired: one %s", async (_what, record, hw, said) => {
   const { verdict, log } = await test({ hardware: { enable: async () => {}, fire: (_pulse, told) => { if (record) told(record); } } });

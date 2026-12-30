@@ -457,7 +457,8 @@ exposure cannot false-fail. A dead probe row (producer parked) verdicts
 (reset on idle; the command holds a server-side in-flight latch); a software fail
 indicts the camera/stream path, a software-pass + hardware-fail isolates the trigger
 wiring — the same fault the passive gate trips at engage. It blames the wiring only when the pulse's
-own exposure record says that the controller fired it (`triggerNs`); otherwise the verdict is `"not-fired"`. The hardware leg proves the
+own exposure record says that the controller fired it (`triggerNs`); otherwise the verdict is `"not-fired"`,
+or `"no-record"` when no record came. The hardware leg proves the
 trigger INPUT chain only (MCU→Line3→exposure→frame); the strobe RETURN line
 (Line2→MCU) is only proven by a live trigger-sync engage (strobe edges in the
 exposure records).

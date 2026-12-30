@@ -106,13 +106,14 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
   else if (hardware) {
     // Cover the exposure with a 5 ms floor for a clean rising edge.
     const pulseUs = Math.round(Math.max(exposureUs, 5000));
-    let record = null as PulseRecord | null;
-    verdict.hw = await leg("hardware", hardware.enable,
-      () => hardware.fire({ pulseUs, atNs: hostNowNs() + PULSE_LEAD_NS }, told => { record = told; }),
-      () => record?.triggerNs === null);
+    let asked = false, record = null as PulseRecord | null;
+    verdict.hw = await leg("hardware", hardware.enable, () => {
+      hardware.fire({ pulseUs, atNs: hostNowNs() + PULSE_LEAD_NS }, told => { record = told; });
+      asked = true;
+    }, () => record?.triggerNs === null);
     if (verdict.hw === "fail" && (record?.triggerNs ?? null) === null) {
-      verdict.hw = "not-fired";
-      if (record) report(`${serial} hardware leg: no pulse (${record.status})`, "warning");
+      verdict.hw = asked && !record ? "no-record" : "not-fired";
+      if (asked) report(`${serial} hardware leg: ${record ? `no pulse (${record.status})` : "no record of the pulse"}`, "warning");
     }
   }
   return verdict;
