@@ -71,7 +71,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|vergence-pictures|target-detector|stream-graph|stream-lifetime|motion-virtual|motion-units|exposure-join)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|vergence-pictures|target-detector|ref-count|stream-graph|stream-lifetime|motion-virtual|motion-units|exposure-join)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -168,6 +168,10 @@ foreach(TEST_NAME stream-graph stream-lifetime)
 endforeach()
 # Its threads race for the processor: a second alone, minutes beside other tests.
 set_tests_properties(stream-lifetime PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(ref-count ref-count.cpp ${CORE_DIR}/lib/utils/debug.cpp)
+target_include_directories(ref-count PRIVATE ${CORE_DIR}/include ${CORE_DIR}/lib)
+add_test(NAME ref-count COMMAND ref-count)
 
 find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking)
 if(OpenCV_FOUND)
