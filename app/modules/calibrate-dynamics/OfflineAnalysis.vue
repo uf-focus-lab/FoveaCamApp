@@ -287,12 +287,12 @@ function download(data: unknown, name: string) {
         </div>
         <div class="controls">
           <label>Threshold<UiNumberField v-model="threshold" label="Detection threshold" :min="0.1" :max="99" :digits="1" :step="1" unit="%" /></label>
-          <label>Image axis<UiSegmented :model-value="settings.axis" label="Image axis" :options="axes"
+          <label>Image axis<UiSegmented :model-value="settings.axis" wide label="Image axis" :options="axes"
             @update:model-value="$event && (settings.axis = $event)" /></label>
-          <label>Reverse<UiToggle v-model="settings.reverse" label="Decreasing image coordinate" title="Order by decreasing image coordinate" /></label>
+          <label class="reverse">Reverse<UiToggle v-model="settings.reverse" label="Decreasing image coordinate" title="Order by decreasing image coordinate" /></label>
           <label>PWM<UiNumberField v-model="settings.hz" label="Pulse frequency" :min="1" :max="100000" :digits="1" :step="10" unit="Hz" /></label>
           <label>Duty<UiNumberField v-model="settings.dutyPct" label="Pulse duty" :min="0.01" :max="100" :digits="2" :step="0.1" unit="%" /></label>
-          <label>Drive axis<UiSegmented :model-value="settings.voltageAxis" label="Drive axis" :options="axes"
+          <label>Drive axis<UiSegmented :model-value="settings.voltageAxis" wide label="Drive axis" :options="axes"
             @update:model-value="$event && (settings.voltageAxis = $event)" /></label>
           <div class="row reference">
             <strong>Indexed PWM</strong>
@@ -344,22 +344,22 @@ function download(data: unknown, name: string) {
 </template>
 
 <style scoped>
-.dynamics { display: grid; align-content: start; gap: 12px; width: 100%; min-height: 100%; padding: 14px 18px;
-  color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
-.row { display: flex; align-items: center; gap: 10px; }
+.dynamics { display: grid; align-content: start; gap: var(--sp-8); box-sizing: border-box; width: 100%; min-height: 100%; padding: var(--sp-8);
+  color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
+.row { display: flex; align-items: center; gap: var(--sp-8); }
 .push { margin-left: auto; }
-.response { border-bottom: 1px solid var(--border-strong); padding-bottom: 10px; }
-.response table { width: 100%; margin-top: 6px; text-align: right; }
+.response { border-bottom: 1px solid var(--border-strong); padding-bottom: var(--sp-8); }
+.response table { width: 100%; margin-top: var(--sp-6); text-align: right; }
 .response th { color: var(--text-muted); font-weight: normal; }
 .response th:first-child { text-align: left; }
-.toolbar { flex-wrap: wrap; border-bottom: 1px solid var(--border-strong); padding-bottom: 12px; }
-.source { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 90px; }
+.toolbar { flex-wrap: wrap; border-bottom: 1px solid var(--border-strong); padding-bottom: var(--sp-8); }
+.source { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: var(--w-label); }
 .synthetic { color: var(--warn); }
-.visits { gap: 4px; }
-.exposure { max-width: 230px; }
-.workspace { display: grid; grid-template-columns: minmax(440px, 1.15fr) minmax(370px, 1fr); gap: 18px; }
+.visits { gap: var(--sp-4); }
+.exposure { max-width: var(--w-slider); }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: var(--sp-8); }
 .capture { display: flex; flex-direction: column; min-width: 0; }
-.caption { height: 26px; }
+.caption { height: var(--h-caption); }
 .caption span, .footer, .readout, .image { color: var(--text-muted); }
 .image { display: grid; place-items: center; flex: 1 0 215px; background: var(--bg-canvas); container-type: size; }
 .plane { position: relative; width: min(100cqw, calc(100cqh * var(--ratio))); aspect-ratio: var(--ratio); }
@@ -368,20 +368,21 @@ circle { fill: none; stroke: var(--role-l); stroke-opacity: .52; vector-effect: 
 circle.invalid { stroke: var(--danger-text); }
 circle.active { stroke: var(--warn); stroke-width: 2; stroke-opacity: 1; }
 .hit { pointer-events: all; cursor: crosshair; stroke: transparent; }
-.readout { height: 40px; gap: 7px; }
-.readout input { min-width: 40px; flex: 1; accent-color: var(--accent-bright); }
+.readout { height: calc(var(--h-control) + var(--sp-8)); gap: var(--sp-6); }
+.readout input { min-width: var(--w-short); flex: 1; accent-color: var(--accent-bright); }
 .readout output { text-align: right; min-width: 7ch; }
 .readout output:nth-last-child(2) { min-width: 18ch; }
-.controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 15px; min-height: 184px; align-content: start; }
-.controls label { display: grid; gap: 4px; justify-items: start; color: var(--text-muted); }
-.controls .number, .controls .ui-segmented { width: 100%; color: var(--text-strong); }
-.controls :deep(.ui-segmented button) { flex: 1; }
-.reference { grid-column: 1 / -1; border-top: 1px solid var(--border-strong); padding-top: 9px; }
-.analysis { min-width: 0; min-height: max(510px, calc(100vh - 139px)); display: grid; grid-template-rows: auto repeat(3, 1fr) 24px;
-  gap: 12px; padding-left: 18px; border-left: 1px solid var(--border-strong); }
-.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; color: var(--text-muted); }
-.summary strong { display: block; padding-top: 4px; color: var(--text); font-size: 16px; }
-.summary small { font-size: 11px; font-weight: 400; color: var(--text-muted); }
+.controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-8); min-height: calc(5 * var(--h-control) + 3 * var(--h-table-row) + var(--sp-8)); align-content: start; }
+.controls label { display: grid; gap: var(--sp-2); justify-items: start; color: var(--text-muted); }
+.controls label > * { width: 100%; color: var(--text-strong); }
+.controls .reverse > * { width: auto; }
+.reference { grid-column: 1 / -1; border-top: 1px solid var(--border-strong); padding-top: var(--sp-8); }
+/* The page less the bar of modes, the toolbar and the gaps around them. */
+.analysis { min-width: 0; min-height: calc(var(--page-height) - 2 * var(--h-control) - 2 * var(--sp-6) - 4 * var(--sp-8) - 2px); display: grid; grid-template-rows: auto repeat(3, 1fr) var(--h-control);
+  gap: var(--sp-8); padding-left: var(--sp-8); border-left: 1px solid var(--border-strong); }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-8); color: var(--text-muted); }
+.summary strong { display: block; padding-top: var(--sp-4); color: var(--text); font-size: var(--fs-title); }
+.summary small { font-size: var(--fs-label); font-weight: 400; color: var(--text-muted); }
 [role="alert"] { color: var(--danger-text); margin: 0; }
 @media (max-width: 870px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }

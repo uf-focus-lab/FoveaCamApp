@@ -191,16 +191,16 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 
 <style scoped>
 .frozen > figure { opacity: .45; }
-.aim { display: grid; gap: 24px; height: 100%; min-height: 0; }
+.aim { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
 figure + figure { position: relative; }
-figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--sp-6); }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */
-.readouts { display: flex; gap: 10px; margin-left: auto; min-width: 0; overflow: hidden; }
+.readouts { display: flex; gap: var(--sp-8); margin-left: auto; min-width: 0; overflow: hidden; }
 .pose, .readout { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pose.short { color: var(--warn); }
 .reason.warn { color: var(--warn); }
@@ -215,7 +215,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .reach.R path { stroke-dashoffset: 5; }
 .reach.R.small path { stroke-dashoffset: 3; }
 .reach text { stroke: none; font-weight: 600; paint-order: stroke; }
-.needs { display: flex; gap: 6px; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.needs { display: flex; gap: var(--sp-6); flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .needs .over { color: var(--danger-text); }
 .spot.out { stroke: var(--danger); }
 .overlay { pointer-events: none; fill: none; }
@@ -232,6 +232,6 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .brightest { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 3 3; }
 .edge { stroke: var(--danger); stroke-width: 4px; }
 /* Two lines kept for every tile: a long reason wraps instead of cutting. */
-.reason { margin: 0; height: 2.6em; line-height: 1.3em; color: var(--danger-text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+.reason { margin: 0; height: calc(2 * var(--h-table-row)); line-height: var(--h-table-row); color: var(--danger-text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; }
 </style>

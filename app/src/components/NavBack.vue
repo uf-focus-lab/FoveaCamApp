@@ -28,18 +28,11 @@ const size = new ElementSize(bar);
     top: 0;
     left: 0;
     right: 0;
-    height: 3em;
-    background-color: var(--bg-app);
-    justify-content: flex-start;
+    block-size: calc(var(--h-control) + 2 * var(--sp-4));
     align-items: center;
+    gap: var(--sp-8);
+    padding-inline-end: var(--sp-8);
+    background-color: var(--bg-app);
     border-bottom: 1px solid var(--border-muted);
-    & > :deep(*) {
-        margin: 0.5em 1em;
-    }
-    & > .nav-back-button {
-        height: 100%;
-        inline-size: 3em;
-        margin: 0;
-    }
 }
 </style>

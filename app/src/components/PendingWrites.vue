@@ -17,7 +17,7 @@ defineProps<{ count: number }>();
 .pending-writes {
   display: inline-flex;
   align-items: center;
-  gap: 0.4ch;
+  gap: var(--sp-4);
   min-inline-size: 3ch;
   font-size: var(--fs-label);
   font-weight: 400;

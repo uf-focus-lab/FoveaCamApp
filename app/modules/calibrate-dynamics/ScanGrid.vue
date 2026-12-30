@@ -82,27 +82,27 @@ const AXIS_LABEL_CH = 10;
 
 <style scoped>
 .scan { height: 100%; min-height: 0; container-type: size; }
-.grid { display: grid; gap: 4px; align-items: stretch; height: 100%; min-height: 0; }
+.grid { display: grid; gap: var(--sp-4); align-items: stretch; height: 100%; min-height: 0; }
 .hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.axis { display: inline-flex; align-items: center; gap: 3px; padding-right: 4px; align-self: center; }
-.issue { display: inline-flex; align-items: center; gap: 2px; color: var(--warn); font-size: var(--fs-xs); }
+.axis { display: inline-flex; align-items: center; gap: var(--sp-4); padding-right: var(--sp-4); align-self: center; }
+.issue { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--warn); font-size: var(--fs-xs); }
 .issue.hidden { visibility: hidden; }
 .measure { inline-size: 4ch; font-variant-numeric: tabular-nums; }
 .grid.square { height: auto; align-content: start; justify-content: center; }
-.cell { position: relative; padding: 0; min-height: 0; min-width: 0; border: 0; border-radius: 3px; background: var(--bg-canvas);
+.cell { position: relative; padding: 0; min-height: 0; min-width: 0; border: 0; border-radius: var(--radius); background: var(--bg-canvas);
   box-shadow: inset 0 0 0 1.5px var(--border); cursor: default; overflow: hidden; }
 .cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }
 @keyframes pulse { to { box-shadow: inset 0 0 0 3px var(--accent-bright); } }
 @media (prefers-reduced-motion: reduce) { .cell.running { animation: none; box-shadow: inset 0 0 0 3px var(--accent-bright); } }
-.badge { position: absolute; top: 3px; right: 3px; padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
+.badge { position: absolute; top: var(--sp-4); right: var(--sp-4); padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
 .cell.good { box-shadow: inset 0 0 0 1.5px var(--ok); }
 .cell.rejected { box-shadow: none; outline: 2px dashed var(--danger); outline-offset: -2px; }
 .cell.flashes { box-shadow: none; outline: 1.5px dotted var(--ok); outline-offset: -1.5px; }
 .cell:not(:disabled) { cursor: pointer; }
 .cell:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--danger), 0 0 0 2px var(--tint-4); }
-.thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none;
+.thumb { position: absolute !important; inset: var(--sp-2); margin: 0 !important; height: auto !important; pointer-events: none;
   background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
-.reason { position: absolute; inset: auto 0 0; padding: 1px 2px; background: var(--danger-bg); color: var(--danger-text);
+.reason { position: absolute; inset: auto 0 0; padding: 1px var(--sp-2); background: var(--danger-bg); color: var(--danger-text);
   font-size: var(--fs-xs); text-align: center; white-space: nowrap; }
 </style>

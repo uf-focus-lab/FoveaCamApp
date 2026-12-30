@@ -366,8 +366,8 @@ async function reseed() {
           </label>
           <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
             :hops="status.hops" :running="running" />
-          <UiButton icon="plus" aria-label="Add target" title="Add target" :disabled="!canAdd" @click="add()">Add</UiButton>
-          <UiButton icon="reset" aria-label="Reset targets" title="Restore the default target" @click="reset">Reset</UiButton>
+          <UiButton class="labelled" icon="plus" aria-label="Add target" title="Add target" :disabled="!canAdd" @click="add()">Add</UiButton>
+          <UiButton class="labelled" icon="reset" aria-label="Reset targets" title="Restore the default target" @click="reset">Reset</UiButton>
         </div>
         <div ref="list" class="targets">
           <div v-for="(row, i) in rows" :key="row.id" class="tile"
@@ -390,7 +390,7 @@ async function reseed() {
               </span>
             </button>
             <span v-if="autoSelect && targets[i].autoSelected" class="close managed" title="Automatically selected">Auto</span>
-            <UiButton v-else class="close" icon="close" variant="quiet" :aria-label="'Remove target ' + row.number"
+            <UiButton v-else class="close ui-small" icon="close" variant="quiet" :aria-label="'Remove target ' + row.number"
               title="Remove target" @click="remove(i)" />
           </div>
         </div>
@@ -415,10 +415,10 @@ async function reseed() {
         </span>
         </span>
         <template v-if="current">
-          <strong>Target <b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
+          <strong><span class="word">Target </span><b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
           <span v-if="current.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
           <div class="assignment-controls">
-            <UiSegmented label="Fovea assignment" :options="assignmentOptions" :model-value="assignment(current)"
+            <UiSegmented wide label="Fovea assignment" :options="assignmentOptions" :model-value="assignment(current)"
               @update:model-value="selectAssignment" />
             <label class="assignment-auto" title="Let the tour choose the fovea for this target">
               Auto <UiToggle label="Automatic mono fovea assignment" title="Let the tour choose the fovea for this target" :model-value="isAutoMono(current)"
@@ -436,7 +436,7 @@ async function reseed() {
           <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region"
             :refusal="status.faults[current.id]" :hop="running ? status.hops?.[current.id] : undefined" :settling="rows[selected].pending || rows[selected].steering">
             <template #tracking>
-              <UiSegmented v-if="current.location.kind === 'track'" label="Tracking kernel" class="kernels"
+              <UiSegmented v-if="current.location.kind === 'track'" wide label="Tracking kernel"
                 :options="kernels" :model-value="current.location.kernel ?? 'auto'" @update:model-value="setKernel" />
               <div v-if="seed" class="info">
                 <span>{{ seed.width }} × {{ seed.height }} px</span>
@@ -456,15 +456,14 @@ async function reseed() {
 </template>
 
 <style scoped>
-.desk { background: var(--bg-panel-alt); color: var(--text-strong); font-size: 13px;
-  height: 100%; min-height: 440px; display: flex; container: desk / size; }
+.desk { --header: calc(var(--h-control) + var(--sp-8)); background: var(--bg-panel-alt); color: var(--text-strong); font-size: var(--fs-title);
+  height: 100%; min-height: calc(2 * var(--w-decoder)); display: flex; container: desk / size; }
 .scene {
-  --header: 43px;
-  --gutter: 14px;
-  --footer: 12px;
-  --roster-scrollbar: 8px;
-  --actions: 44px;
-  --tile-width: 140px;
+  --gutter: var(--sp-8);
+  --footer: var(--sp-8);
+  --roster-scrollbar: var(--sp-8);
+  --actions: calc(var(--h-control) + var(--sp-8));
+  --tile-width: var(--w-slider-min);
   --tile-height: calc(var(--tile-width) * 3 / 4);
   --frame-height: calc(100cqh - var(--header) - var(--footer));
   --row-width: min(100%, (var(--frame-height) - var(--actions) - var(--tile-height) - var(--roster-scrollbar)) * var(--frame-ratio) + 2 * var(--gutter));
@@ -476,24 +475,23 @@ async function reseed() {
 .roster { container: roster / inline-size; display: flex; flex-direction: column; min-height: 0; padding-bottom: var(--footer); }
 .connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
   fill: none; stroke-width: 1.5; stroke-linejoin: round; filter: drop-shadow(0 1px 1px #000a); }
-.path-toggle { flex: none; margin-left: 5px; width: 32px; padding-inline: 0; }
-.path-toggle :deep(.button-label) { display: flex; align-items: center; gap: 2px; }
+.path-toggle { flex: none; margin-left: var(--sp-4); width: var(--w-short); padding-inline: 0; }
+.path-toggle :deep(.button-label) { display: flex; align-items: center; gap: var(--sp-2); }
 .path-toggle svg { width: 14px; fill: none; stroke: var(--trace); stroke-width: 1.6; stroke-linecap: round; }
 .path-toggle:is(:hover, [aria-pressed="true"]) { color: var(--trace); border-color: var(--trace);
   background: color-mix(in srgb, var(--trace) 12%, var(--bg-app)); }
-.gallery { order: -1; margin-right: 8px; flex: none; }
-.loop-rate { flex: none; margin-left: 12px; color: var(--text-muted); font-size: 11px; }
-.loop-rate { margin-right: 8px; }
-.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 11px var(--font-mono); }
-.target-actions, .config-title, .recovery, .info { display: flex; align-items: center; gap: 6px; }
+.gallery { order: -1; margin-right: var(--sp-8); flex: none; }
+.loop-rate { flex: none; margin-left: var(--sp-12); color: var(--text-muted); font-size: var(--fs-label); }
+.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 var(--fs-label) var(--font-mono); }
+.target-actions, .config-title, .recovery, .info { display: flex; align-items: center; gap: var(--sp-6); }
 .target-actions { height: var(--actions); flex-shrink: 0; }
-.target-actions strong { font-size: 14px; }
+.target-actions strong { font-size: var(--fs-title); }
 .target-actions > * { position: relative; z-index: 1; }
-.auto-order { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }
+.auto-order { display: flex; align-items: center; gap: var(--sp-6); white-space: nowrap; font-size: var(--fs-body); }
 .count { margin-right: auto; color: var(--text-muted); }
 .targets { display: grid; grid-auto-flow: column; grid-auto-columns: min(var(--tile-width), 100%);
-  gap: 6px; overflow: auto; align-content: start; min-height: var(--tile-height); scrollbar-width: thin; }
-.tile { position: relative; min-width: 0; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden;
+  gap: var(--sp-6); overflow: auto; align-content: start; min-height: var(--tile-height); scrollbar-width: thin; }
+.tile { position: relative; min-width: 0; aspect-ratio: 4 / 3; border-radius: var(--radius); overflow: hidden;
   background: var(--bg-canvas); outline: 1px solid color-mix(in srgb, var(--tint) 44%, var(--border));
   outline-offset: -1px; }
 .tile:is(.selected, :hover)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
@@ -505,73 +503,65 @@ async function reseed() {
 .choose :deep(.thumb) { position: absolute; inset: 0; outline: none; }
 .tile:has(.choose:focus-visible)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
   border: 2px solid var(--ui-accent); border-radius: inherit; }
-.target-id, .summary { position: absolute; left: 5px; background: #090b0ec9; border-radius: 3px; padding: 2px 4px; }
-.target-id { top: 5px; }
+.target-id, .summary { position: absolute; left: var(--sp-4); background: #090b0ec9; border-radius: var(--radius); padding: var(--sp-2) var(--sp-4); }
+.target-id { top: var(--sp-4); }
 b { color: var(--tint); }
-.summary { bottom: 5px; max-width: calc(100% - 10px); display: flex; align-items: center; gap: 4px;
-  color: #edf0f5; font-size: 10px; white-space: nowrap; box-sizing: border-box; }
+.summary { bottom: var(--sp-4); max-width: calc(100% - 10px); display: flex; align-items: center; gap: var(--sp-4);
+  color: #edf0f5; font-size: var(--fs-label); white-space: nowrap; box-sizing: border-box; }
 .summary > svg { flex: none; height: 13px; width: 13px; color: var(--tint); }
 .summary > span { text-overflow: ellipsis; overflow: hidden; }
-.close { position: absolute; top: 5px; right: 5px; --ui-control-height: 20px;
-  background: #090b0ec9; color: #edf0f5; }
-.managed { border-radius: 3px; font-size: 10px; padding: 2px 4px; pointer-events: none; }
-.config { flex: 0 0 420px; container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+.close { position: absolute; top: var(--sp-4); right: var(--sp-4); background: #090b0ec9; color: #edf0f5; }
+.managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
+.config { flex: 0 0 clamp(2 * var(--w-slider-min) + 3 * var(--sp-8), 28cqi, 2 * var(--w-decoder)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   border-left: 1px solid var(--border-strong); background: var(--bg-app); }
-.config-title { flex: none; min-height: 38px; padding-inline: 16px; white-space: nowrap;
+.config-title { flex: none; min-height: var(--header); padding-inline: var(--sp-8); white-space: nowrap;
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
-.tour { flex: none; --ui-control-height: 24px; width: 24px; padding-inline: 0; margin-left: -6px; }
+.tour { flex: none; }
 .tour.running { color: var(--ok); }
-.target-id { display: flex; align-items: center; gap: 3px; }
+.target-id { display: flex; align-items: center; gap: var(--sp-4); }
 /* The mark's name and the recovery share their place. */
-.tour-status { flex: none; display: grid; align-items: center; font-size: 11px; }
+.tour-status { flex: none; display: grid; align-items: center; font-size: var(--fs-label); }
 .tour-status > * { grid-area: 1 / 1; }
 .tour-status :deep(.motion-status-tag) { margin: 0; }
-.recovery { margin-inline-start: 20px; flex: none; gap: 0; --ui-control-height: 24px; }
-.recovery > * { width: 24px; padding-inline: 0; }
+.recovery { margin-inline-start: var(--sp-12); flex: none; gap: 0; justify-content: flex-end; }
 .hidden { visibility: hidden; }
-.target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; }
-.assignment-controls, .assignment-auto { display: flex; align-items: center; gap: 5px; }
-.assignment-controls { margin-left: auto; --ui-control-height: 24px; font-size: 11px; }
-.assignment-controls :deep(.ui-segmented button) { padding-inline: 6px; }
-@container config (max-width: 350px) {
-  .config-title .target-type { display: none; }
-}
-.config-scroll { flex: 1; overflow-y: auto; padding: 5px 16px 16px; }
-.config-scroll > * { max-width: 560px; margin-inline: auto; }
-.recovery { justify-content: flex-end; padding-top: 8px; }
-.kernels { width: 100%; }
-.kernels :deep(button) { flex: 1; }
+.target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--fs-label); }
+.assignment-controls, .assignment-auto { display: flex; align-items: center; gap: var(--sp-4); }
+.assignment-controls { margin-left: auto; font-size: var(--fs-label); }
+@container config (width < 380px) { .word { display: none; } }
+.config-scroll { flex: 1; overflow-y: auto; padding: var(--sp-8); }
+.config-scroll > * { max-width: calc(2 * var(--w-side)); margin-inline: auto; }
 .info { color: var(--text-muted); }
 .info > :first-child { margin-right: auto; }
-.details { border: 0; margin: 0; padding: 9px 0; min-width: 0; display: grid; gap: 6px; }
-.empty { color: var(--text-muted); text-align: center; padding: 2rem; }
+.details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; gap: var(--sp-4); }
+.empty { color: var(--text-muted); text-align: center; padding: var(--sp-12); }
 .warning { color: var(--warn); }
 @container roster (width < 850px) {
-  .target-actions > .ui-button { padding-inline: 0; width: var(--ui-control-height); flex: none; }
-  .target-actions > .ui-button :deep(.button-label) { display: none; }
+  .labelled { padding-inline: 0; width: var(--h-control); flex: none; }
+  .labelled :deep(.button-label) { display: none; }
 }
 @container roster (width < 600px) {
-  .target-actions { flex-wrap: wrap; align-content: center; row-gap: 4px; }
+  .target-actions { flex-wrap: wrap; align-content: center; row-gap: var(--sp-4); }
 }
 @container desk (width < 1050px) {
-  .scene { --actions: 72px; }
+  .scene { --actions: calc(2 * var(--h-control) + 3 * var(--sp-4)); }
 }
 @container scene (aspect-ratio >= 4/3) {
   .stage { grid-row: 1 / -1; width: min(100%, var(--frame-height) * var(--frame-ratio) + 2 * var(--gutter)); }
-  .roster { grid-column: 2; grid-row: 1 / -1; width: 160px; padding-inline: 8px;
+  .roster { grid-column: 2; grid-row: 1 / -1; width: var(--w-slider-min); padding-inline: var(--sp-8);
     background: var(--bg-app); border-left: 1px solid var(--border-strong); }
-  .target-actions { height: auto; flex-wrap: wrap; gap: 4px; padding-block: 8px; }
+  .target-actions { height: auto; flex-wrap: wrap; gap: var(--sp-4); padding-block: var(--sp-8); }
   .auto-order { order: 1; width: 100%; justify-content: space-between; }
-  .target-actions strong { font-size: 13px; }
+  .target-actions strong { font-size: var(--fs-title); }
   .targets { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); min-height: 0; }
 }
 @media (max-width: 820px) {
   .desk { display: block; container-type: normal; height: auto; }
   .scene { container-type: normal; display: block; }
   /* No narrower than the picture's header needs. */
-  .stage { width: min(100%, max(560px, (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter))); margin-inline: auto; }
+  .stage { width: min(100%, max(2 * var(--w-side), (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter))); margin-inline: auto; }
   .roster { width: 100%; }
-  .targets { max-height: calc(2 * var(--tile-height) + 6px); }
+  .targets { max-height: calc(2 * var(--tile-height) + var(--sp-6)); }
   .config { display: block; border: 0; border-top: 1px solid var(--border-strong); }
 }
 </style>

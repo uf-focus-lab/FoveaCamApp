@@ -26,9 +26,9 @@ const sessionOf = (selfCalibration: object) => ({
 </template>
 
 <style scoped>
-main { display: flex; flex-wrap: wrap; align-items: start; gap: 24px; padding: 16px; block-size: 100%; overflow: auto; color: var(--text); }
+main { display: flex; flex-wrap: wrap; align-items: start; gap: var(--sp-12); padding: var(--sp-8); block-size: 100%; overflow: auto; color: var(--text); }
 main > input { inline-size: 100%; }
-h2 { font-size: 13px; margin-block-end: 6px; }
+h2 { font-size: var(--fs-title); margin-block-end: var(--sp-6); }
 svg { display: block; inline-size: 100%; }
 rect { fill: var(--bg-panel-alt); }
 </style>

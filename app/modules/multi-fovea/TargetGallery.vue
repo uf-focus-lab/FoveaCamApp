@@ -116,7 +116,7 @@ const layout = computed(() => {
   color: var(--text);
   background: color-mix(in srgb, var(--color) 6%, var(--bg-panel-alt));
   border: none;
-  border-radius: 5px;
+  border-radius: var(--radius);
   padding: 0;
   cursor: zoom-in;
   overflow: hidden;
@@ -139,26 +139,26 @@ const layout = computed(() => {
   contain: inline-size;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-6);
   height: var(--caption);
-  padding: 0 8px;
-  font-size: 12px;
+  padding: 0 var(--sp-8);
+  font-size: var(--fs-body);
 }
 b { color: var(--color); font-variant-numeric: tabular-nums; }
 .caption svg { color: var(--text-muted); margin-left: auto; }
 .group:hover svg { color: var(--text); }
-.pair { display: grid; grid-template-columns: var(--eye); gap: 2px; background: var(--bg-chrome); }
+.pair { display: grid; grid-template-columns: var(--eye); gap: var(--sp-2); background: var(--bg-chrome); }
 .stereo .pair { grid-template-columns: repeat(var(--columns), var(--eye)); }
 .eye { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); display: grid; place-items: center; }
 .sensor { position: absolute; inset: 0; margin: 0 !important; outline: none !important; pointer-events: none; }
-.empty { color: var(--text-muted); font-size: 12px; }
+.empty { color: var(--text-muted); font-size: var(--fs-body); }
 small {
   position: absolute;
-  inset: 6px auto auto 6px;
+  inset: var(--sp-6) auto auto var(--sp-6);
   background: #121214b8;
   color: #e2e3ea;
-  padding: 1px 4px;
-  border-radius: 3px;
-  font: 11px var(--font-mono);
+  padding: 1px var(--sp-4);
+  border-radius: var(--radius);
+  font: var(--fs-label) var(--font-mono);
 }
 </style>

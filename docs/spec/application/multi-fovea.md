@@ -11,7 +11,7 @@ the half-extent, 0.4 of `rollingRegion.foveaFov`'s y (0.5° without one).
 Motion tracking is a property of each target and can be changed during a tour.
 
 **Center Wide** always shows the full center image. The desktop settings
-panel stays 420 px wide. When the space to its left reaches an aspect ratio
+panel takes 28 % of the width, 344 to 432 px. When the space to its left reaches an aspect ratio
 of 4:3, the targets move into a 160 px column next to the settings and
 the camera gains the height of the target row. In narrower layouts the
 targets remain below the frame. A live 4:3 crop fills each card. The target

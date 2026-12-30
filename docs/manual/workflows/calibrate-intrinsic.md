@@ -19,18 +19,18 @@ Each row has three buttons: **Calibrate (Checker)**, **Calibrate (Marker)**, and
 
 1. In the picker, click **Calibrate (Checker)** on the camera you want.
 2. The live view opens. A raw preview fills the left panel; the footnote reads **Detector @ N Hz**, telling you the detector is running and how fast it sees frames.
-3. Set the board geometry under **Pattern Size**: type the number of inner corners across in the **W** field and down in the **H** field. The line updates to show how many corners are currently detected (**-> N corners**). This count must match `W × H` before a capture is meaningful.
-4. Use the **Pattern Size (mm)** slider to size the checkerboard the app projects onto the rig's display, if you are calibrating against the projected board rather than a printed one. This only scales the projected squares; it does not change the corner-count math.
+3. Set the board geometry under **Pattern**: type the number of inner corners across in the first field and down in the second. **Corners** shows how many are detected now. This count must match `W × H` before a capture is meaningful.
+4. Use the **Square** slider to size the checkerboard the app projects onto the rig's display, if you are calibrating against the projected board rather than a printed one. This only scales the projected squares; it does not change the corner-count math.
 5. When the board is fully detected, green dots overlay every corner on the preview. Move the board to a new angle or distance and watch the dots track it.
 6. Click **Capture** to freeze the current detection into a sample. **Capture** is disabled until a detection exists. Each capture appears as a thumbnail tile in the **Captured Records** panel on the right, with a running count in its heading.
 7. Repeat across a spread of positions — tilt the board, move it to the corners of the frame, vary distance. More varied samples give a better solve.
 8. When you have enough samples, click **Calibrate**. It is disabled until you have at least **3 samples** (fewer views solve to a plausible-looking but unusable model) — **n / 3** stands over the button until then — and spins while it works.
-9. After the solve, the left panel shows the new **FOV** and **Last Solve RMS … px**. Check the RMS is low (see below). The result is saved automatically to the camera's configuration and as an **intrinsic calibration record** (visible under the camera's rig in [Settings → Device config → Calibration records](./settings.md#calibration-records), where it can be exported or discarded).
+9. After the solve, the panel beside the picture shows the new **FOV** and **Last RMS**. Check the RMS is low (see below). The result is saved automatically to the camera's configuration and as an **intrinsic calibration record** (visible under the camera's rig in [Settings → Device config → Calibration records](./settings.md#calibration-records), where it can be exported or discarded).
 
 ### To calibrate a camera with markers
 
 1. In the picker, click **Calibrate (Marker)**.
-2. Choose the marker family under **Marker Dictionary** (for example `4X4_50`) to match the printed markers you are using.
+2. Choose the marker family under **Dictionary** (for example `4X4_50`) to match the printed markers you are using.
 3. Use the **Detector Downscale** slider (**1 / N**) to trade detection speed against resolution — a higher downscale finds markers faster on large frames.
 4. Detected markers overlay as green dots. As with checker mode, click **Capture** for each pose (disabled until a detection exists), collect a varied set, then click **Calibrate**.
 
@@ -40,7 +40,7 @@ The **Captured Records (N)** panel shows every sample as a thumbnail of the actu
 
 ### Reading the RMS quality number
 
-**RMS** (root-mean-square reprojection error, in pixels) is the app's quality readout. It appears three ways: as **Last Solve RMS** in the live view right after a solve, as **RMS** on the camera's row in the picker, and it is stored with the calibration. A low RMS (well under a pixel is typical for a good solve) means the lens model fits the samples tightly. A high RMS means bad or too-few samples — remove any blurry or mis-detected records and capture more varied poses, then calibrate again.
+**RMS** (root-mean-square reprojection error, in pixels) is the app's quality readout. It appears three ways: as **Last RMS** in the live view right after a solve, as **RMS** on the camera's row in the picker, and it is stored with the calibration. A low RMS (well under a pixel is typical for a good solve) means the lens model fits the samples tightly. A high RMS means bad or too-few samples — remove any blurry or mis-detected records and capture more varied poses, then calibrate again.
 
 ## Capturing a single still
 

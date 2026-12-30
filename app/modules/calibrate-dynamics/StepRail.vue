@@ -61,11 +61,11 @@ const title = (id: StepId, i: number) => {
 </template>
 
 <style scoped>
-.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; margin: 0; padding: 2px; list-style: none;
-  border: 1px solid transparent; border-radius: 4px; }
+.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-4); margin: 0; padding: var(--sp-2); list-style: none;
+  border: 1px solid transparent; border-radius: var(--radius); }
 .rail.sim { grid-template-columns: repeat(6, minmax(0, 1fr)) auto; border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
-button { inline-size: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: 3px;
-  background: var(--tint-1); color: var(--text-muted); font: 12px var(--font-mono); cursor: pointer;
+button { inline-size: 100%; display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-8); border: 0; border-radius: var(--radius);
+  background: var(--tint-1); color: var(--text-muted); font: var(--fs-body) var(--font-mono); cursor: pointer;
   box-shadow: inset 0 -2px 0 transparent, inset 0 2px 0 transparent; }
 button:not(:disabled):hover { background: var(--tint-3); }
 button:disabled { cursor: default; color: var(--text-faint); }
@@ -77,14 +77,14 @@ button.passed.decide { box-shadow: inset 0 -2px 0 var(--decide); }
 button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
 button.viewing { background: var(--tint-2); }
 button.viewing .name { font-weight: 700; color: var(--text-bright); }
-button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: 3px 3px 0 0; }
+button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: var(--radius) var(--radius) 0 0; }
 button { position: relative; }
-button.current::after { content: ""; position: absolute; inset: auto 8px 5px; block-size: 1px; background: var(--accent-bright); }
+button.current::after { content: ""; position: absolute; inset: auto var(--sp-8) var(--sp-4); block-size: 1px; background: var(--accent-bright); }
 .index { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .lock { color: var(--text-faint); }
 .question { inline-size: 12px; text-align: center; font-weight: 700; color: var(--text-muted); flex: none; }
-.dot { inline-size: 7px; block-size: 7px; margin: 0 2.5px; border-radius: 50%; background: var(--accent-bright); flex: none; }
-.sim-mark { display: flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--warn); font: 700 11px var(--font-mono); }
+.dot { inline-size: 7px; block-size: 7px; margin: 0 var(--sp-2); border-radius: 50%; background: var(--accent-bright); flex: none; }
+.sim-mark { display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-6); color: var(--warn); font: 700 var(--fs-label) var(--font-mono); }
 .hidden { visibility: hidden; }
 .stale button { opacity: .55; }
 .stale button.passed, .stale button.failed { box-shadow: inset 0 -2px 0 var(--text-faint); }

@@ -27,6 +27,7 @@ import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import UiPanel from "@src/ui/UiPanel.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
 import { NO_FIELD } from "./self-calibrate-view";
@@ -82,7 +83,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 </script>
 
 <template>
-  <TripleStage class="ui-controls native-controls" :streams="streams" :points="points" dock-key="calibrate-drift">
+  <TripleStage class="ui-controls native-controls" :streams="streams" :points="points">
     <template #caption="{ role }"><FollowTag v-if="role !== 'C'" :status="statusOver(telemetry.motion_status, role)" @follow="session.call('follow', undefined)" /></template>
     <template #overlay="{ role }">
       <ResidualArrows v-if="role === 'C'" :residuals="telemetry.selfCalibration.residuals" />
@@ -90,8 +91,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
     <template #under="{ role }">
       <MarkerTargetInputs :session="session" :role="role" :detected="!!telemetry.detection[role]" />
       <template v-if="role !== 'C'">
-        <Drift :drift="telemetry.derived[role]">Derived</Drift>
-        <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
+        <Drift label="Derived" :drift="telemetry.derived[role]" />
+        <Drift label="Change" :drift="delta(telemetry.derived[role], telemetry.saved[role])" />
         <div class="pad">
           <MirrorPad :refused="refusalOf(telemetry.motion_status, role)" :short="null" :waiting="padBlock">
             <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"
@@ -107,13 +108,13 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
           <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
           <PendingWrites :count="pendingWrites" />
         </div>
-        <Drift :drift="telemetry.saved.L">Saved L</Drift>
-        <Drift :drift="telemetry.saved.R">Saved R</Drift>
+        <Drift label="Saved L" :drift="telemetry.saved.L" />
+        <Drift label="Saved R" :drift="telemetry.saved.R" />
         <SelfCalibrateStrip :session="session" />
       </template>
     </template>
     <template #dock>
-      <div class="options">
+      <UiPanel>
         <RangeSlider v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :digits="1" editable
           :min="10" :max="120" :neutral="60" :step="1" />
         <RangeSlider v-model="app_config.cal_marker_ratio" label="Center marker" unit="×" :digits="2" editable
@@ -121,7 +122,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
           :min="0.05" :max="1" :neutral="0.5" :step="0.05"
           title="Fraction of the angular marker offset removed per detection" />
-      </div>
+      </UiPanel>
     </template>
   </TripleStage>
   <RemoteCanvasTeleport>
@@ -134,22 +135,10 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 
 <style scoped>
 .pad {
+  --picture: calc((100vw - 4 * var(--sp-8)) / 3 * .75);
+  --rows: calc(var(--h-control) + 2 * var(--h-row) + 3 * var(--sp-2));
   align-self: center;
-  inline-size: min(100%, 180px);
+  inline-size: max(var(--w-picture-min), min(100%, var(--page-height) - 2 * var(--sp-8) - 2 * var(--h-caption) - var(--sp-4) - var(--picture) - var(--rows)));
 }
-.actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-  align-items: center;
-  gap: 8px;
-}
-@media (max-width: 1000px) {
-  .actions { gap: 4px; }
-  .actions > :deep(button) { padding-inline: 2px; font-size: 12px; }
-}
-.options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 8px 16px;
-}
+.actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-4); }
 </style>

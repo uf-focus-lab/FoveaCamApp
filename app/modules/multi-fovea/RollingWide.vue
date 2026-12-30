@@ -183,7 +183,7 @@ function place(point: Point2d | null) {
 
 <style scoped>
 .wide { margin: 0 !important; width: 100%; aspect-ratio: var(--frame-ratio); flex: none; container: wide / inline-size; }
-.wide :deep(> .title) { height: 38px; font-size: 13px; color: var(--text-strong);
+.wide :deep(> .title) { height: var(--header); font-size: var(--fs-title); color: var(--text-strong);
   white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .wide :deep(> .title .title-slot) { display: contents; }
 .wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
@@ -197,18 +197,18 @@ function place(point: Point2d | null) {
 }
 @container wide (width < 625px) {
   .wide :deep(.loop-rate) { display: none; }
-  .wide :deep(.wide-tools) { gap: 3px; font-size: 12px; }
-  .wide :deep(.wide-tools .well) { padding-inline: 3px; gap: 1px; }
+  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
+  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
 }
 @container wide (width < 520px) {
-  .wide :deep(.wide-tools .number) { max-width: 74px; }
+  .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
 }
-@container wide (width < 470px) {
+@container wide (width < 700px) {
   .wide :deep(> .title > span:first-child) { display: none; }
 }
 .bounds { pointer-events: none; position: absolute; inset: 0; z-index: 2; }
-.callout { position: absolute; width: fit-content; display: grid; gap: 4px;
-  padding: 4px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--tint) 75%, transparent);
+.callout { position: absolute; width: fit-content; display: grid; gap: var(--sp-4);
+  padding: var(--sp-4); border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--tint) 75%, transparent);
   background: #17181bed; box-shadow: 0 2px 10px #0007; opacity: .3; pointer-events: auto;
   transition: opacity 120ms ease; }
 .callout:is(:hover, :focus-within) { opacity: 1; }

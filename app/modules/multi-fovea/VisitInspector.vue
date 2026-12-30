@@ -86,7 +86,7 @@ function setWindow(i: number, percent: number) {
 </script>
 
 <template>
-  <div class="settings" :class="{ live: rolling }">
+  <div class="settings">
     <div v-if="!rolling" class="row">Fovea
       <UiSegmented :options="eyes" label="Fovea" :model-value="target.eyes"
         @update:model-value="$event && (target.eyes = $event)" />
@@ -133,7 +133,7 @@ function setWindow(i: number, percent: number) {
         </div>
       </div>
     </template>
-    <UiSegmented v-if="!rolling" class="program" :options="programs" label="Content" :model-value="target.program.kind"
+    <UiSegmented v-if="!rolling" wide class="program" :options="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram" />
     <ResidualReadout v-if="rolling" class="flown" spread :residual="hop?.residual" :settling="settling" :amplitude="target.program.kind !== 'object'" />
     <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
@@ -155,7 +155,7 @@ function setWindow(i: number, percent: number) {
           :neutral="defaultAmp" unit="°" v-bind="refused('scan_amp')" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"
           :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" v-bind="refused('scan_ratio')" />
-</div>
+      </div>
       <div class="row dials">
         <template v-if="target.autoSelected">
           <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined"
@@ -182,22 +182,20 @@ function setWindow(i: number, percent: number) {
 </template>
 
 <style scoped>
-.settings { display: grid; gap: 8px; }
-.live { gap: 6px; }
-.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
-.frequency { display: flex; gap: 4px; align-items: center; }
+.settings { display: grid; gap: var(--sp-4); }
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-8); }
+.frequency { display: flex; gap: var(--sp-4); align-items: center; }
 .frequency .metric { flex: 1; }
 .axis { color: var(--text-muted); }
-label { display: flex; align-items: center; gap: 5px; justify-content: space-between; white-space: nowrap; }
+label { display: flex; align-items: center; gap: var(--sp-4); justify-content: space-between; white-space: nowrap; }
 .dials { flex-wrap: wrap; }
-.row, .pair { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.row, .pair { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 .row { justify-content: space-between; }
-.row > .number { width: 106px; }
-.pair .number { max-width: 106px; flex: 1; }
+.row > .number { width: var(--w-select); }
+.pair .number { max-width: var(--w-select); flex: 1; }
 .row > .pair:last-child { width: 68%; justify-content: flex-end; }
-.flown { font-size: 12px; color: var(--text-muted); }
-.infinity { font-size: 18px; color: var(--text-muted); }
-.settings .program { width: 100%; margin: 5px 0; }
-.program :deep(button) { flex: 1; }
+.flown { font-size: var(--fs-body); color: var(--text-muted); }
+.infinity { font-size: var(--fs-title); color: var(--text-muted); }
+.program { margin: var(--sp-4) 0; }
 .dials { justify-content: space-between; }
 </style>

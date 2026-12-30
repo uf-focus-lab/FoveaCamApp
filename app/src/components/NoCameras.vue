@@ -15,7 +15,7 @@ defineEmits<{ refresh: [] }>();
 </template>
 
 <style scoped>
-.empty-state { display: grid; justify-items: center; gap: 16px; padding: 48px 20px; border: 1px solid var(--tint-3); border-radius: 8px; }
+.empty-state { display: grid; justify-items: center; gap: var(--sp-8); margin: var(--sp-8); padding: var(--sp-12); border: 1px solid var(--border); }
 .disabled { visibility: hidden; }
-h2 { margin: 0; font-size: 1.1em; }
+h2 { margin: 0; font-size: var(--fs-title); }
 </style>

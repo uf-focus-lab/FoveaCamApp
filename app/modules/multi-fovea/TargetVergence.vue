@@ -73,17 +73,17 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 
 <style scoped>
 .vergence { border-block: 1px solid var(--border); }
-.bar, .row, label { display: flex; align-items: center; gap: 6px; }
-.bar { min-height: 36px; }
+.bar, .row, label { display: flex; align-items: center; gap: var(--sp-6); }
+.bar { min-height: calc(var(--h-control) + 2 * var(--sp-2)); }
 .disclosure { flex: 1; justify-content: flex-start; padding-inline: 0; font-weight: 600; }
 .hidden { visibility: hidden; }
-.body { display: grid; gap: 6px; padding-bottom: 8px; }
+.body { display: grid; gap: var(--sp-2); padding-bottom: var(--sp-4); }
 .row > :first-child { margin-right: auto; }
-.row :deep(.number) { width: 100px; }
-.distance > span { color: var(--text-muted); font-size: 16px; }
+.row :deep(.number) { width: var(--w-select); }
+.distance > span { color: var(--text-muted); font-size: var(--fs-title); }
 .status { color: var(--text-muted); }
 .parameters { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block;
-  margin: 4px 0; padding: 8px; min-width: 220px; color: var(--text); background: var(--bg-app);
-  border: 1px solid var(--ui-border); border-radius: 7px; box-shadow: 0 4px 14px #0006; font: inherit; }
-.parameters .row + .row { margin-top: 6px; }
+  margin: var(--sp-4) 0; padding: var(--sp-8); min-width: var(--w-slider); color: var(--text); background: var(--bg-app);
+  border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }
+.parameters .row + .row { margin-top: var(--sp-6); }
 </style>

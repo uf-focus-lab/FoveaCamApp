@@ -107,17 +107,16 @@ const ranges = computed(() => {
 </template>
 
 <style scoped>
-.platform-strip { container-type: inline-size; inline-size: 100%; margin-block: 8px 0; font-size: 12px; }
-.strip { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 8px; }
-.side { display: grid; align-content: space-between; }
-.line { display: flex; align-items: center; gap: 4px; min-inline-size: 0; }
-.run { inline-size: 74px; padding-inline: 6px; justify-content: start; }
-.step { inline-size: 58px; }
-.count { inline-size: 32px; }
-.line :deep(.well) { gap: 1px; padding-inline: 5px; }
+.platform-strip { container-type: inline-size; inline-size: 100%; margin-block-start: var(--sp-8); }
+.strip { display: grid; grid-template-columns: var(--w-choice) minmax(0, 1fr); gap: var(--sp-8); align-items: start; }
+.side { display: grid; gap: var(--sp-2); }
+.line { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; }
+.run { inline-size: var(--w-label); padding-inline: var(--sp-6); justify-content: start; }
+.step { inline-size: var(--w-number); }
+.count { inline-size: var(--w-short); }
 .times { color: var(--ui-muted); }
-.status, .range { font: 11px/16px var(--ui-mono); white-space: pre; }
-.platform { font: 11px/16px var(--ui-mono); color: var(--text-dim); }
+.status, .range, .platform { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; }
+.platform { color: var(--text-dim); }
 .platform > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .platform.present > :first-child { color: var(--accent-bright); }
 .platform.absent { color: var(--text-faint); }
@@ -126,14 +125,11 @@ const ranges = computed(() => {
 .skips { inline-size: 4ch; color: var(--danger-text); }
 .code { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
 .code.failed { color: var(--danger-text); }
-.range { display: grid; grid-template-columns: 2ch 6ch 6ch; gap: 1ch; line-height: 14px; font-variant-numeric: tabular-nums; }
-.range span:first-child { color: var(--text-dim); font-size: 15px; }
+.range { display: grid; grid-template-columns: 2ch 6ch 6ch; gap: var(--sp-6); font-variant-numeric: tabular-nums; }
+.range span:first-child { color: var(--text-dim); }
 .range span + span { text-align: end; }
 @container (max-width: 270px) {
-  .strip { grid-template-columns: 84px minmax(0, 1fr); gap: 6px; }
-  .side { align-content: start; row-gap: 1px; }
-  .run { inline-size: 70px; padding-inline: 3px; gap: 3px; }
-  .line :deep(.well) { padding-inline: 4px; }
-  .line { gap: 2px; }
+  .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); gap: var(--sp-6); }
+  .line { gap: var(--sp-2); }
 }
 </style>

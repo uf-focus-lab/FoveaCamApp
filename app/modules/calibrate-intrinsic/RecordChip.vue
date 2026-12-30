@@ -22,10 +22,9 @@ const mat = computed(() => makeMat(props.record.data, [props.record.height, prop
 </template>
 
 <style scoped>
-.record-chip { inline-size: 8rem; }
 .record-chip > :deep(.confirm-area) {
-  padding: 0.4em;
-  border-radius: 0.4em;
+  padding: var(--sp-4);
+  border-radius: var(--radius);
   background: var(--tint-2);
 }
 .record-chip > :deep(.confirm-area:hover) { background: var(--tint-4); }

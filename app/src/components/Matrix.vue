@@ -33,16 +33,15 @@ function format(v?: number | bigint) {
 
 <style scoped lang="scss">
 .matrix {
-  border: 1px solid var(--text-dim);
+  border: 1px solid var(--border-strong);
   .row {
     .cell {
       min-inline-size: 8ch;
       font-variant-numeric: tabular-nums;
       text-align: right;
-      padding: 0.2em 0.4em;
-      font-size: 0.85em;
-      border: 1px solid var(--text-bright);
-      font-family: var(--font-mono);
+      padding: var(--sp-2) var(--sp-4);
+      font: var(--fs-label)/var(--h-table-row) var(--font-mono);
+      border: 1px solid var(--border-strong);
     }
   }
 }

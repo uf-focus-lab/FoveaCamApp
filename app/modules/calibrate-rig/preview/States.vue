@@ -36,7 +36,7 @@ const streams = computed(() => ({ L: L.value, C: C.value, R: R.value }));
 </template>
 
 <style scoped>
-main { block-size: 100vh; display: grid; grid-template-rows: 28px minmax(0, 1fr); background: var(--bg-app); }
+main { block-size: 100vh; display: grid; grid-template-rows: var(--h-control) minmax(0, 1fr); background: var(--bg-app); }
 nav { display: grid; place-items: center; background: var(--bg-chrome); }
 select { background: transparent; color: var(--text-muted); border: 0; }
 </style>

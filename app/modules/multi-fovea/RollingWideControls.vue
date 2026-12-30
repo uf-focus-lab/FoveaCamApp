@@ -28,7 +28,7 @@ const { edits, edit } = useWideEdits((key, value) => props.session.call("setWide
 </template>
 
 <style scoped>
-.wide-tools { display: flex; align-items: center; gap: 6px; }
-.wide-tools .number { max-width: 92px; flex: 1; }
-.wide-tools .number:nth-child(3) { max-width: 108px; flex-grow: 1.22; }
+.wide-tools { display: flex; align-items: center; gap: var(--sp-6); }
+.wide-tools .number { max-width: var(--w-select); flex: 1; }
+.wide-tools .number:nth-child(3) { max-width: var(--w-choice); flex-grow: 1.22; }
 </style>

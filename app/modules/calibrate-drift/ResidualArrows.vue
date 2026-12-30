@@ -22,7 +22,7 @@ const outliers = computed(() => props.residuals.filter(r => !r.inlier));
     <path v-for="{ eye, d } in after" :key="eye" class="after" :style="{ stroke: THEME[eye] }" :d="d" />
     <circle v-for="{ at }, i in outliers" :key="i" class="outlier" :cx="at.x" :cy="at.y" r="5" />
     <path class="bar" :d="`M24 1044v16h${SCALE_BAR}v-16`" />
-    <text x="144" y="1060">{{ SCALE_BAR / scale }} px</text>
+    <text x="144" y="1060" font-size="36">{{ SCALE_BAR / scale }} px</text>
   </g>
 </template>
 
@@ -32,6 +32,6 @@ const outliers = computed(() => props.residuals.filter(r => !r.inlier));
 .before { stroke: var(--text-dim); stroke-width: 1px; opacity: .8; }
 .after { stroke-width: 2.5px; }
 .residuals > .bar { stroke: var(--text-bright); stroke-width: 1.5px; }
-.residuals > text { font: 36px var(--font-mono); fill: var(--text-bright); stroke: var(--bg-canvas); stroke-width: 3px; paint-order: stroke; }
+.residuals > text { font-family: var(--font-mono); fill: var(--text-bright); stroke: var(--bg-canvas); stroke-width: 3px; paint-order: stroke; }
 .outlier { stroke: var(--danger-text); stroke-width: 1px; }
 </style>

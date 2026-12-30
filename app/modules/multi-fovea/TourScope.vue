@@ -105,12 +105,12 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 </template>
 
 <style scoped>
-.paths { border-bottom: 1px solid var(--border-strong); padding-top: 8px; }
-.pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.paths { border-bottom: 1px solid var(--border-strong); padding-top: var(--sp-4); }
+.pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .pad { position: relative; }
-b { position: absolute; top: 4px; left: 4px; z-index: 1; }
-b, .eye { font: 600 12px var(--font-mono); }
-svg[data-eye] { display: block; width: 100%; font: 11px var(--font-mono); fill: var(--text-muted); color: var(--text-muted); }
+b { position: absolute; top: var(--sp-4); left: var(--sp-4); z-index: 1; }
+b, .eye { font: 600 var(--fs-body) var(--font-mono); }
+svg[data-eye] { display: block; width: 100%; font: var(--fs-label) var(--font-mono); fill: var(--text-muted); color: var(--text-muted); }
 path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .command { stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
 .pad .mirror { opacity: .65; }
@@ -123,8 +123,8 @@ path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: ro
 .intended { stroke-width: 2.5; stroke-linecap: butt; opacity: .9; }
 .pad :deep(.pos-marker) { display: none; }
 .blank .pad :deep(.pos-rail) { visibility: hidden; }
-.path-tools { display: flex; align-items: center; gap: 6px; }
-.path-tools { justify-content: space-between; min-height: 28px; }
-.disclosure { padding: 0 2px; font-size: 11px; font-weight: 600; color: var(--text-strong); }
-small { color: var(--text-muted); font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
+.path-tools { display: flex; align-items: center; gap: var(--sp-6); }
+.path-tools { justify-content: space-between; min-height: var(--h-control); }
+.disclosure { padding: 0 var(--sp-2); font-size: var(--fs-label); font-weight: 600; color: var(--text-strong); }
+small { color: var(--text-muted); font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
 </style>

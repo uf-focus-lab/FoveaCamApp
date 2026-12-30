@@ -201,7 +201,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           />
           <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
-        <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
+        <MarkerTargetInputs class="marker" :session="session" role="L" :detected="!!telemetry.detection.L" />
         <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="padBlock">
           <PosPad
             class="ui-controls native-controls"
@@ -237,7 +237,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
             :color="THEME.C"
           />
         </StreamView>
-        <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
+        <MarkerTargetInputs class="marker" :session="session" role="C" :detected="!!telemetry.detection.C" />
         <div class="actions ui-controls native-controls">
           <UiButton variant="primary" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
           <UiButton variant="danger" :disabled="!!blocked.samples || !telemetry.records.length" :title="blocked.samples ?? 'Delete all samples'"
@@ -276,7 +276,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           />
           <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
-        <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
+        <MarkerTargetInputs class="marker" :session="session" role="R" :detected="!!telemetry.detection.R" />
         <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="padBlock">
           <PosPad
             class="ui-controls native-controls"
@@ -321,7 +321,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
     </RemoteCanvasTeleport>
   </template>
 
-  <div v-else-if="state.step === 'FIN'" class="finalize" style="padding-top: 4em">
+  <div v-else-if="state.step === 'FIN'" class="finalize">
     <!-- Fit-quality header: pose count against the fit-gate
          minimum + per-eye RMS residuals of the fit that just ran. -->
     <div class="fit-quality monospace" v-if="telemetry.fin">
@@ -386,7 +386,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
       </div>
     </template>
     <NavBack title="Back to Calibration" @back="session.call('setStep', { step: 'CAL' })">
-      <div style="flex-grow: 1"></div>
+      <div class="spring"></div>
       <UiButton :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">Preview Results</UiButton>
       <!-- Never saveable without a successful fit over captured
            records (the session gates the command identically). -->
@@ -431,7 +431,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
       </MirrorPad>
     </div>
     <NavBack title="Back to Summarize" @back="session.call('setStep', { step: 'FIN' })">
-      <div style="flex-grow: 1"></div>
+      <div class="spring"></div>
       <UiButton variant="primary" :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</UiButton>
       <PendingWrites :count="pendingWrites" />
     </NavBack>
@@ -440,84 +440,77 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 <style scoped lang="scss">
 .cameras {
-  --pad-column: 8em;
+  --foot: max(var(--h-caption), var(--drawer, 0px)); // the drawer, or its handle
+  --top: var(--sp-8);
+  --pad-column: calc(var(--top) + var(--h-caption) + var(--h-control) + 2 * var(--sp-4) + var(--sp-8) + var(--foot) - var(--drawer, 0px));
   --picture-column: var(--pad-column);
   align-items: stretch;
-  min-height: 100%;
-  padding: 0.5em 0 calc(30px + var(--drawer, 0px)) 0; // the closed drawer's handle stays clear
+  min-block-size: 100%;
+  padding-block: var(--top) calc(var(--sp-8) + var(--foot));
 
-  &.preview {
-    --pad-column: 9em;
-    padding-top: 3.5em; // the back bar stands over it
-  }
+  // The back bar stands over it.
+  &.preview { --top: calc(var(--h-control) + 2 * var(--sp-4) + 1px + var(--sp-8)); }
 }
 
+.marker { inline-size: 100%; margin-block: var(--sp-4); }
 .actions {
   display: flex;
-  gap: 6px;
-  width: 100%;
-  font-size: 12px;
-  & > * { flex: 1 1 0; min-width: 0; }
+  gap: var(--sp-4);
+  inline-size: 100%;
+  & > * { flex: 1 1 0; min-inline-size: 0; }
 }
 
 .samples {
   display: flex;
-  gap: 1ch;
-  width: 100%;
-  height: 16px;
-  margin-top: 4px;
-  font-size: 11px;
-  line-height: 16px;
+  gap: var(--sp-6);
+  inline-size: 100%;
+  margin-block-start: var(--sp-4);
+  font-size: var(--fs-label);
+  line-height: var(--h-row);
   font-variant-numeric: tabular-nums;
-  .fault {
-    display: flex;
-    align-items: center;
-    gap: 0.5ch;
-    color: var(--danger-text);
-  }
+  .fault { display: flex; align-items: center; gap: var(--sp-4); color: var(--danger-text); }
 }
 
-// The rest of the window's height, whole rows.
+// The rest of the window's height, at least three rows.
 .records {
-  width: 100%;
-  flex: 1 0 calc(4 * 24px);
-  height: 0;
+  --row: calc(var(--h-control) + 1px);
+  inline-size: 100%;
+  flex: 1 0 calc(3 * var(--row));
+  block-size: 0;
   overflow-y: scroll;
   scrollbar-width: thin;
-  margin: 2px 0 0;
-  font-size: 12px;
+  font-size: var(--fs-body);
   white-space: nowrap;
   & > * {
     box-sizing: border-box;
-    height: 24px;
-    padding-inline: 1ch 2px;
+    block-size: var(--row);
+    padding-inline-start: var(--sp-6);
     display: flex;
     justify-content: space-between;
     align-items: center;
-    --ui-control-height: 22px;
-    border-top: 1px solid var(--border);
-    &:hover {
-      background-color: var(--tint-1);
-    }
+    border-block-start: 1px solid var(--border);
+    &:hover { background-color: var(--tint-1); }
   }
 }
 
+.spring { flex: 1; }
 .finalize {
-  width: 100%;
-  max-height: 100%;
-  overflow-y: scroll;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-block-size: 100%;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  padding: 2em;
-  gap: 2em;
-  box-sizing: border-box;
+  gap: var(--sp-8);
+  padding: var(--sp-8);
+  &::before { content: ""; flex: none; block-size: calc(var(--h-control) + var(--sp-4)); } // the back bar
 
   .record {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr)) 26ch;
     align-items: center;
-    gap: 1em;
+    gap: var(--sp-8);
+    padding-block-start: var(--h-caption);
   }
 
   .frame-box {
@@ -528,32 +521,16 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
     .frame-title {
       position: absolute;
-      top: -1.6em;
-      left: 0;
-      font-size: 0.8em;
-      color: var(--text-faint);
+      bottom: 100%;
+      font-size: var(--fs-label);
+      line-height: var(--h-caption);
+      color: var(--text-muted);
     }
   }
 
-  .divider {
-    width: 100%;
-    height: 1px;
-    background-color: var(--border);
-  }
+  .divider { border-block-start: 1px solid var(--border); }
 
-  .fit-quality {
-    display: flex;
-    align-items: center;
-    gap: 1ch;
-    font-variant-numeric: tabular-nums;
-    padding: 0.4em 0;
-    color: var(--text-faint);
-  }
-
-  .residual {
-    color: var(--text-faint);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
+  .fit-quality { display: flex; align-items: center; gap: var(--sp-6); }
+  .fit-quality, .residual { color: var(--text-muted); font-size: var(--fs-body); font-variant-numeric: tabular-nums; white-space: nowrap; }
 }
 </style>

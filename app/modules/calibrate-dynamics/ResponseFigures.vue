@@ -135,14 +135,14 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 
 <style scoped>
 /* The plots give way first: the f₀ strip and the table always show every row. */
-.analysis { display: grid; gap: 6px; min-width: 0; height: 100%; min-height: 0;
+.analysis { display: grid; gap: var(--sp-6); min-width: 0; height: 100%; min-height: 0;
   grid-template-rows: auto minmax(40px, 1fr) auto minmax(40px, 1fr) auto auto auto; }
 .analysis.fit { grid-template-rows: auto minmax(40px, 3fr) auto minmax(40px, 2fr) auto auto auto; }
 .analysis.fit > .gain { max-height: none; }
-header { display: flex; gap: 4px; align-items: center; }
+header { display: flex; gap: var(--sp-4); align-items: center; }
 thead th { color: var(--text-muted); font-weight: normal; }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
-th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th, td { padding: 0 var(--sp-4); line-height: var(--h-table-row); border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
 .warning td { color: var(--warn); }
 .fault td { color: var(--danger-text); }

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref } from "vue";
 import type { Point2d } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
 import type { FrameFeed } from "@lib/orchestrator/client";
 import StreamView from "./StreamView.vue";
-import DrawerHandle from "./DrawerHandle.vue";
+import Drawer from "./Drawer.vue";
 
 type Role = "L" | "C" | "R";
 type Pointer = { x: number; y: number; width: number; height: number; buttons: number } | null;
@@ -14,8 +14,6 @@ const props = defineProps<{
   streams: Partial<Record<Role, FrameFeed | null | undefined>>;
   /** Marker points per role, in stream pixels. */
   points?: Partial<Record<Role, readonly Point2d[] | undefined>>;
-  /** Remembers the dock's height and state under this name. */
-  dockKey: string;
 }>();
 const emit = defineEmits<{ pointer: [role: Role, event: Pointer] }>();
 
@@ -41,53 +39,11 @@ function fit(role: Role) {
   return { flush: true, width: `${width}px`, height: `${Math.floor(h * scale)}px`, style: { "--title-outset": `${(cell.width - width) / 2}px` } };
 }
 
-const MIN = 64, STEP = 16;
-const stored = (() => {
-  try {
-    return JSON.parse(localStorage.getItem("triple-stage:" + props.dockKey) ?? "null");
-  } catch {
-    return null;
-  }
-})() as { open: boolean; height: number } | null;
-const open = ref(stored?.open ?? false);
-const height = ref(Math.max(MIN, stored?.height ?? 96));
-watch([open, height], () =>
-  localStorage.setItem("triple-stage:" + props.dockKey, JSON.stringify({ open: open.value, height: height.value })));
-
-const stage = ref<HTMLElement>();
-const maxHeight = () => Math.max(MIN, (stage.value?.clientHeight ?? 600) - 160);
-const resize = (to: number) => (height.value = Math.round(Math.min(maxHeight(), Math.max(MIN, to))));
-
-let drag: { id: number; y: number; from: number; moved: boolean } | undefined;
-function grab(e: PointerEvent) {
-  if (e.button !== 0) return;
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  drag = { id: e.pointerId, y: e.clientY, from: open.value ? height.value : 0, moved: false };
-}
-function move(e: PointerEvent) {
-  if (drag?.id !== e.pointerId) return;
-  const delta = drag.y - e.clientY;
-  if (!drag.moved && Math.abs(delta) < 4) return;
-  drag.moved = true;
-  open.value = drag.from + delta >= MIN / 2;
-  if (open.value) resize(drag.from + delta);
-}
-function release(e: PointerEvent) {
-  if (drag?.id !== e.pointerId) return;
-  if (!drag.moved) open.value = !open.value;
-  drag = undefined;
-}
-function key(e: KeyboardEvent) {
-  if (e.key === "ArrowUp") open.value ? resize(height.value + STEP) : (open.value = true);
-  else if (e.key === "ArrowDown") height.value <= MIN ? (open.value = false) : resize(height.value - STEP);
-  else if (e.key === "Enter" || e.key === " ") open.value = !open.value;
-  else return;
-  e.preventDefault();
-}
+const drawer = ref(0);
 </script>
 
 <template>
-  <div ref="stage" class="triple-stage">
+  <div class="triple-stage" :style="{ '--drawer': drawer + 'px' }">
     <div class="streams" :style="{ gridTemplateColumns: `repeat(${roles.length}, minmax(0, 1fr))` }">
       <div v-for="role in roles" :key="role" class="column">
         <div :ref="observe" class="cell" :data-role="role">
@@ -101,12 +57,7 @@ function key(e: KeyboardEvent) {
         <div v-if="$slots.under" class="under"><slot name="under" :role="role" /></div>
       </div>
     </div>
-    <section v-if="$slots.dock" class="dock">
-      <DrawerHandle :open="open" class="grip" aria-label="Controls"
-        :title="open ? 'Drag to resize, click to close' : 'Open controls'"
-        @pointerdown="grab" @pointermove="move" @pointerup="release" @pointercancel="release" @keydown="key" />
-      <div v-if="open" class="dock-body" :style="{ blockSize: height + 'px' }"><slot name="dock" /></div>
-    </section>
+    <Drawer v-if="$slots.dock" v-model="drawer"><slot name="dock" /></Drawer>
   </div>
 </template>
 
@@ -115,7 +66,7 @@ function key(e: KeyboardEvent) {
   position: absolute;
   inset: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
 }
 .streams {
   display: grid;
@@ -123,9 +74,10 @@ function key(e: KeyboardEvent) {
   grid-template-rows: minmax(0, auto) auto;
   align-content: start;
   grid-auto-flow: column;
-  gap: 8px 16px;
+  gap: var(--sp-4) var(--sp-8);
   min-block-size: 0;
-  padding: 0 16px 28px; /* the dock's handle */
+  /* Clear of the drawer, or of its handle. */
+  padding: 0 var(--sp-8) calc(var(--sp-8) + max(var(--h-caption), var(--drawer)));
 }
 .column { display: contents; }
 .cell {
@@ -136,23 +88,15 @@ function key(e: KeyboardEvent) {
   aspect-ratio: 4 / 3;
   min-block-size: 0;
   min-inline-size: 0;
-  margin-block-start: max(28px, 1.8em);
+  margin-block-start: calc(var(--sp-8) + var(--h-caption));
 }
 .under {
+  --row-max: none;
   align-self: start;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: var(--sp-2);
   min-inline-size: 0;
-}
-.dock {
-  position: relative;
-  background: var(--bg-chrome);
-}
-.grip { touch-action: none; }
-.dock-body {
-  overflow: auto;
-  padding: 4px 16px 12px;
 }
 </style>

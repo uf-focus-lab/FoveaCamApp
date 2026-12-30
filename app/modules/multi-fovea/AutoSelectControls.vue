@@ -32,12 +32,12 @@ const settingsId = useId();
 
 <style scoped>
 .auto-select, label { display: flex; align-items: center; }
-.auto-select { gap: 2px; font-size: 12px; }
-label { flex: 1; justify-content: space-between; gap: 6px; white-space: nowrap; }
+.auto-select { gap: var(--sp-2); font-size: var(--fs-body); }
+label { flex: 1; justify-content: space-between; gap: var(--sp-6); white-space: nowrap; }
 .defaults { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  margin: 4px 0; padding: 10px; width: 250px; color: var(--text); background: var(--bg-app);
-  border: 1px solid var(--ui-border); border-radius: 7px; box-shadow: 0 4px 14px #0006; font: inherit; }
-.defaults label { margin-top: 8px; }
+  margin: var(--sp-4) 0; padding: var(--sp-8); width: var(--w-side); color: var(--text); background: var(--bg-app);
+  border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }
+.defaults label { margin-top: var(--sp-8); }
 @container scene (aspect-ratio >= 4/3) {
   .auto-select { order: 1; width: 100%; }
 }

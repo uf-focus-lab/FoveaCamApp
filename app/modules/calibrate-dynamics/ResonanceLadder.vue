@@ -131,12 +131,12 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
 </template>
 
 <style scoped>
-.ladder { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; min-height: 0; height: 100%; }
+.ladder { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-8); min-height: 0; height: 100%; }
 .rows1 { grid-template-rows: minmax(0, 1fr); }
 .rows2 { grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .hidden { visibility: hidden; }
-figure { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 2px; min-width: 0; min-height: 0; }
-figcaption { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+figure { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--sp-2); min-width: 0; min-height: 0; }
+figcaption { display: flex; gap: var(--sp-6); align-items: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .readout { min-width: 7ch; }
 .readout.muted { color: var(--text-muted); }
 .readout.decide { color: var(--decide); }
@@ -146,7 +146,7 @@ figcaption { display: flex; gap: 6px; align-items: center; white-space: nowrap; 
 figure { outline: 1px solid transparent; outline-offset: 1px; }
 figure.failed { outline-color: color-mix(in srgb, var(--danger-text) 55%, transparent); }
 figure.focused { outline: 2px solid var(--danger-text); }
-.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: 4px; min-height: 0; }
+.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: var(--sp-4); min-height: 0; }
 .y-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); text-align: right; }
 .y-axis span { position: absolute; right: 0; transform: translateY(-50%); }
 svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }

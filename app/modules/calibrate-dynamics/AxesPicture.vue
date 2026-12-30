@@ -93,16 +93,16 @@ const panels = computed(() => props.eyes.map(eye => {
 </template>
 
 <style scoped>
-.axes { display: grid; gap: 24px; height: 100%; min-height: 0; }
+.axes { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
 figure + figure { position: relative; }
-figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.readouts { margin-left: auto; display: flex; gap: 12px; min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--sp-6); }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+.readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
-.direction { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); }
+.direction { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); }
 .px { min-width: 13ch; }
 .angle { min-width: 8ch; }
 .fits { min-width: 9ch; color: var(--warn); }
@@ -118,6 +118,6 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .arrow { stroke-width: 3px; }
 .expected { stroke-width: 1.5px; }
 .rest { stroke: var(--text-bright); stroke-width: 1.5px; }
-text { font: 14px var(--font-mono); stroke: none; text-anchor: middle; dominant-baseline: central; }
-.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+text { font: var(--fs-title) var(--font-mono); stroke: none; text-anchor: middle; dominant-baseline: central; }
+.reason { margin: 0; min-height: var(--h-table-row); color: var(--danger-text); }
 </style>

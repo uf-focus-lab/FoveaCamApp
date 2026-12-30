@@ -30,7 +30,7 @@ import { statusOver } from "@lib/motion-status";
 import { refusalTitle } from "@src/components/controller-status";
 import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import ConfigEntry from "@src/components/ConfigEntry.vue";
+import UiRow from "@src/ui/UiRow.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import Matrix from "@src/components/Matrix.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
@@ -103,8 +103,10 @@ function toMat(H: number[]) {
           :fill="THEME.L"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-      <span class="volts">{{ formatPos(telemetry.mirror?.left) }}</span>
+      <div class="rows">
+        <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
+        <UiRow label="Mirror"><template #value><span class="volts">{{ formatPos(telemetry.mirror?.left) }}</span></template></UiRow>
+      </div>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
@@ -115,7 +117,7 @@ function toMat(H: number[]) {
           :fill="THEME.L"
         />
       </StreamView>
-      <Matrix v-if="telemetry.projection.L" :mat="toMat(telemetry.projection.L.H)" :round="2" />
+      <Matrix class="homography" v-if="telemetry.projection.L" :mat="toMat(telemetry.projection.L.H)" :round="2" />
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C">
@@ -128,15 +130,11 @@ function toMat(H: number[]) {
           :fill="THEME.C"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-      <ConfigEntry class="marker-row ui-controls native-controls">
-        <span>Marker Size</span>
-        <UiNumberField v-model="app_config.cal_marker_size_mm" class="marker-field" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
-      </ConfigEntry>
-      <ConfigEntry class="marker-row ui-controls native-controls">
-        <span>Marker Zoom</span>
-        <UiNumberField v-model="marker_zoom" class="marker-field" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" />
-      </ConfigEntry>
+      <div class="rows ui-controls native-controls">
+        <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
+        <UiRow label="Marker Size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
+        <UiRow label="Marker Zoom"><UiNumberField v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
+      </div>
     </div>
     <div class="view">
       <StreamView
@@ -159,8 +157,10 @@ function toMat(H: number[]) {
           :fill="THEME.R"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-      <span class="volts">{{ formatPos(telemetry.mirror?.right) }}</span>
+      <div class="rows">
+        <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
+        <UiRow label="Mirror"><template #value><span class="volts">{{ formatPos(telemetry.mirror?.right) }}</span></template></UiRow>
+      </div>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"
@@ -171,7 +171,7 @@ function toMat(H: number[]) {
           :fill="THEME.R"
         />
       </StreamView>
-      <Matrix v-if="telemetry.projection.R" :mat="toMat(telemetry.projection.R.H)" :round="2" />
+      <Matrix class="homography" v-if="telemetry.projection.R" :mat="toMat(telemetry.projection.R.H)" :round="2" />
     </div>
   </div>
   <RemoteCanvasTeleport>
@@ -181,13 +181,12 @@ function toMat(H: number[]) {
   </RemoteCanvasTeleport>
 </template>
 
-<style scoped lang="scss">
-.marker-row, .volts { font-size: clamp(.75em, 1.2vw, 1em); }
-.marker-row { inline-size: 100%; }
-.marker-field { inline-size: 12ch; }
-.volts { align-self: flex-start; font-variant-numeric: tabular-nums; white-space: pre; }
+<style scoped>
 .cameras {
-  --picture-column: 17em;
-  padding: 1em 0;
+  /* Two captions, the rows between the pictures and the matrix below them. */
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 4 * var(--sp-4) + var(--sp-2) + var(--h-control) + var(--h-row) + 3 * (var(--h-table-row) + 2 * var(--sp-4)));
 }
+.rows { display: grid; gap: var(--sp-2); inline-size: 100%; margin-block: var(--sp-4); }
+.homography { margin-block-start: var(--sp-4); }
+.volts { white-space: pre; }
 </style>

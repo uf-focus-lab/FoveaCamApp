@@ -28,40 +28,24 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 </script>
 
 <template>
-  <NoCameras v-if="!telemetry.cameras.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
+  <NoCameras v-if="!telemetry.cameras.length" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else class="content">
     <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" />
-    <div class="controls ui-controls native-controls">
-      <label>
-        Camera
-        <UiSelect v-model="state.serial" label="Camera" :options="cameras" />
-      </label>
-    </div>
+    <label class="camera ui-controls native-controls">Camera <UiSelect v-model="state.serial" label="Camera" :options="cameras" /></label>
   </div>
 </template>
 
-<style scoped lang="scss">
-.none { margin: 20px; }
+<style scoped>
 .content {
   display: grid;
-  grid-template-rows: auto auto;
-  align-content: start;
   justify-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 0 1rem;
+  gap: var(--sp-4);
+  padding: var(--sp-8);
 }
 .stream {
-  // What stands besides the picture: its title, the gap, the controls and a margin.
-  width: min(100%, (var(--page-height, 100vh) - 100px) * 4 / 3);
+  /* Beside the picture stand its caption, the choice of the camera and the margins. */
+  inline-size: min(100%, (var(--page-height) - 2 * var(--sp-8) - var(--h-caption) - var(--sp-4) - var(--h-control)) * 4 / 3);
   aspect-ratio: 4 / 3;
 }
-.controls {
-  display: flex;
-  flex-direction: row;
-  justify-content: center;
-  align-items: center;
-  gap: 1em;
-  label { display: flex; align-items: center; gap: 1ch; }
-}
+.camera { display: flex; align-items: center; gap: var(--sp-4); }
 </style>

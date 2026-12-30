@@ -2,30 +2,34 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
-import UiNumberField from "@src/ui/UiNumberField.vue";
-import { visitFieldWidth } from "./visit-field";
+import { parseSliderEntry, type SliderEntry } from "@src/ui/slider-step";
 
 const value = defineModel<number>({ required: true });
 const props = defineProps<{
   label: string; caption?: string; min: number; max: number; digits: number; step: number;
   unit?: string; disabled?: boolean; neutral?: number;
 }>();
-const fieldWidth = computed(() => visitFieldWidth(props.min, props.max, props.digits, props.unit));
+/** A value outside the range is shown as it is, and marked. */
+const outside = computed(() => value.value < props.min || value.value > props.max);
+const entry = computed<SliderEntry>(() => ({
+  readout: [value.value.toFixed(props.digits), props.unit].filter(Boolean).join(" "),
+  value: value.value,
+  units: props.unit ?? props.label,
+  trackUnits: true,
+  refuse: (typed) => typed < props.min || typed > props.max
+    ? `Use ${[`${props.min.toFixed(props.digits)}–${props.max.toFixed(props.digits)}`, props.unit].filter(Boolean).join(" ")}` : undefined,
+  commit: (typed) => { value.value = parseSliderEntry(String(typed), props.min, props.max, props.digits)!; },
+}));
 </script>
 
 <template>
-  <div class="metric" :style="{ '--visit-field-width': fieldWidth }">
-    <RangeSlider :model-value="Math.min(value, max)" @update:model-value="value = $event" :aria-label="label + ' slider'" :min="min" :max="max" :neutral="neutral"
-      :step="step" :max-fraction-digits="digits" :disabled="disabled" tick-marks="major">
-      <span>{{ caption ?? label }}</span>
-    </RangeSlider>
-    <UiNumberField v-model="value" show-out-of-range :label="label" :min="min" :max="max" :step="step" :digits="digits"
-      :disabled="disabled" :unit="unit" />
+  <div class="metric" :class="{ outside }">
+    <RangeSlider :model-value="Math.min(Math.max(value, min), max)" @update:model-value="value = $event" :aria-label="label" :label="caption ?? label" :min="min" :max="max" :neutral="neutral"
+      :step="step" :max-fraction-digits="digits" :disabled="disabled" :entry="entry" tick-marks="major" />
   </div>
 </template>
 
 <style scoped>
-.metric { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) var(--visit-field-width); gap: 5px; }
-.metric .number { font-size: 12px; }
-.metric :deep(.well) { padding-inline: 4px; gap: 3px; }
+.metric { min-width: 0; }
+.outside { color: var(--danger-text); }
 </style>

@@ -135,7 +135,7 @@ const title = (r: ResonanceRow) => [
         </template>
       </svg>
       <span v-if="r.stored !== null" class="stored" :title="`Stored f₀ ${hz(r.stored)} Hz`"
-        :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
+        :style="{ left: `calc(4ch + (100% - 4ch - 7ch) * ${x(r.stored) / 100})` }" />
       <span v-if="r.verdict === 'no-evidence'" class="none-mark hatch-mark" :title="VERDICT[r.verdict].text" />
       <span v-else-if="r.verdict === 'unconfirmed'" class="none-mark" :title="VERDICT[r.verdict].text">?</span>
       <span v-else-if="answer(r)" class="none-mark" :title="answer(r)!.text">{{ answer(r)!.mark }}</span>
@@ -153,8 +153,8 @@ const title = (r: ResonanceRow) => [
 </template>
 
 <style scoped>
-.strip { --name: 4ch; --glyph: 7ch; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
-.row { position: relative; display: grid; grid-template-columns: var(--name) minmax(0, 1fr) var(--glyph); align-items: center;
+.strip { display: grid; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
+.row { position: relative; display: grid; grid-template-columns: 4ch minmax(0, 1fr) 7ch; align-items: center;
   height: 14px; }
 .name { font-weight: 600; white-space: nowrap; }
 .track { width: 100%; height: 12px; display: block; }
@@ -175,7 +175,7 @@ const title = (r: ResonanceRow) => [
 .none-mark { text-align: center; color: var(--text-muted); }
 .hatch-mark { justify-self: center; inline-size: 9px; block-size: 9px; box-sizing: border-box; border: 1px solid currentColor;
   background: repeating-linear-gradient(45deg, currentColor 0 1px, transparent 1px 3px); }
-.stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; transform: rotate(45deg);
+.stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: calc(-1 * var(--sp-4)) 0 0 calc(-1 * var(--sp-4)); transform: rotate(45deg);
   border: 1.5px solid var(--text-bright); background: var(--bg-canvas); pointer-events: none; }
 .decide .stored { border-color: var(--decide); }
 .gap { stroke: var(--decide); stroke-width: 1px; }

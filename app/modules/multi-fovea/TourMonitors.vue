@@ -152,7 +152,7 @@ function toggleLink() {
             <span>{{ eye }}</span>
             <UiToggle v-if="definition" :model-value="enabled"
               :label="eye === 'L' ? 'Left fovea enabled' : 'Right fovea enabled'"
-              class="eye-switch" :disabled="autoMono" @update:model-value="toggleEye(definition, eye)" />
+              class="ui-small" :disabled="autoMono" @update:model-value="toggleEye(definition, eye)" />
           </div>
           <UiButton v-if="definition && manualMono && unused" class="transfer"
             :aria-label="'Transfer target to ' + (eye === 'L' ? 'left' : 'right') + ' fovea'"
@@ -212,27 +212,24 @@ function toggleLink() {
 </template>
 
 <style scoped>
-.monitor { --ui-control-height: 24px; padding-bottom: 8px; }
-.feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: 4px; }
+.monitor { padding-bottom: var(--sp-4); }
+.feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
+.feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: var(--radius); }
 .feed :deep(.container) { position: absolute; inset: 0; z-index: 0; margin: 0 !important; }
 .unused { position: absolute; inset: 0; display: grid; place-items: center;
-  color: var(--text-muted); font: 500 12px var(--font-mono); }
-.feed-label, .feed b { position: absolute; top: 4px; z-index: 1; background: #090b0ec9; padding: 2px 4px;
-  font: 600 11px var(--font-mono); border-radius: 3px; }
-.feed-label { left: 4px; display: flex; align-items: center; gap: 6px; }
-.feed b, .transfer { right: 4px; }
-.transfer { position: absolute; top: 4px; z-index: 1; padding-inline: 5px; }
+  color: var(--text-muted); font: 500 var(--fs-body) var(--font-mono); }
+.feed-label, .feed b { position: absolute; top: var(--sp-4); z-index: 1; background: #090b0ec9; padding: 0 var(--sp-4);
+  font: 600 var(--fs-label) var(--font-mono); border-radius: var(--radius); }
+.feed-label { left: var(--sp-4); display: flex; align-items: center; gap: var(--sp-6); }
+.feed b, .transfer { right: var(--sp-4); }
+.transfer { position: absolute; top: var(--sp-4); z-index: 1; padding-inline: var(--sp-4); }
 .transfer-icon.points-left { transform: scaleX(-1); }
-.eye-switch { --ui-control-height: 17px; }
-.eye-switch :deep(.ui-toggle-track) { width: 24px; height: 13px; padding: 1px; }
-.eye-switch :deep(.ui-toggle-track span) { width: 8px; height: 8px; }
-.settings { display: grid; gap: 4px; margin-top: 6px; }
-.settings > button { justify-self: start; font-size: 11px; }
+.settings { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); }
+.settings > button { justify-self: start; font-size: var(--fs-label); }
 [data-eye="R"] .settings > button { justify-self: end; }
-.link { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
-.rates { display: flex; gap: 12px; align-items: center; min-height: 28px; padding-bottom: 4px; font-variant-numeric: tabular-nums;
-  border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: 11px var(--font-mono); }
+.link { display: flex; align-items: center; justify-content: center; gap: var(--sp-6); margin-top: var(--sp-2); }
+.rates { display: flex; gap: var(--sp-12); align-items: center; min-height: var(--h-control); font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
 .rates b { color: var(--text-strong); font-weight: 600; }
 .rates b { display: inline-block; text-align: end; }
 .rates .w4 { min-inline-size: 4ch; }

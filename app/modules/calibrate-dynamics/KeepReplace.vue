@@ -20,7 +20,7 @@ function confirm() {
 
 <template>
   <span class="keep-replace-root">
-  <div class="ui-segmented keep-replace" :class="{ open: !props.choice && !ended }" role="radiogroup" :aria-label="action">
+  <div class="ui-segmented ui-small keep-replace" :class="{ open: !props.choice && !ended }" role="radiogroup" :aria-label="action">
     <button type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'keep' }"
       :aria-checked="props.choice === 'keep'" :disabled="disabled" title="Keep the stored axis"
       @click="emit('choose', 'keep')">{{ props.choice === 'keep' ? '◇ Keep' : 'Keep' }}</button>
@@ -35,8 +35,8 @@ function confirm() {
 
 <style scoped>
 .keep-replace-root { display: inline-flex; }
-.keep-replace { --ui-control-height: 20px; font-size: 11px; }
-.keep-replace button { inline-size: calc(9ch + 12px); padding-inline: 6px; box-sizing: border-box; justify-content: center; }
+.keep-replace { font-size: var(--fs-label); }
+.keep-replace button { inline-size: calc(9ch + 12px); padding-inline: var(--sp-6); box-sizing: border-box; justify-content: center; }
 .keep-replace.open { border-color: var(--decide); }
 .keep-replace button.is-selected { font-weight: 600; }
 </style>

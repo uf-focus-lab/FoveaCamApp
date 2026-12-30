@@ -30,11 +30,11 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
 
 <template>
   <div v-if="!target.autoSelected" class="modes" :class="{ compact }">
-    <UiButton :pressed="target.location.kind === 'track'" :disabled="!canTrack"
+    <UiButton class="motion" :pressed="target.location.kind === 'track'" :disabled="!canTrack"
       :title="canTrack ? 'Track motion' : 'No wide region'" aria-label="Track motion" @click="emit('motion', target.location.kind === 'track' ? 'fixed' : 'track')">
       <TargetSymbol mode="track" /><span v-if="!compact">Track</span>
     </UiButton>
-    <UiSegmented :options="programs" class="programs" label="Content" :model-value="target.program.kind"
+    <UiSegmented wide :options="programs" class="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram">
       <template #option="{ option }">
         <TargetSymbol :mode="option.value" :title="option.disabled ? option.label + ' · No wide region' : option.label" />
@@ -45,10 +45,9 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
 </template>
 
 <style scoped>
-.modes { display: flex; gap: 6px; }
+.modes { display: flex; gap: var(--sp-6); }
 .programs { flex: 1; min-width: 0; }
-.programs :deep(button) { flex: 1; }
-.modes :deep(.button-label) { display: inline-flex; gap: 5px; align-items: center; }
-.compact { --ui-control-height: 22px; gap: 4px; }
-.compact :deep(.ui-control) { padding: 0; }
+.modes :deep(.button-label) { display: inline-flex; gap: var(--sp-4); align-items: center; }
+.compact { gap: var(--sp-4); }
+.compact .motion { padding: 0; }
 </style>

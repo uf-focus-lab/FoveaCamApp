@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const MODULE = resolve(__dirname, "../modules/calibrate-dynamics");
+const TOKENS = readFileSync(resolve(__dirname, "../src/tokens.css"), "utf8");
 const source = (name: string) => readFileSync(resolve(MODULE, name), "utf8");
 
 /** One declaration of a rule in a component's style, in px, with `ch` and `em` at the footer's 11 px mono font. */
@@ -12,13 +13,14 @@ function px(file: string, selector: string, property: string) {
   const rule = style.match(new RegExp(`(^|\\n)${selector.replace(/[.]/g, "\\.")}\\s*\\{([^}]*)\\}`))?.[2];
   const value = rule?.match(new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`))?.[1].trim();
   if (!value) throw new Error(`${file} ${selector} has no ${property}`);
-  const term = (t: string) => t.endsWith("ch") ? parseFloat(t) * CH : t.endsWith("em") ? parseFloat(t) * EM : parseFloat(t);
-  return value.replace(/^calc\(|\)$/g, "").split("+").reduce((sum, t) => sum + term(t.trim()), 0);
+  const token = (t: string) => TOKENS.split(`${t.slice(4, -1)}: `)[1].split(";")[0];
+  const term = (each: string): number => { const t = each.startsWith("var(") ? token(each) : each; return t.endsWith("ch") ? parseFloat(t) * CH : t.endsWith("em") ? parseFloat(t) * EM : parseFloat(t); };
+  return value.replace(/^calc\((.*)\)$/, "$1").split("+").reduce((sum, t) => sum + term(t.trim()), 0);
 }
 
 describe("Mirror Dynamics records footer", () => {
   it("fits the 1100 px window with three open conflicts and Keep | Replace on both eyes, and 800 px with the save row below", () => {
-    const window = 1100, livePadding = 2 * 14, control = 28;
+    const window = 1100, livePadding = 2 * 8, control = 22;
     const gap = px("MirrorRecords.vue", ".axis-pair", "gap");
     // An axis: X, stored f₀, mark, saved f₀, then the fate glyph and the choice slot Keep | Replace fills.
     const axis = CH + 2 * px("MirrorRecords.vue", ".axis-pair .num", "inline-size") + px("MirrorRecords.vue", ".mark", "inline-size")

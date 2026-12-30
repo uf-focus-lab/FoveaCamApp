@@ -147,32 +147,32 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
 </template>
 
 <style scoped>
-.verify { display: grid; gap: 24px; height: 100%; min-height: 0; }
+.verify { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
 figure + figure { position: relative; }
-figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
 .hidden { visibility: hidden; }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 6px; }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: var(--sp-6); }
 /* Two lines always: one per axis, filled or not. */
-.changes { margin: 0; display: grid; grid-auto-rows: 1.3em; min-height: 2.6em; font-variant-numeric: tabular-nums; color: var(--text-strong); }
-.changes > div { display: flex; gap: 10px; white-space: nowrap; overflow: hidden; }
+.changes { margin: 0; display: grid; grid-auto-rows: var(--h-table-row); min-height: calc(2 * var(--h-table-row)); font-variant-numeric: tabular-nums; color: var(--text-strong); }
+.changes > div { display: flex; gap: var(--sp-8); white-space: nowrap; overflow: hidden; }
 .changes dt { color: var(--text-muted); inline-size: 1.5ch; }
 .changes dd { margin: 0; }
 .changes .same dd { color: var(--text-muted); }
 .changes s { color: var(--text-muted); text-decoration: none; }
 .changes b { font-weight: 600; }
-figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.foot { margin: 0; display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+.foot { margin: 0; display: flex; align-items: center; gap: var(--sp-12); min-width: 0; white-space: nowrap; }
 .paired { min-width: 14ch; color: var(--text-muted); }
 .paired.worse { color: var(--warn); font-weight: 600; }
 .readouts.stale > * { opacity: .45; text-decoration: line-through; }
-.rates { display: flex; gap: 8px; flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.rates > span { display: inline-flex; align-items: center; gap: 3px; }
+.rates { display: flex; gap: var(--sp-8); flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rates > span { display: inline-flex; align-items: center; gap: var(--sp-4); }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
 .swatch { inline-size: 18px; block-size: 6px; overflow: visible; }
 .swatch line { stroke-width: 1.5px; }
-.readouts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
+.readouts { margin-left: auto; display: flex; align-items: center; gap: var(--sp-8); flex: none; font-variant-numeric: tabular-nums; }
 .readouts .after { min-width: 14ch; text-align: right; }
 .readouts .sd { font-size: var(--fs-xs); color: var(--text-muted); font-weight: normal; }
 .readouts .worse { color: var(--warn); }
@@ -194,6 +194,6 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .overlay ellipse { stroke-width: 1px; }
 .overlay .before { stroke: var(--text-muted); stroke-dasharray: 4 4; opacity: .8; }
 .placeholder { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 2 4; }
-text { font: 13px var(--font-mono); stroke: none; }
-.reason { flex: 1; min-width: 0; min-height: 1.3em; overflow: hidden; text-overflow: ellipsis; color: var(--danger-text); }
+text { font: var(--fs-title) var(--font-mono); stroke: none; }
+.reason { flex: 1; min-width: 0; min-height: var(--h-table-row); overflow: hidden; text-overflow: ellipsis; color: var(--danger-text); }
 </style>

@@ -143,19 +143,19 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
 
 .duty.muted { color: var(--text-muted); }
 .mark { display: inline-grid; place-items: center; inline-size: 11px; color: var(--text-muted); }
-.checked { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
+.checked { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
 .hidden { visibility: hidden; }
-.pattern { display: grid; gap: 12px; align-content: start; height: 100%; }
-figure { margin: 0; display: grid; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.readouts { margin-left: auto; display: flex; gap: 14px; min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.pattern { display: grid; gap: var(--sp-12); align-content: start; height: 100%; }
+figure { margin: 0; display: grid; gap: var(--sp-6); }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+.readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
 .hz { min-width: 12ch; }
 .duty { min-width: 14ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }
 .clock { min-width: 8ch; color: var(--text-muted); }
-small { color: var(--text-muted); font-size: 11px; }
+small { color: var(--text-muted); font-size: var(--fs-label); }
 .strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
@@ -168,7 +168,7 @@ small { color: var(--text-muted); font-size: 11px; }
 .clip-box { stroke: var(--danger); stroke-width: 3px; }
 .fault.off-comb .tick path { stroke: var(--danger); stroke-dasharray: 2 2; }
 .end { stroke: var(--text-faint); stroke-width: 1px; }
-.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+.reason { margin: 0; min-height: var(--h-table-row); color: var(--danger-text); }
 .room { width: 100%; height: 12px; display: block; }
 .room * { vector-effect: non-scaling-stroke; }
 .room .axis { stroke: var(--border-strong); stroke-width: 1px; }

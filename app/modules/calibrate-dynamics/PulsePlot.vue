@@ -100,19 +100,19 @@ function inspect(e: PointerEvent) {
 </template>
 
 <style scoped>
-section { display: grid; grid-template-rows: 22px minmax(92px, 1fr); gap: 3px; min-height: 0; }
-header { display: flex; align-items: center; gap: 12px; color: var(--text-strong); }
+section { display: grid; grid-template-rows: 22px minmax(92px, 1fr); gap: var(--sp-4); min-height: 0; }
+header { display: flex; align-items: center; gap: var(--sp-12); color: var(--text-strong); }
 output { margin-left: auto; }
-.key { color: var(--text-dim); font-size: 11px; }
-.key::before { content: ""; display: inline-block; width: 19px; border-top: 1px dashed; vertical-align: middle; margin-right: 5px; }
+.key { color: var(--text-dim); font-size: var(--fs-label); }
+.key::before { content: ""; display: inline-block; width: 19px; border-top: 1px dashed; vertical-align: middle; margin-right: var(--sp-4); }
 .plot { min-width: 0; min-height: 0; position: relative; }
 svg { position: absolute; inset: 0; overflow: visible; }
 .interactive { cursor: crosshair; }
-text { fill: var(--text-muted); font-size: 11px; }
+text { fill: var(--text-muted); font-size: var(--fs-label); }
 line { stroke: var(--border); }
 rect, .zero { stroke: var(--border-muted); fill: none; }
 polyline { stroke-width: 1.7; fill: none; stroke-linejoin: round; }
 .probe { stroke: var(--text-muted); stroke-dasharray: 2 3; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
-  padding: 8px; background: var(--bg-panel-alt); color: var(--text-muted); }
+  padding: var(--sp-8); background: var(--bg-panel-alt); color: var(--text-muted); }
 </style>
