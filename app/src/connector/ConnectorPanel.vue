@@ -185,7 +185,7 @@ function run(command: string, moves: boolean) {
       <div v-if="!peers.length" class="none">No accessories</div>
     </RowScroller>
     <form class="dial-add ui-small" @submit.prevent="addDial">
-      <UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" @keydown.enter="addDial" />
+      <UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" />
       <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" />
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
       <span class="refused" role="alert" :title="fault || undefined"><template v-if="fault"><StateGlyph state="fault" :size="12" /><span>{{ fault }}</span></template></span>

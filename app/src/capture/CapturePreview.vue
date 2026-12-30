@@ -188,7 +188,9 @@ function save(directory: string, sequence: string, img_format: string) {
     >
       <UiButton v-if="props.session !== 'mirror-link'" icon="camera" :pending="captureBusy" title="Capture a shot" @click="triggerCapture">Capture</UiButton>
       <StateGlyph v-else state="idle" title="Press Ctrl/Cmd-S in MirrorLink to capture the displayed preview" />
-      <StateGlyph v-if="capture_error" state="fault" :title="capture_error" />
+      <template v-if="capture_error" #fault>
+        <span class="fault" role="alert" :title="capture_error"><StateGlyph state="fault" /><span>{{ capture_error }}</span></span>
+      </template>
     </SaveControls>
     <HorizontalDivision :division="0.2" class="content">
       <template #left>
@@ -224,6 +226,17 @@ function save(directory: string, sequence: string, img_format: string) {
   background-color: var(--bg-chrome);
 }
 .content { flex: 1; min-block-size: 0; }
+.fault {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-inline-size: 0;
+  max-inline-size: 40%;
+  color: var(--danger-text);
+  white-space: nowrap;
+  & > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+}
 
 .meta-container,
 .frame-container {

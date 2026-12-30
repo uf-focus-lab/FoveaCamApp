@@ -56,6 +56,8 @@ function save() {
 <template>
   <div class="save-controls ui-controls native-controls">
     <SavePathField v-model:dir="save_path" v-model:name="sequence" v-model:valid="path_valid" class="path" :disabled="busy" @submit="save" />
+    <!-- Between the path and the buttons, so that the buttons stay where they are. -->
+    <slot name="fault" />
     <span v-if="png16" class="ext" title="16-bit data is saved as PNG">.png</span>
     <UiSegmented v-else v-model="img_format" label="Image format" :options="formats" />
     <UiButton icon="save" variant="primary" title="Save" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>

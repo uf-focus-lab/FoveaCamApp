@@ -167,5 +167,6 @@ pre {
   max-block-size: calc(9 * var(--h-table-row)); margin: var(--sp-2) 0; overflow: auto; color: var(--text-dim); font: var(--fs-label)/var(--h-table-row) var(--ui-mono);
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }
-@media (max-height: 4var(--h-caption)) { .operation-log { flex-basis: calc(5 * var(--h-caption)); } }
+/* The bar and four entries. */
+@media (max-height: 420px) { .operation-log { flex-basis: calc(var(--h-control) + 2 * var(--sp-4) + 4 * var(--h-caption)); } }
 </style>
