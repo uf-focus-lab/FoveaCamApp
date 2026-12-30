@@ -76,7 +76,7 @@ constexpr double NO_RING = 0;
  *  capture hook, the JS handoff, and the test driver. The
  *  producer delivers frames ALREADY CONVERTED to the pipe's advertised format
  *  (e.g. BGRA8); the publisher stays raw-memcpy+seqlock, convert-agnostic. A
- *  C++ producer obtains its sink via `PipeHub::instance().sink(pipeId)`. */
+ *  C++ producer holds its sink, the publisher `PipeHub::instance().shared(id)`. */
 class FrameSink {
 public:
   virtual ~FrameSink() = default;
@@ -270,7 +270,7 @@ struct PipeEntry {
 };
 
 /** Process-wide pipe registry/broker. A C++ producer (B's Aravis capture
- *  subscriber) obtains its `FrameSink` via `PipeHub::instance().sink(id)`; the
+ *  subscriber) obtains its `FrameSink` via `PipeHub::instance().shared(id)`; the
  *  orchestrator drives advertise/connect/probe/drop through the NAPI surface. */
 class PipeHub {
 public:
@@ -290,26 +290,16 @@ public:
    *  effect for an unknown id or an epoch that is no longer live. */
   uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch,
                       double hz = Demand::EVERY_FRAME);
-  Publisher &publisher(const std::string &id);   // throws if unknown
-  Publisher::Ptr shared(const std::string &id);  // nullptr if unknown
-  FrameSink *sink(const std::string &id) { return shared(id).get(); }
+  // Another thread may drop the pipe at any time: hold the pointer while using it.
+  Publisher::Ptr publisher(const std::string &id); // throws if unknown
+  Publisher::Ptr shared(const std::string &id);    // nullptr if unknown
   void setConsumerGate(const std::string &id, ConsumerGate gate); // throws if unknown
   void attachSynthetic(const std::string &id, double fps, uint8_t seed);
   void injectStall(const std::string &id, double ms);
   /** Drops an advertised pipe; a graph node's output throws. */
   void drop(const std::string &id);
-  /** One advertised pipe's identity/liveness row (topology discovery WITHOUT
-   *  connecting). */
-  struct ListEntry {
-    std::string id;
-    PipeSpec spec;
-    uint32_t epoch = 0;
-    uint32_t consumers = 0;
-    bool closed = false;
-    uint64_t bytesTotal = 0; // see Publisher::bytesTotal
-  };
-  /** Enumerate every advertised pipe (dropped pipes absent). */
-  std::vector<ListEntry> list();
+  /** Every pipe advertised now. */
+  std::vector<Publisher::Ptr> list();
 
 private:
   std::mutex m_;

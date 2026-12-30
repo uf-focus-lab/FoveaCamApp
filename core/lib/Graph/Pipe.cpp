@@ -358,40 +358,29 @@ void PipeHub::shutdown(const void *owner) {
     drop(id);
 }
 
-std::vector<PipeHub::ListEntry> PipeHub::list() {
+std::vector<Publisher::Ptr> PipeHub::list() {
   std::lock_guard<std::mutex> lock(m_);
-  std::vector<ListEntry> out;
+  std::vector<Publisher::Ptr> out;
   out.reserve(pipes_.size());
-  for (auto &kv : pipes_) {
-    auto &p = *kv.second.publisher;
-    out.push_back({kv.first, p.spec(), p.epoch(), p.consumers(), p.isClosed(),
-                   p.bytesTotal()});
-  }
+  for (const auto &[id, entry] : pipes_)
+    out.push_back(entry.publisher);
   return out;
 }
 
 uint32_t PipeHub::disconnect(const std::string &id,
                              std::optional<uint32_t> epoch, double hz) {
-  Publisher *pub = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(m_);
-    auto it = pipes_.find(id);
-    if (it == pipes_.end())
-      return 0;
-    pub = it->second.publisher.get();
-    if (epoch && *epoch != pub->epoch())
-      return 0;
-  }
+  const auto pub = shared(id);
+  if (!pub || (epoch && *epoch != pub->epoch()))
+    return 0;
   // The consumer gate fires outside the hub lock; hub mutation is NAPI-thread.
   return pub->disconnect(hz);
 }
 
-Publisher &PipeHub::publisher(const std::string &id) {
-  std::lock_guard<std::mutex> lock(m_);
-  auto it = pipes_.find(id);
-  if (it == pipes_.end())
+Publisher::Ptr PipeHub::publisher(const std::string &id) {
+  auto pub = shared(id);
+  if (!pub)
     throw std::runtime_error("unknown pipe id: " + id);
-  return *it->second.publisher;
+  return pub;
 }
 
 Publisher::Ptr PipeHub::shared(const std::string &id) {
@@ -401,16 +390,8 @@ Publisher::Ptr PipeHub::shared(const std::string &id) {
 }
 
 void PipeHub::setConsumerGate(const std::string &id, ConsumerGate gate) {
-  Publisher *pub = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(m_);
-    auto it = pipes_.find(id);
-    if (it == pipes_.end())
-      throw std::runtime_error("unknown pipe id: " + id);
-    pub = it->second.publisher.get();
-  }
   // The gate subscribes to a stream, so it fires outside the hub lock.
-  pub->setConsumerGate(std::move(gate));
+  publisher(id)->setConsumerGate(std::move(gate));
 }
 
 void PipeHub::attachSynthetic(const std::string &id, double fps, uint8_t seed) {

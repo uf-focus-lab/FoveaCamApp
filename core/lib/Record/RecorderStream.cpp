@@ -32,8 +32,8 @@ constexpr std::chrono::seconds DRAIN_TIMEOUT{2};
 
 // The producer's queue as it stands: the one a compressor opened last.
 std::shared_ptr<Pipe::Backlog> backlogOf(const std::string &pipeId) {
-  auto &hub = Pipe::PipeHub::instance();
-  return hub.sink(pipeId) ? hub.publisher(pipeId).backlog() : nullptr;
+  const auto pub = Pipe::PipeHub::instance().shared(pipeId);
+  return pub ? pub->backlog() : nullptr;
 }
 } // namespace
 
@@ -122,14 +122,14 @@ void RecorderStream::addStream(const std::string &name,
   // Resolve the publisher + attach the tap (NAPI thread — serialized with
   // advertise/drop). An unknown pipe throws; roll the live flag back.
   try {
-    auto &pub = Pipe::PipeHub::instance().publisher(pipeId);
-    pub.addRecordTap(reinterpret_cast<uintptr_t>(s),
-                     [this, s](const void *data, const Pipe::FrameInfo &info,
-                               const ShmRing::FrameMeta &meta,
-                               const Pipe::ShareFrame &share) {
-                       ingest(*s, data, info, meta, share);
-                     },
-                     [this, s](Pipe::Publisher &next) { moved(*s, next); });
+    const auto pub = Pipe::PipeHub::instance().publisher(pipeId);
+    pub->addRecordTap(reinterpret_cast<uintptr_t>(s),
+                      [this, s](const void *data, const Pipe::FrameInfo &info,
+                                const ShmRing::FrameMeta &meta,
+                                const Pipe::ShareFrame &share) {
+                        ingest(*s, data, info, meta, share);
+                      },
+                      [this, s](Pipe::Publisher &next) { moved(*s, next); });
   } catch (...) {
     std::scoped_lock lock(m_);
     s->live = false;
@@ -149,7 +149,7 @@ void RecorderStream::detachTap(Stream &s) {
   try {
     Pipe::PipeHub::instance()
         .publisher(s.pipeId)
-        .removeRecordTap(reinterpret_cast<uintptr_t>(&s));
+        ->removeRecordTap(reinterpret_cast<uintptr_t>(&s));
   } catch (...) {
   }
 }

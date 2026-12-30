@@ -440,14 +440,13 @@ Napi::Value reportOut(Napi::Env env) {
       queues[{link.to, row.inputs.size()}] = link.stats;
     row.inputs.push_back({link.from, link.port, link.lossless ? 0 : 1, {}, {}, link.tag});
   }
-  auto &hub = Pipe::PipeHub::instance();
-  for (const auto &entry : hub.list())
-    if (!at.contains(entry.id)) {
-      auto &row = rowOf(entry.id);
+  for (const auto &pipe : Pipe::PipeHub::instance().list())
+    if (const auto &id = pipe->spec().id; !at.contains(id)) {
+      auto &row = rowOf(id);
       row.kind = "pipe";
       row.transport = "pipe";
-      row.output = hub.shared(entry.id);
-      row.stats = row.output->probe();
+      row.output = pipe;
+      row.stats = pipe->probe();
     }
 
   const auto runsJs = [&](const std::string &id) {

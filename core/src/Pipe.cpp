@@ -96,14 +96,14 @@ Value connect(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
-    auto &pub = PipeHub::instance().publisher(id);
-    pub.connect(rateArgument(info[1]));
+    const auto pub = PipeHub::instance().publisher(id);
+    pub->connect(rateArgument(info[1]));
     auto handle = Object::New(env);
     handle.Set("pipeId", String::New(env, id));
-    handle.Set("shmName", String::New(env, pub.shmName()));
-    handle.Set("spec", specToObject(env, pub.spec()));
-    handle.Set("ringDepth", Number::New(env, pub.spec().ringDepth));
-    handle.Set("epoch", Number::New(env, pub.epoch())); // reuse-safe identity
+    handle.Set("shmName", String::New(env, pub->shmName()));
+    handle.Set("spec", specToObject(env, pub->spec()));
+    handle.Set("ringDepth", Number::New(env, pub->spec().ringDepth));
+    handle.Set("epoch", Number::New(env, pub->epoch())); // reuse-safe identity
     auto layout = Object::New(env);
     layout.Set("layoutVersion", Number::New(env, ShmRing::LAYOUT_VERSION));
     layout.Set("magic", String::New(env, std::string(ShmRing::MAGIC, 7)));
@@ -133,7 +133,7 @@ Value consumers(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
-    return Number::New(env, PipeHub::instance().publisher(id).consumers());
+    return Number::New(env, PipeHub::instance().publisher(id)->consumers());
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();
@@ -143,7 +143,7 @@ Value consumers(const CallbackInfo &info) {
 Value close(const CallbackInfo &info) {
   auto env = info.Env();
   try {
-    PipeHub::instance().publisher(info[0].As<String>().Utf8Value()).close();
+    PipeHub::instance().publisher(info[0].As<String>().Utf8Value())->close();
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
   }
@@ -181,7 +181,7 @@ Value probe(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
-    return Arv::meterSnapshotToJs(env, PipeHub::instance().publisher(id).probe());
+    return Arv::meterSnapshotToJs(env, PipeHub::instance().publisher(id)->probe());
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();
@@ -216,8 +216,8 @@ Value offerFrame(const CallbackInfo &info) {
     const uint8_t byte =
         info[3].IsNumber() ? static_cast<uint8_t>(info[3].As<Number>().Uint32Value())
                            : 0;
-    auto &pub = PipeHub::instance().publisher(id);
-    const uint32_t channels = pub.spec().channels;
+    const auto pub = PipeHub::instance().publisher(id);
+    const uint32_t channels = pub->spec().channels;
     const size_t dimsBytes = static_cast<size_t>(w) * h * channels;
     const size_t payloadBytes =
         info[4].IsNumber()
@@ -230,10 +230,10 @@ Value offerFrame(const CallbackInfo &info) {
       for (size_t i = 0; i < payloadBytes; ++i)
         buf[i] = static_cast<uint8_t>((byte + i) & 0xff);
       fi.payloadBytes = payloadBytes;
-      pub.offer(buf.data(), fi, meta);
+      pub->offer(buf.data(), fi, meta);
     } else {
       std::vector<uint8_t> buf(dimsBytes, byte);
-      pub.offer(buf.data(), fi, meta);
+      pub->offer(buf.data(), fi, meta);
     }
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
@@ -279,14 +279,14 @@ Value list(const CallbackInfo &info) {
     auto entries = PipeHub::instance().list();
     auto arr = Array::New(env, entries.size());
     uint32_t i = 0;
-    for (const auto &e : entries) {
+    for (const auto &pipe : entries) {
       auto o = Object::New(env);
-      o.Set("id", String::New(env, e.id));
-      o.Set("spec", specToObject(env, e.spec));
-      o.Set("epoch", Number::New(env, e.epoch));
-      o.Set("consumers", Number::New(env, e.consumers));
-      o.Set("closed", Boolean::New(env, e.closed));
-      o.Set("bytesTotal", Number::New(env, static_cast<double>(e.bytesTotal)));
+      o.Set("id", String::New(env, pipe->spec().id));
+      o.Set("spec", specToObject(env, pipe->spec()));
+      o.Set("epoch", Number::New(env, pipe->epoch()));
+      o.Set("consumers", Number::New(env, pipe->consumers()));
+      o.Set("closed", Boolean::New(env, pipe->isClosed()));
+      o.Set("bytesTotal", Number::New(env, static_cast<double>(pipe->bytesTotal())));
       arr.Set(i++, o);
     }
     return arr;
