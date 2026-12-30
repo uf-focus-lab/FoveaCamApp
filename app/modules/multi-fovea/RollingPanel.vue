@@ -225,7 +225,7 @@ useAutoDetection(detectorActive, async () => region.value ? lookWide() : null, f
   if (!region.value) return;
   selector.update(targets.value, found, {
     frame: frame.value, field: region.value, tracks: status.tracks,
-    reseed: id => { void props.session.call("reseedRolling", { id }).catch(() => {}); },
+    reseed: id => { void props.session.call("reseedRolling", { id }); },
     stereo: stereo.value, baseHz: baseHz.value,
   });
 }, () => { autoSelect.value = false; });
@@ -323,7 +323,7 @@ function remove(i: number) {
 async function reseed() {
   reseeding.value = true;
   try {
-    await props.session.call("reseedRolling", { id: current.value.id }).catch(() => {});
+    await props.session.call("reseedRolling", { id: current.value.id });
   } finally {
     reseeding.value = false;
   }

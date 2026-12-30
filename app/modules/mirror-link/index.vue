@@ -370,15 +370,11 @@ async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, eve
     clicks[eye] = ++inspectionClicks[eye];
   }
   if (!Object.keys(requests).length) return;
-  try {
-    const opened = await session.call("inspectDecoder", { requests });
-    if (!inspectorAvailable) return;
-    for (const eye of eyes) {
-      if (opened[eye] !== undefined && clicks[eye] === inspectionClicks[eye])
-        window.foveaBridge.openDebugWindow("mirror-link", eye === "L" ? "decoder-left" : "decoder-right");
-    }
-  } catch {
-    // Session command errors are surfaced by the shared error tray.
+  const opened = await session.call("inspectDecoder", { requests });
+  if (!inspectorAvailable) return;
+  for (const eye of eyes) {
+    if (opened[eye] !== undefined && clicks[eye] === inspectionClicks[eye])
+      window.foveaBridge.openDebugWindow("mirror-link", eye === "L" ? "decoder-left" : "decoder-right");
   }
 }
 function patchCheckerCapture(side: Eye, patch: { count?: number; armed?: boolean }) {

@@ -92,6 +92,10 @@ command as any other, and ends a halt, while an object equal to the one shown se
   value, a correction, or after a refusal, which goes to the error tray, the value from before.
 - Named limit: edits that merged are refused together.
 
+<a id="refused-command"></a>**A refused command goes to the error tray and the page stays.** Its promise still
+rejects; a caller catches only to show the reason in a place of its own. `ErrorBoundary` replaces a page for any
+other error, and for a command refused while the page was being set up.
+
 ## State patches {#patch}
 
 Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.write`

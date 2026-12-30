@@ -271,17 +271,16 @@ const ROLE_OPTIONS = [
 /** Why two claimed fovea roles do not make a pair, on the cameras that claim one. */
 const pairBlocked = computed(() => view.value?.role === "L" || view.value?.role === "R" ? session.telemetry.pair_blocked : null);
 
-/** Marks `busy` until the command ends; the error tray has its refusal. */
-async function during(busy: Ref<boolean>, command: Promise<unknown>) {
+/** Marks `busy` until the command ends. */
+function during(busy: Ref<boolean>, command: Promise<unknown>) {
   busy.value = true;
-  await command.catch(() => {});
-  busy.value = false;
+  return command.finally(() => { busy.value = false; });
 }
 
 const formatBusy = ref(false);
 function changePixelFormat(format: string) {
   if (formatBusy.value || format === view.value?.pixel_format) return;
-  void during(formatBusy, variant === "pair"
+  return during(formatBusy, variant === "pair"
     ? session.call("setPairPixelFormat", { format })
     : session.call("setPixelFormat", { serial: camSerial.value, format }));
 }
@@ -307,7 +306,7 @@ const divergentLabels = computed(() =>
 // flows) — the buttons must show it and refuse re-entry.
 const unifyBusy = ref(false);
 function unify(source: string) {
-  if (!unifyBusy.value) void during(unifyBusy, session.call("unifyPair", { source }));
+  if (!unifyBusy.value) return during(unifyBusy, session.call("unifyPair", { source }));
 }
 
 const budgetText = computed(() => {
