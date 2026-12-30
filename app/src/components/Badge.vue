@@ -23,6 +23,7 @@ defineProps<{
     font-size: var(--fs-label);
     line-height: var(--h-table-row);
     font-weight: normal;
+    white-space: nowrap;
     color: var(--theme);
     border: 1.5px solid var(--theme);
     &.solid {

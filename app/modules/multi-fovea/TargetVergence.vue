@@ -72,7 +72,7 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 </template>
 
 <style scoped>
-.vergence { border-block: 1px solid var(--border); }
+.vergence { anchor-name: --vergence; border-block: 1px solid var(--border); }
 .bar, .row, label { display: flex; align-items: center; gap: var(--sp-6); }
 .bar { min-height: calc(var(--h-control) + 2 * var(--sp-2)); }
 .disclosure { flex: 1; justify-content: flex-start; padding-inline: 0; font-weight: 600; }
@@ -82,8 +82,10 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 .row :deep(.number) { width: var(--w-select); }
 .distance > span { color: var(--text-muted); font-size: var(--fs-title); }
 .status { color: var(--text-muted); }
-.parameters { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block;
-  margin: var(--sp-4) 0; padding: var(--sp-8); min-width: var(--w-slider); color: var(--text); background: var(--bg-app);
+/* Beside the column, where it covers no other row of it; over it where the column takes the whole width. */
+.parameters { position: fixed; inset: auto; position-anchor: --vergence; position-area: left span-bottom;
+  position-try-fallbacks: flip-block, bottom span-left, top span-left;
+  margin: 0 var(--sp-12); padding: var(--sp-8); min-width: var(--w-slider); color: var(--text); background: var(--bg-app);
   border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }
 .parameters .row + .row { margin-top: var(--sp-6); }
 </style>

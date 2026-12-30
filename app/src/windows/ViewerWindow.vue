@@ -2385,7 +2385,8 @@ function onPanelResizeUp(): void {
       grid-auto-rows: minmax(0, 1fr);
       gap: var(--sp-6);
       &.enlarged { grid-template-columns: minmax(0, 1fr); }
-      .tile-head { padding-right: var(--sp-12); }
+      // Clear of the picture's own icon, which stands over the head.
+      .tile-head { padding-right: 0; &::after { content: ""; flex: none; inline-size: var(--h-caption); } }
       :deep(.title) { font-size: var(--fs-label); }
     }
     // While a tile reorder is in progress, the grabbed header reads as grabbing.
