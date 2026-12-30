@@ -117,7 +117,6 @@ function toMat(H: number[]) {
           :fill="THEME.L"
         />
       </StreamView>
-      <Matrix class="homography" v-if="telemetry.projection.L" :mat="toMat(telemetry.projection.L.H)" :round="2" />
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C">
@@ -134,6 +133,14 @@ function toMat(H: number[]) {
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
         <UiRow label="Marker Size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
         <UiRow label="Marker Zoom"><UiNumberField v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
+      </div>
+      <div class="homographies">
+        <template v-for="role in (['L', 'R'] as const)" :key="role">
+          <figure v-if="telemetry.projection[role]" :title="`${ROLE[role]} homography`">
+            <figcaption :style="{ color: THEME[role] }">{{ role }}</figcaption>
+            <Matrix :mat="toMat(telemetry.projection[role]!.H)" :round="2" />
+          </figure>
+        </template>
       </div>
     </div>
     <div class="view">
@@ -171,7 +178,6 @@ function toMat(H: number[]) {
           :fill="THEME.R"
         />
       </StreamView>
-      <Matrix class="homography" v-if="telemetry.projection.R" :mat="toMat(telemetry.projection.R.H)" :round="2" />
     </div>
   </div>
   <RemoteCanvasTeleport>
@@ -183,10 +189,12 @@ function toMat(H: number[]) {
 
 <style scoped>
 .cameras {
-  /* Two captions, the rows between the pictures and the matrix below them. */
-  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 4 * var(--sp-4) + var(--sp-2) + var(--h-control) + var(--h-row) + 3 * (var(--h-table-row) + 2 * var(--sp-4)));
+  /* Two captions and the rows between the pictures. */
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + var(--sp-2) + var(--h-control) + var(--h-row));
 }
 .rows { display: grid; gap: var(--sp-2); inline-size: 100%; margin-block: var(--sp-4); }
-.homography { margin-block-start: var(--sp-4); }
+.homographies { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-4); inline-size: 100%; margin-block-start: var(--sp-4); }
+figure { margin: 0; }
+figcaption { block-size: var(--h-row); font-size: var(--fs-label); line-height: var(--h-row); font-weight: 600; }
 .volts { white-space: pre; }
 </style>

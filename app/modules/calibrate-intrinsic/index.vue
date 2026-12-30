@@ -157,7 +157,7 @@ const pendingWrites = usePendingWrites();
             <span>&times;</span>
             <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="999" :step="1" :digits="0" />
           </UiRow>
-          <RangeSlider v-model.number="pattern_size_mm" :min="1" :max="50" :step="1" title="Side of a projected square">
+          <RangeSlider v-model.number="pattern_size_mm" class="square" :min="1" :max="50" :step="1" title="Side of a projected square">
             <span>Square</span>
             <span>{{ pattern_size_mm.toFixed(2) }} mm</span>
           </RangeSlider>
@@ -170,7 +170,7 @@ const pendingWrites = usePendingWrites();
               @update:model-value="(v: PreDefinedDictionary) => (state.dictionary = v)"
             />
           </UiRow>
-          <RangeSlider v-model.number="state.scale" :min="1" :max="8" :step="1">
+          <RangeSlider v-model.number="state.scale" class="square" :min="1" :max="8" :step="1">
             <span>Detector Downscale</span>
             <span>1 / {{ state.scale }}</span>
           </RangeSlider>
@@ -215,27 +215,31 @@ const pendingWrites = usePendingWrites();
   --bar: calc(var(--h-control) + 2 * var(--sp-4) + 1px); /* the back bar stands over the page */
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) calc(var(--w-slider) + 2 * var(--sp-8));
+  --stream: calc((var(--page-height) - var(--bar) - 2 * var(--sp-8) - 2 * var(--h-caption)) * 4 / 3);
+  /* The side takes what the picture leaves. */
+  grid-template-columns: minmax(0, calc(var(--stream) + 2 * var(--sp-8))) minmax(calc(var(--w-slider) + 2 * var(--sp-8)), 1fr);
   block-size: var(--page-height);
   padding-block-start: var(--bar);
 }
 .picture { display: grid; place-items: start center; padding-inline: var(--sp-8); padding-block-start: var(--sp-8); }
 .stream {
-  inline-size: min(100%, (var(--page-height) - var(--bar) - 2 * var(--sp-8) - 2 * var(--h-caption)) * 4 / 3);
+  inline-size: min(100%, var(--stream));
   aspect-ratio: 4 / 3;
 }
-.side { display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
+.side { --row-max: var(--w-slider); display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
 .samples { flex: 1; min-block-size: 0; }
 .records {
   flex: 1;
   min-block-size: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--w-picture-min), 50% - var(--sp-4) / 2), 1fr));
   gap: var(--sp-4);
   align-content: start;
   overflow-y: auto;
 }
-.buttons { display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: var(--sp-2) var(--sp-4); }
+.square, .buttons { max-inline-size: var(--w-slider); }
+.buttons { position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: var(--sp-2) var(--sp-4); }
+.buttons > .pending { position: absolute; inset: auto var(--sp-4) 0 auto; block-size: var(--h-control); }
 .needed { grid-area: 1 / 2; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; text-align: center; }
 .buttons > :not(.needed) { grid-row: 2; }
 </style>

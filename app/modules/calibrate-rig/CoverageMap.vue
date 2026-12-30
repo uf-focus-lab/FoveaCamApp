@@ -19,6 +19,6 @@ const covered = computed(() => `${levels.value.filter(Boolean).length}/${props.c
 </template>
 
 <style scoped>
-.coverage-map { display: block; block-size: 54px; flex: none; outline: 1px solid var(--border-strong); }
+.coverage-map { display: block; block-size: calc(4 * var(--h-table-row)); flex: none; outline: 1px solid var(--border-strong); }
 .field { fill: var(--bg-canvas); }
 </style>

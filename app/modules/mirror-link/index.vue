@@ -166,31 +166,23 @@ function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
 }
 
 const drawer_height = ref(0);
-const vergenceDialog = ref<HTMLDialogElement | null>(null);
+const vergencePanel = ref<HTMLElement | null>(null);
+const vergencePanelHeight = ref(0);
+const vergenceOpen = ref(false);
 const vergenceSettingsButton = ref<InstanceType<typeof UiButton> | null>(null);
-function onVergenceKey(event: KeyboardEvent) { if (event.key === "Escape") { event.preventDefault(); closeVergenceSettings(); } }
-function onVergenceOutside(event: PointerEvent) {
-  if (event.target instanceof Node && !vergenceDialog.value?.contains(event.target) && !vergenceSettingsButton.value?.$el.contains(event.target)) closeVergenceSettings();
+/** What the drawer and the vergence settings over it take from the page. */
+const taken = computed(() => drawer_height.value + (vergenceOpen.value ? vergencePanelHeight.value : 0));
+const vergencePanelSize = new ResizeObserver(() => { vergencePanelHeight.value = vergencePanel.value?.offsetHeight ?? 0; });
+watch(vergencePanel, (panel) => { vergencePanelSize.disconnect(); if (panel) vergencePanelSize.observe(panel); });
+onUnmounted(() => vergencePanelSize.disconnect());
+function toggleVergenceSettings() {
+  if (vergenceOpen.value) { closeVergenceSettings(); return; }
+  vergenceOpen.value = true;
+  void nextTick(() => vergencePanel.value?.querySelector<HTMLButtonElement>(".close")?.focus());
 }
-function openVergenceSettings() {
-  if (vergenceDialog.value?.open) { closeVergenceSettings(); return; }
-  vergenceDialog.value?.show();
-  void nextTick(() => vergenceDialog.value?.querySelector<HTMLButtonElement>("button")?.focus());
-  window.addEventListener("keydown", onVergenceKey);
-  window.addEventListener("pointerdown", onVergenceOutside);
-}
-function closeVergenceSettings() { vergenceDialog.value?.close(); }
-function restoreVergenceFocus() {
-  window.removeEventListener("keydown", onVergenceKey);
-  window.removeEventListener("pointerdown", onVergenceOutside);
+function closeVergenceSettings() {
+  vergenceOpen.value = false;
   void nextTick(() => vergenceSettingsButton.value?.$el.focus());
-}
-onUnmounted(() => { window.removeEventListener("keydown", onVergenceKey); window.removeEventListener("pointerdown", onVergenceOutside); });
-function closeOnBackdrop(event: MouseEvent) {
-  if (vergenceDialog.value && event.target === vergenceDialog.value) {
-    const rect = vergenceDialog.value.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeVergenceSettings();
-  }
 }
 function profileProxy(side: "L" | "R"): ScanProfile {
   return new Proxy({} as ScanProfile, {
@@ -788,7 +780,7 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div class="camera-row mirror-workspace" :style="{ '--drawer': drawer_height + 'px' }">
+  <div class="camera-row mirror-workspace" :style="{ '--drawer': taken + 'px' }">
     <div class="cameras">
       <div class="view eye-view">
         <StreamView
@@ -952,7 +944,7 @@ const statusR = computed(() => ringStatus("R"));
         </MirrorPad>
       </section>
       <div class="workspace-actions">
-        <!-- A plain row, NOT a ConfigEntry: that renders a <label>, which would
+        <!-- A plain row, not a <label>, which would
              forward a click on the status text to the button and toggle a
              hardware exposure override. -->
         <div class="scan-row ui-controls native-controls">
@@ -970,7 +962,7 @@ const statusR = computed(() => ringStatus("R"));
               {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
             </UiButton>
             <UiButton ref="vergenceSettingsButton" class="settings-button" icon="sliders"
-              title="Auto Vergence settings" aria-label="Auto Vergence settings" @click="openVergenceSettings" />
+              title="Auto Vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" @click="toggleVergenceSettings" />
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
             <span v-if="failed.length" class="failed">
@@ -1139,12 +1131,9 @@ const statusR = computed(() => ringStatus("R"));
       </UiPanel>
     </div>
   </Drawer>
-  <dialog ref="vergenceDialog" class="vergence-dialog ui-controls native-controls" aria-label="Auto Vergence settings" @click="closeOnBackdrop" @close="restoreVergenceFocus">
-    <div>
+  <section v-if="vergenceOpen" ref="vergencePanel" class="vergence-panel ui-controls native-controls" aria-label="Auto Vergence settings"
+    :class="{ alone: !drawer_height }" :style="{ insetBlockEnd: drawer_height + 'px' }" @keydown.esc="closeVergenceSettings">
     <UiPanel title="Alignment">
-      <template #head>
-        <UiButton class="actions" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
-      </template>
       <div class="dofs" @pointerdown="holdDof">
         <RangeSlider
           v-model="verge" tick-marks="both" aria-label="Verge Distance"
@@ -1193,10 +1182,10 @@ const statusR = computed(() => ringStatus("R"));
         <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
       </RangeSlider>
     </UiPanel>
-    </div>
-    <UiPanel title="Gains" hint="How fast each quantity closes its error">
+    <UiPanel class="gains" title="Gains" hint="How fast each quantity closes its error">
       <template #head>
         <UiButton class="actions" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
+        <UiButton class="close" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
       </template>
       <RangeSlider
         v-for="g in GAINS"
@@ -1225,7 +1214,7 @@ const statusR = computed(() => ringStatus("R"));
         <span>{{ minScore.toFixed(2) }}</span>
       </RangeSlider>
     </UiPanel>
-  </dialog>
+  </section>
 </template>
 
 <style scoped lang="scss">
@@ -1415,23 +1404,27 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 }
 
 .dofs { display: grid; gap: var(--sp-2); }
-.vergence-dialog {
+// A band over the drawer: the page gives it its height, so that it covers nothing.
+.vergence-panel {
   position: fixed;
-  // At the bottom, over the gains: the pictures it is set by stay in sight, and so do Start and Stop.
-  inset: auto 0 var(--sp-8);
-  z-index: 13; // over the drawer
-  margin: 0 auto;
-  inline-size: min(100vw - 2 * var(--sp-8), 2 * (var(--w-slider) + 2 * var(--sp-8)));
-  max-block-size: 85vh;
-  &[open] { display: flex; }
-  > * { flex: 1 1 0; }
+  inset: auto 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  // Under it, the handle of a closed drawer.
+  &.alone { padding-block-end: var(--h-caption); }
+  border-block-start: 1px solid var(--border);
+  background: var(--bg-chrome);
+  > * { padding-block: var(--sp-6); flex: 1 1 calc(var(--w-slider-min) + 2 * var(--sp-8)); max-inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
   > * + * { border-inline-start: 1px solid var(--border); }
-  overflow-y: auto;
-  padding: 0;
-  border: 1px solid var(--border);
-  background: var(--bg-app);
-  color: var(--text);
-  box-shadow: 0 8px 40px #0008;
-  &::backdrop { background: #0004; }
+  > .gains {
+    flex-grow: 2;
+    flex-basis: calc(2 * var(--w-slider-min) + 3 * var(--sp-8));
+    max-inline-size: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, var(--w-slider)));
+    column-gap: var(--sp-8);
+    align-content: start;
+    > :first-child { grid-column: 1 / -1; }
+  }
 }
 </style>

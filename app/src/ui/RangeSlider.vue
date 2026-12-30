@@ -263,6 +263,7 @@ function focusFromPointer(e: PointerEvent) {
 }
 
 function track(e: PointerEvent) {
+  if (refusal.value) finishEdit(false, false); // gives way to a drag
   if (draft.value !== null) return;
   if (activePointer !== undefined || !focusFromPointer(e)) return;
   activePointer = e.pointerId;
@@ -307,6 +308,7 @@ function resetToNeutral() {
 
 function handleKeydown(e: KeyboardEvent) {
   if (props.disabled || !isFocusedControlKey(e, element.value)) return;
+  if (refusal.value) finishEdit(false, false);
   const scale = modifierScale(e);
   switch (e.key) {
     case "ArrowLeft":

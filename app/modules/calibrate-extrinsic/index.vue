@@ -301,10 +301,14 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           <span>Marker Size</span>
           <span>{{ app_config.cal_marker_size_mm.toFixed(1) }} mm</span>
         </RangeSlider>
+      </UiPanel>
+      <UiPanel>
         <RangeSlider v-model="app_config.cal_marker_ratio" :min="0.2" :max="1.2" :neutral="1.0" :step="0.02">
           <span>Center Marker</span>
           <span>{{ (app_config.cal_marker_ratio * 100).toFixed(0) }}%</span>
         </RangeSlider>
+      </UiPanel>
+      <UiPanel>
         <!-- The CAL visual-servo gain, live (the session restarts
              the servo debounced; velocity-form — one real gain; see contract). -->
         <RangeSlider v-model="state.servoGain" :min="1" :max="64" :neutral="16" :step="1">

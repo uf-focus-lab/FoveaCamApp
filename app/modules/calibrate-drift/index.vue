@@ -83,7 +83,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 </script>
 
 <template>
-  <TripleStage class="ui-controls native-controls" :streams="streams" :points="points">
+  <TripleStage dock-key="calibrate-drift" class="stage ui-controls native-controls" :streams="streams" :points="points">
     <template #caption="{ role }"><FollowTag v-if="role !== 'C'" :status="statusOver(telemetry.motion_status, role)" @follow="session.call('follow', undefined)" /></template>
     <template #overlay="{ role }">
       <ResidualArrows v-if="role === 'C'" :residuals="telemetry.selfCalibration.residuals" />
@@ -106,7 +106,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
           <UiButton variant="primary" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
           <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
-          <PendingWrites :count="pendingWrites" />
+          <PendingWrites class="pending" :count="pendingWrites" />
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
@@ -117,8 +117,12 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <UiPanel>
         <RangeSlider v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :digits="1" editable
           :min="10" :max="120" :neutral="60" :step="1" />
+      </UiPanel>
+      <UiPanel>
         <RangeSlider v-model="app_config.cal_marker_ratio" label="Center marker" unit="×" :digits="2" editable
           :min="0.2" :max="1.2" :neutral="1.0" :step="0.02" />
+      </UiPanel>
+      <UiPanel>
         <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
           :min="0.05" :max="1" :neutral="0.5" :step="0.05"
           title="Fraction of the angular marker offset removed per detection" />
@@ -134,11 +138,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 </template>
 
 <style scoped>
-.pad {
-  --picture: calc((100vw - 4 * var(--sp-8)) / 3 * .75);
-  --rows: calc(var(--h-control) + 2 * var(--h-row) + 3 * var(--sp-2));
-  align-self: center;
-  inline-size: max(var(--w-picture-min), min(100%, var(--page-height) - 2 * var(--sp-8) - 2 * var(--h-caption) - var(--sp-4) - var(--picture) - var(--rows)));
-}
-.actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: var(--sp-4); }
+.stage { --under: calc(var(--h-control) + 2 * var(--h-row) + 3 * var(--sp-2)); }
+.pad { align-self: center; inline-size: max(var(--w-picture-min), var(--pad)); }
+.actions { display: grid; position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: var(--sp-4); }
+.pending { position: absolute; inset: 0 var(--sp-4) 0 auto; }
 </style>

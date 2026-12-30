@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import DrawerHandle from "./DrawerHandle.vue";
 
 const props = defineProps<{
   modelValue?: number;
   toggle?: boolean;
   label?: string;
+  /** Remembers under this name whether it is open. */
+  remember?: string;
 }>();
 const emit = defineEmits<{
   (e: "update:modelValue", value: number): void;
@@ -16,7 +18,15 @@ const viewportHeight = ref(window.innerHeight);
 /** As dragged; until then a drawer is as high as its content, up to 40 % of the window. */
 const dragged = ref<number>();
 const drawer = ref<HTMLDivElement | null>(null);
-const expanded = ref(!!props.toggle);
+const expanded = ref(remembered() ?? !!props.toggle);
+watch(expanded, (open) => { if (props.remember) localStorage.setItem(props.remember, JSON.stringify({ open })); });
+function remembered(): boolean | undefined {
+  try {
+    return props.remember ? JSON.parse(localStorage.getItem(props.remember) ?? "null")?.open : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const maxHeight = computed(() =>
   Math.min(dragged.value ?? viewportHeight.value * 0.4, Math.max(0, viewportHeight.value - 80)),
 );

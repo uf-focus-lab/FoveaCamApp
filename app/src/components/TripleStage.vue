@@ -5,6 +5,7 @@ import { ROLE, THEME } from "@lib/camera-config";
 import type { FrameFeed } from "@lib/orchestrator/client";
 import StreamView from "./StreamView.vue";
 import Drawer from "./Drawer.vue";
+import "@src/layouts/camera-row.css";
 
 type Role = "L" | "C" | "R";
 type Pointer = { x: number; y: number; width: number; height: number; buttons: number } | null;
@@ -14,6 +15,8 @@ const props = defineProps<{
   streams: Partial<Record<Role, FrameFeed | null | undefined>>;
   /** Marker points per role, in stream pixels. */
   points?: Partial<Record<Role, readonly Point2d[] | undefined>>;
+  /** Remembers under this name whether the drawer is open. */
+  dockKey: string;
 }>();
 const emit = defineEmits<{ pointer: [role: Role, event: Pointer] }>();
 
@@ -44,7 +47,7 @@ const drawer = ref(0);
 
 <template>
   <div class="triple-stage" :style="{ '--drawer': drawer + 'px' }">
-    <div class="streams" :style="{ gridTemplateColumns: `repeat(${roles.length}, minmax(0, 1fr))` }">
+    <div class="camera-row streams" :style="{ gridTemplateColumns: `repeat(${roles.length}, var(--tile))` }">
       <div v-for="role in roles" :key="role" class="column">
         <div :ref="observe" class="cell" :data-role="role">
           <StreamView :title="ROLE[role]" :feed="streams[role]" :theme="THEME[role]" v-bind="fit(role)"
@@ -57,7 +60,7 @@ const drawer = ref(0);
         <div v-if="$slots.under" class="under"><slot name="under" :role="role" /></div>
       </div>
     </div>
-    <Drawer v-if="$slots.dock" v-model="drawer"><slot name="dock" /></Drawer>
+    <Drawer v-if="$slots.dock" v-model="drawer" :remember="`triple-stage:${dockKey}`"><slot name="dock" /></Drawer>
   </div>
 </template>
 
@@ -69,15 +72,18 @@ const drawer = ref(0);
   grid-template-rows: minmax(0, 1fr);
 }
 .streams {
+  --foot: max(var(--h-caption), var(--drawer)); /* the drawer, or its handle */
+  --pad-column: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4) + var(--under, 0px) + var(--foot) - var(--drawer));
+  --picture-column: var(--pad-column);
   display: grid;
   /* The pictures keep their size, or what the controls leave them; both stand at the top. */
   grid-template-rows: minmax(0, auto) auto;
   align-content: start;
+  align-items: normal;
   grid-auto-flow: column;
   gap: var(--sp-4) var(--sp-8);
   min-block-size: 0;
-  /* Clear of the drawer, or of its handle. */
-  padding: 0 var(--sp-8) calc(var(--sp-8) + max(var(--h-caption), var(--drawer)));
+  padding: 0 var(--sp-8) calc(var(--sp-8) + var(--foot));
 }
 .column { display: contents; }
 .cell {
