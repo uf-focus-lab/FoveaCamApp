@@ -358,15 +358,12 @@ void PipeHub::shutdown(const void *owner) {
     drop(id);
 }
 
-std::vector<PipeHub::ListEntry> PipeHub::list() {
+std::vector<Publisher::Ptr> PipeHub::list() {
   std::lock_guard<std::mutex> lock(m_);
-  std::vector<ListEntry> out;
+  std::vector<Publisher::Ptr> out;
   out.reserve(pipes_.size());
-  for (auto &kv : pipes_) {
-    auto &p = *kv.second.publisher;
-    out.push_back({kv.first, p.spec(), p.epoch(), p.consumers(), p.isClosed(),
-                   p.bytesTotal()});
-  }
+  for (const auto &[id, entry] : pipes_)
+    out.push_back(entry.publisher);
   return out;
 }
 

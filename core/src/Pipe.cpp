@@ -279,14 +279,14 @@ Value list(const CallbackInfo &info) {
     auto entries = PipeHub::instance().list();
     auto arr = Array::New(env, entries.size());
     uint32_t i = 0;
-    for (const auto &e : entries) {
+    for (const auto &pipe : entries) {
       auto o = Object::New(env);
-      o.Set("id", String::New(env, e.id));
-      o.Set("spec", specToObject(env, e.spec));
-      o.Set("epoch", Number::New(env, e.epoch));
-      o.Set("consumers", Number::New(env, e.consumers));
-      o.Set("closed", Boolean::New(env, e.closed));
-      o.Set("bytesTotal", Number::New(env, static_cast<double>(e.bytesTotal)));
+      o.Set("id", String::New(env, pipe->spec().id));
+      o.Set("spec", specToObject(env, pipe->spec()));
+      o.Set("epoch", Number::New(env, pipe->epoch()));
+      o.Set("consumers", Number::New(env, pipe->consumers()));
+      o.Set("closed", Boolean::New(env, pipe->isClosed()));
+      o.Set("bytesTotal", Number::New(env, static_cast<double>(pipe->bytesTotal())));
       arr.Set(i++, o);
     }
     return arr;

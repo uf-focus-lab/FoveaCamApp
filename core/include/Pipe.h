@@ -298,18 +298,9 @@ public:
   void injectStall(const std::string &id, double ms);
   /** Drops an advertised pipe; a graph node's output throws. */
   void drop(const std::string &id);
-  /** One advertised pipe's identity/liveness row (topology discovery WITHOUT
-   *  connecting). */
-  struct ListEntry {
-    std::string id;
-    PipeSpec spec;
-    uint32_t epoch = 0;
-    uint32_t consumers = 0;
-    bool closed = false;
-    uint64_t bytesTotal = 0; // see Publisher::bytesTotal
-  };
-  /** Enumerate every advertised pipe (dropped pipes absent). */
-  std::vector<ListEntry> list();
+  /** Every pipe advertised now. Another thread may drop one at any time: what
+   *  is read of a pipe is read of the publisher held here, never looked up again. */
+  std::vector<Publisher::Ptr> list();
 
 private:
   std::mutex m_;
