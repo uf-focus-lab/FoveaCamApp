@@ -355,7 +355,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       exposureUs: safe(() => camera.exposure, 0),
       frames: () => producedFrames(e.serial),
       software: { enable: () => armTrigger(e.lease, "Software"), fire: () => camera.softwareTrigger() },
-      hardware: motion ? { enable: () => armTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
+      hardware: motion ? { enable: () => armTrigger(e.lease), fire: (pulse) => motion.expose({ cameras: [role], ...pulse }) } : null,
       freeRun: () => disarmTrigger(e.lease),
       report: (text, level) => report("trigger-test", text, level),
     });

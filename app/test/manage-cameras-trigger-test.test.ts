@@ -4,6 +4,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pairBlockReason, testTriggerLegs, triggerFailures, type TriggerLegs } from "@modules/manage-cameras/trigger-test";
 import { StrobeLinesError } from "@orchestrator/camera-trigger";
+import { hostNowNs } from "@orchestrator/time-align";
+
+/** The planner drops an exposure that opens sooner (`Options.leadUs`). */
+const PLANNER_LEAD_NS = 3_000_000n;
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -15,7 +19,10 @@ async function test(change: Partial<TriggerLegs> = {}, { sw = true, hw = true } 
   const legs: TriggerLegs = {
     serial: "A", exposureUs: 8_000, frames: () => count,
     software: { enable: async () => void log.push("software"), fire: () => { count += sw ? 1 : 0; } },
-    hardware: { enable: async () => void log.push("hardware"), fire: us => { log.push(`pulse ${us}`); count += hw ? 1 : 0; } },
+    hardware: { enable: async () => void log.push("hardware"), fire: ({ pulseUs, atNs }) => {
+      log.push(`pulse ${pulseUs}`);
+      count += hw && atNs - hostNowNs() > PLANNER_LEAD_NS ? 1 : 0;
+    } },
     freeRun: async () => void log.push("free run"),
     report: (text, level) => void log.push(`${level}: ${text}`),
     ...change,

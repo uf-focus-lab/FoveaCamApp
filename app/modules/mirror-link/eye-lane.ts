@@ -5,7 +5,7 @@
 
 import type { ScanPhase } from "core/Motion";
 import type { Point2d } from "core/Geometry";
-import { readoutSpacingUs, UNKNOWN_LIMITS, type TimingLimits, type TriggeredTiming } from "@lib/camera-timing";
+import { EXPOSE_LEAD_NS, readoutSpacingUs, UNKNOWN_LIMITS, type TimingLimits, type TriggeredTiming } from "@lib/camera-timing";
 import type { Eye } from "@lib/eyes";
 import { MotionStatusError } from "@lib/motion-status";
 import { usToNs } from "@lib/util/time";
@@ -14,7 +14,7 @@ import { holdTriggeredCameras, type TriggeredHold } from "@orchestrator/camera-s
 import type { MotionSession } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import type { ScanProfile, ScanRefusal } from "./contract";
-import { EXPOSE_LEAD_NS, type EyeRun } from "./eye-run";
+import type { EyeRun } from "./eye-run";
 import { appliedScan, nextSlotNs, refusalFor, scanProgram, type AppliedScan, type EyeScanPlan } from "./scan-program";
 
 type Played = { applied: AppliedScan; anchorNs: bigint; refusal: null } | { applied: null; refusal: ScanRefusal };

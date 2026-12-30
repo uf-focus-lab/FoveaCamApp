@@ -3,8 +3,10 @@
 // The trigger self-test of one camera, what its failures mean, and why a fovea pair is not linked.
 // spec: docs/spec/application/app-workflows.md
 
+import { EXPOSE_LEAD_NS } from "@lib/camera-timing";
 import { firstErrorLine } from "@lib/trigger-sync";
 import { StrobeLinesError } from "@orchestrator/camera-trigger";
+import { hostNowNs } from "@orchestrator/time-align";
 import type { TriggerTestResult, TriggerTestVerdict } from "./contract";
 
 const FRAME_POLL_MS = 50;
@@ -67,7 +69,7 @@ export interface TriggerLegs {
   frames: FrameCount;
   software: { enable(): Promise<unknown>; fire(): unknown };
   /** One real MCU pulse on camera Line3 while both mirrors hold; null without them. */
-  hardware: { enable(): Promise<unknown>; fire(pulseUs: number): unknown } | null;
+  hardware: { enable(): Promise<unknown>; fire(pulse: { pulseUs: number; atNs: bigint }): unknown } | null;
   freeRun(): Promise<void>;
   report(text: string, level: "warning" | "error"): void;
 }
@@ -97,7 +99,7 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
   else if (hardware) {
     // Cover the exposure with a 5 ms floor for a clean rising edge.
     const pulseUs = Math.round(Math.max(exposureUs, 5000));
-    verdict.hw = await leg("hardware", hardware.enable, () => hardware.fire(pulseUs));
+    verdict.hw = await leg("hardware", hardware.enable, () => hardware.fire({ pulseUs, atNs: hostNowNs() + EXPOSE_LEAD_NS }));
   }
   return verdict;
 }

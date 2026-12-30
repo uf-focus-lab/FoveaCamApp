@@ -6,13 +6,11 @@
 
 import type { ScanPhase } from "core/Motion";
 import type { Point2d } from "core/Geometry";
-import type { TriggeredTiming } from "@lib/camera-timing";
+import { EXPOSE_LEAD_NS, type TriggeredTiming } from "@lib/camera-timing";
 import { same } from "@orchestrator/persist-keys";
 import { usToNs } from "@lib/util/time";
 import type { AppliedScan, EyeScanPlan } from "./scan-program";
 
-/** Earliest a new repeating exposure opens after it is requested. */
-export const EXPOSE_LEAD_NS = 10_000_000n;
 /** This many periods in a row without an OK exposure, none of them during an
  *  edit, warn once per run: at 50 Hz, longer than the 150 ms the motion stream
  *  rides out on its own, so only a missing trigger or strobe lasts. */

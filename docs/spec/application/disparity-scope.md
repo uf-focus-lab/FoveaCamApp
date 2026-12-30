@@ -443,7 +443,8 @@ file): the Fovea Pair panel's **Trigger** test fires a SOFTWARE trigger
 (`armTrigger` with `TriggerSource=Software` + `camera.softwareTrigger()`) then,
 if a controller is connected and the mirrors are free, ONE hardware pulse per camera:
 the test leases both mirrors, holds them where they are, and sends
-`motion.expose({cameras: [role], pulseUs})` with `pulseUs = max(exposure µs, 5000)`,
+`motion.expose({cameras: [role], pulseUs, atNs})`, 10 ms ahead as a scan's first exposure
+(one without a time is late before the planner schedules it), with `pulseUs = max(exposure µs, 5000)`,
 restoring free-run after each leg even on throw (retried once; a
 still-failing restore reports at ERROR — frozen-preview class). Frame arrival is the
 `camera/<serial>/convert` producer's native-probe output `count` diffed across the
