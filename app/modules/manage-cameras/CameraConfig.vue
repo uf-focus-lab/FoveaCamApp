@@ -411,9 +411,8 @@ const triggerReadout = computed<TriggerReadout>(() => {
         <UiSelect v-if="view.pixel_format_options?.length" v-bind="format" @update:model-value="changePixelFormat($event!)" />
         <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
         <div v-if="pair" class="trigger">
-          <span class="label">Trigger</span>
           <UiButton
-            :pending="testing" :disabled="formatBusy || unifyBusy"
+            class="test" :pending="testing" :disabled="formatBusy || unifyBusy"
             title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
             @click="runTriggerTest"
           >Test triggers</UiButton>
@@ -509,7 +508,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
   inset-inline-start: calc(2 * (var(--tile) + var(--sp-8)));
   inline-size: var(--tile);
 
-  .label { color: var(--text-muted); font-size: var(--fs-label); }
+  .test { flex: none; }
   .budget { white-space: nowrap; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 }
 .verdict {

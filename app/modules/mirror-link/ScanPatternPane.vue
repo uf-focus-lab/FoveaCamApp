@@ -107,8 +107,9 @@ const frequencyHint = computed(() => {
 .direction-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
 @container (inline-size < 280px) {
   .parameters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .direction-options { order: 1; }
-  .direction-row > :nth-child(2) { order: 2; }
+  .direction-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .direction-options { grid-area: 1 / 2; }
+  .direction-row > :nth-child(2) { grid-area: 2 / 1 / auto / span 2; }
 }
 .check-row { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; }
 .direction-options { margin-inline-start: auto; }
