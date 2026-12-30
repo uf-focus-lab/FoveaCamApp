@@ -224,7 +224,7 @@ async function reopen(): Promise<void> {
   top: 100%;
   right: 0;
   box-sizing: border-box;
-  width: min(3 * var(--w-decoder), 100vw);
+  width: min(92ch, 100vw);
   padding: var(--sp-8) var(--sp-12);
   background: var(--danger-bg);
   border: 1px solid var(--danger-strong);

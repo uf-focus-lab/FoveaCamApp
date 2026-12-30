@@ -270,7 +270,7 @@ function openConfig() {
   overflow-y: auto;
   --color: white;
 
-  .group { display: flex; flex-direction: column; padding: var(--sp-4) 0; }
+  .group { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4) 0; }
   .group:not(:first-child) { border-top: 1px solid var(--border); }
   h2 { margin: 0; padding-inline: var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); font-weight: 600; line-height: var(--h-row); }
 

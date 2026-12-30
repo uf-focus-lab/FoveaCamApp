@@ -29,7 +29,7 @@ defineProps<{ open: boolean }>();
   border: 0;
   color: var(--text);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-label);
 
   &:focus-visible {
     z-index: 1;

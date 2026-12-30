@@ -85,7 +85,7 @@ const AXIS_LABEL_CH = 10;
 .grid { display: grid; gap: var(--sp-4); align-items: stretch; height: 100%; min-height: 0; }
 .hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .axis { display: inline-flex; align-items: center; gap: var(--sp-4); padding-right: var(--sp-4); align-self: center; }
-.issue { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--warn); font-size: var(--fs-xs); }
+.issue { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--warn); font-size: var(--fs-label); }
 .issue.hidden { visibility: hidden; }
 .measure { inline-size: 4ch; font-variant-numeric: tabular-nums; }
 .grid.square { height: auto; align-content: start; justify-content: center; }
@@ -104,5 +104,5 @@ const AXIS_LABEL_CH = 10;
   background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
 .reason { position: absolute; inset: auto 0 0; padding: 1px var(--sp-2); background: var(--danger-bg); color: var(--danger-text);
-  font-size: var(--fs-xs); text-align: center; white-space: nowrap; }
+  font-size: var(--fs-label); text-align: center; white-space: nowrap; }
 </style>

@@ -1181,7 +1181,7 @@ const statusR = computed(() => ringStatus("R"));
         :neutral="DEFAULT_AUTO_VERGENCE_TIMEOUT_S"
         :step="0.1"
       >
-        <span>Auto Vergence Timeout</span>
+        <span>Timeout</span>
         <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
       </RangeSlider>
     </UiPanel>
@@ -1229,7 +1229,7 @@ const statusR = computed(() => ringStatus("R"));
   --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
   --pad: min(var(--tile), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
-  --wide: max(var(--tile), 2 * var(--w-slider-min) + var(--w-label));
+  --wide: max(var(--tile), var(--w-slider) + var(--w-slider-min));
   --gutter: max(var(--sp-8), min((var(--wide) + var(--pad) + 2 * var(--sp-8) - 2 * var(--tile)) / 2, (100vw - 2 * var(--sp-8) - 3 * var(--tile)) / 2));
   flex-direction: column;
   flex-wrap: nowrap;
@@ -1384,7 +1384,7 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 
 // The drawer: a decoder an eye, and the scans between them.
 .control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
-.decoder-column { flex: 0 0 var(--w-decoder); }
+.decoder-column { flex: 0 0 216px; }
 .pattern-section { flex: 1 1 0; }
 .scan-profiles { display: flex; gap: var(--sp-4); }
 .scan-profile {
@@ -1394,7 +1394,7 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
   gap: var(--sp-4);
   min-inline-size: 0;
   // Room for two sliders beside the scope.
-  &.snake { flex-basis: min(2 * var(--w-slider-min) + var(--w-scope) + 2 * var(--sp-4), 56%); flex-grow: .4; }
+  &.snake { flex-basis: min(var(--w-side) + var(--w-slider), 56%); flex-grow: .4; }
 }
 .scan-profile:first-child { order: -1; }
 .scan-profile:nth-child(2) { order: 1; }
@@ -1411,23 +1411,26 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 .vergence-panel {
   position: fixed;
   inset: auto 0 0;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
   // Under it, the handle of a closed drawer.
-  &.alone { padding-block-end: var(--h-caption); }
+  &.alone::after { content: ""; grid-column: 1 / -1; block-size: var(--h-caption); }
   border-block-start: 1px solid var(--border);
   background: var(--bg-chrome);
-  > * { padding-block: var(--sp-6); flex: 1 1 calc(var(--w-slider-min) + 2 * var(--sp-8)); max-inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
+  > * { padding-block: var(--sp-6); }
   > * + * { border-inline-start: 1px solid var(--border); }
   > .gains {
-    flex-grow: 2;
-    flex-basis: calc(2 * var(--w-slider-min) + 3 * var(--sp-8));
-    max-inline-size: none;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, var(--w-slider)));
     column-gap: var(--sp-8);
     align-content: start;
     > :first-child { grid-column: 1 / -1; }
+  }
+  // All seven sliders in one row; the depth and its read-out need more than the others.
+  @media (min-width: 1280px) {
+    grid-template-columns: minmax(0, 2.5fr) minmax(0, 1.05fr) minmax(0, 4.1fr);
+    .dofs { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--sp-8); }
+    > .gains { grid-template-columns: repeat(4, minmax(0, var(--w-slider))); }
   }
 }
 </style>

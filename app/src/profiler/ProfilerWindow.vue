@@ -794,7 +794,7 @@ watch(activeTab, (t) => {
     td { padding-inline-end: var(--sp-12); }
     td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: var(--sp-4); }
     .cause td { color: var(--text-muted); }
-    .cause td:first-child { padding-inline-start: calc(var(--sp-12) + var(--sp-12)); }
+    .cause td:first-child { padding-inline-start: var(--sp-12); }
     .cause td.fault { color: var(--danger-text); }
   }
 

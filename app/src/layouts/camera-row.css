@@ -4,9 +4,10 @@
 .camera-row {
   --pad-column: 0px; /* what stands above, between and below a picture and a square pad */
   --picture-column: 0px; /* the same of two pictures */
+  --beneath: .75; /* the least height under a picture, of its width: a second picture, or .66 for a pad alone */
   --row-max: none; /* a row ends where its picture does */
   --free: calc(var(--page-height, 100vh) - var(--drawer, 0px));
-  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--picture-column)) / 1.5));
+  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--picture-column)) / (.75 + var(--beneath))));
   --pad: min(var(--tile), var(--free) - var(--pad-column) - var(--tile) * .75);
   position: relative;
   display: flex;

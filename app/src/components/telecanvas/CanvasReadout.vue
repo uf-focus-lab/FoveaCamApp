@@ -145,7 +145,7 @@ span.url { user-select: text; }
 .panel-size { inline-size: 14ch; font: var(--fs-body)/var(--h-caption) var(--ui-mono); }
 .off { color: var(--text-faint); }
 @container (max-width: 640px) {
-  .cells { inline-size: var(--w-scope); }
+  .cells { inline-size: 26ch; }
   .line { gap: var(--sp-4); }
   .label { font-size: var(--fs-body); }
   .density, .method { display: none; }

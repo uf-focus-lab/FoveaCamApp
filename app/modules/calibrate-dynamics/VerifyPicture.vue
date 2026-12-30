@@ -174,7 +174,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .swatch line { stroke-width: 1.5px; }
 .readouts { margin-left: auto; display: flex; align-items: center; gap: var(--sp-8); flex: none; font-variant-numeric: tabular-nums; }
 .readouts .after { min-width: 14ch; text-align: right; }
-.readouts .sd { font-size: var(--fs-xs); color: var(--text-muted); font-weight: normal; }
+.readouts .sd { font-size: var(--fs-label); color: var(--text-muted); font-weight: normal; }
 .readouts .worse { color: var(--warn); }
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }

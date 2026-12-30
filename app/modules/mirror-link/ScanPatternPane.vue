@@ -102,7 +102,7 @@ const frequencyHint = computed(() => {
 .scan-pattern { container-type: inline-size; min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); }
 .settings, .outcome { display: grid; align-content: start; gap: var(--sp-4); min-inline-size: 0; }
 .settings { flex: 8 1 var(--w-side); }
-.outcome { grid-template-columns: minmax(0, var(--w-scope)); flex: 1 1 var(--w-slider-min); }
+.outcome { grid-template-columns: minmax(0, 188px); flex: 1 1 var(--w-slider-min); }
 .parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: var(--sp-2) var(--sp-4); }
 .direction-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); }
 @container (inline-size < 280px) {

@@ -75,9 +75,10 @@ const drawer = ref(0);
   --foot: max(var(--h-caption), var(--drawer)); /* the drawer, or its handle */
   --pad-column: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4) + var(--under, 0px) + var(--foot) - var(--drawer));
   --picture-column: var(--pad-column);
+  --beneath: .66;
   display: grid;
   /* The pictures keep their size, or what the controls leave them; both stand at the top. */
-  grid-template-rows: minmax(0, auto) auto;
+  grid-template-rows: calc(var(--h-caption) + var(--sp-4)) minmax(0, auto) auto;
   align-content: start;
   align-items: normal;
   grid-auto-flow: column;
@@ -86,6 +87,8 @@ const drawer = ref(0);
   padding: 0 var(--sp-8) calc(var(--sp-8) + var(--foot));
 }
 .column { display: contents; }
+.column > .cell { grid-row: 2; }
+.column > .under { grid-row: 3; }
 .cell {
   position: relative;
   display: grid;
@@ -94,7 +97,6 @@ const drawer = ref(0);
   aspect-ratio: 4 / 3;
   min-block-size: 0;
   min-inline-size: 0;
-  margin-block-start: calc(var(--sp-8) + var(--h-caption));
 }
 .under {
   --row-max: none;

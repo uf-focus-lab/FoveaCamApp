@@ -448,6 +448,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   --top: var(--sp-8);
   --pad-column: calc(var(--top) + var(--h-caption) + var(--h-control) + 2 * var(--sp-4) + var(--sp-8) + var(--foot) - var(--drawer, 0px));
   --picture-column: var(--pad-column);
+  --beneath: .66;
   align-items: stretch;
   min-block-size: 100%;
   padding-block: var(--top) calc(var(--sp-8) + var(--foot));
@@ -513,8 +514,9 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr)) 26ch;
     align-items: center;
-    gap: var(--sp-8);
-    padding-block-start: var(--h-caption);
+    grid-template-rows: var(--h-caption) auto; // the titles hang over the frames
+    column-gap: var(--sp-8);
+    & > * { grid-row: 2; }
   }
 
   .frame-box {

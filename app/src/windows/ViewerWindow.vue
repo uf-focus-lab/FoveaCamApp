@@ -2689,8 +2689,9 @@ function onPanelResizeUp(): void {
     flex-grow: 1;
     overflow-y: auto;
     overflow-x: hidden;
-    // Top padding reserves the ruler strip's height.
-    padding: calc(var(--h-row) + var(--sp-2)) 0 var(--sp-4);
+    padding-block-end: var(--sp-4);
+    // The ruler's strip.
+    &::before { content: ""; display: block; block-size: var(--h-caption); }
     min-height: 0;
 
     // Bleed strips: dimmed hatched areas outside [0,duration]. They

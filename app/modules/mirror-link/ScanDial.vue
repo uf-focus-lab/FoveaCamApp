@@ -63,5 +63,5 @@ function keyboardAngle(angle: number, direction: -1 | 1, fine: boolean) {
 
 <style scoped>
 .scan-dial-frame { display: inline-flex; }
-.scan-dial { --ui-dial-size: var(--w-dial); font-size: var(--fs-label); }
+.scan-dial { font-size: var(--fs-label); }
 </style>

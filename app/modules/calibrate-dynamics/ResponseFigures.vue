@@ -149,11 +149,11 @@ th:first-child { text-align: left; }
 td.edge { color: var(--warn); }
 td.decide { color: var(--decide); }
 td.failed { color: var(--danger-text); text-decoration: line-through; }
-.edge-mark { font-size: var(--fs-xs); margin-left: 1px; }
+.edge-mark { font-size: var(--fs-label); margin-left: 1px; }
 /* An unmeasured value is no warning: it reads as absent. */
 tr td.unmeasured { color: var(--text-muted); }
 td.state { width: 7ch; }
-.cause { color: var(--decide); font-size: var(--fs-xs); }
+.cause { color: var(--decide); font-size: var(--fs-label); }
 .answer { display: inline-block; inline-size: 12px; text-align: center; color: var(--text-muted); }
 .hidden { visibility: hidden; }
 </style>

@@ -457,7 +457,7 @@ async function reseed() {
 
 <style scoped>
 .desk { --header: calc(var(--h-control) + var(--sp-8)); background: var(--bg-panel-alt); color: var(--text-strong); font-size: var(--fs-title);
-  height: 100%; min-height: calc(2 * var(--w-decoder)); display: flex; container: desk / size; }
+  height: 100%; min-height: calc(24 * var(--h-row)); display: flex; container: desk / size; }
 .scene {
   --gutter: var(--sp-8);
   --footer: var(--sp-8);
@@ -512,7 +512,9 @@ b { color: var(--tint); }
 .summary > span { text-overflow: ellipsis; overflow: hidden; }
 .close { position: absolute; top: var(--sp-4); right: var(--sp-4); background: #090b0ec9; color: #edf0f5; }
 .managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
-.config { flex: 0 0 clamp(2 * var(--w-slider-min) + 3 * var(--sp-8), 28cqi, 2 * var(--w-decoder)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+/* A label, a mode and a slider: at its least width, and at its largest. */
+.config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
+  flex: 0 0 clamp(var(--lanes) + var(--w-slider-min), 28cqi, var(--lanes) + var(--w-slider)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   border-left: 1px solid var(--border-strong); background: var(--bg-app); }
 .config-title { flex: none; min-height: var(--header); padding-inline: var(--sp-8); white-space: nowrap;
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
@@ -530,7 +532,7 @@ b { color: var(--tint); }
 .assignment-controls { margin-left: auto; font-size: var(--fs-label); }
 @container config (width < 380px) { .word { display: none; } }
 .config-scroll { flex: 1; overflow-y: auto; padding: var(--sp-8); }
-.config-scroll > * { max-width: calc(2 * var(--w-side)); margin-inline: auto; }
+.config-scroll > * { max-width: 80ch; margin-inline: auto; }
 .info { color: var(--text-muted); }
 .info > :first-child { margin-right: auto; }
 .details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; gap: var(--sp-4); }
@@ -559,7 +561,7 @@ b { color: var(--tint); }
   .desk { display: block; container-type: normal; height: auto; }
   .scene { container-type: normal; display: block; }
   /* No narrower than the picture's header needs. */
-  .stage { width: min(100%, max(2 * var(--w-side), (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter))); margin-inline: auto; }
+  .stage { width: min(100%, max(80ch, (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter))); margin-inline: auto; }
   .roster { width: 100%; }
   .targets { max-height: calc(2 * var(--tile-height) + var(--sp-6)); }
   .config { display: block; border: 0; border-top: 1px solid var(--border-strong); }

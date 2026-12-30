@@ -131,7 +131,7 @@ const axes = [
 .option { display: flex; align-items: center; gap: var(--sp-4); }
 .phase-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-8); }
 .dials { gap: var(--sp-4); }
-.row-dial { --ui-dial-size: var(--w-dial); font-size: var(--fs-label); }
+.row-dial { font-size: var(--fs-label); }
 .hidden { visibility: hidden; }
 .lock-label { min-inline-size: 12ch; }
 </style>

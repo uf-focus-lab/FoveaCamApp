@@ -61,7 +61,7 @@ function open(e: MouseEvent) {
   .affordance {
     pointer-events: none;
     margin-right: var(--sp-4);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-label);
     opacity: 0.6;
     transition: opacity 0.1s ease;
   }

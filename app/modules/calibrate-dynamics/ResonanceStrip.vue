@@ -179,7 +179,7 @@ const title = (r: ResonanceRow) => [
   border: 1.5px solid var(--text-bright); background: var(--bg-canvas); pointer-events: none; }
 .decide .stored { border-color: var(--decide); }
 .gap { stroke: var(--decide); stroke-width: 1px; }
-.cause { color: var(--decide); white-space: nowrap; text-align: right; font-size: var(--fs-xs); }
+.cause { color: var(--decide); white-space: nowrap; text-align: right; font-size: var(--fs-label); }
 .hidden { visibility: hidden; }
 .ticks { height: var(--h-table-row); color: var(--text-muted); font-size: var(--fs-xs); }
 .labels { position: relative; height: var(--h-table-row); }

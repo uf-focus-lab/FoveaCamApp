@@ -185,8 +185,8 @@ function run(command: string, moves: boolean) {
       <div v-if="!peers.length" class="none">No accessories</div>
     </RowScroller>
     <form class="dial-add ui-small" @submit.prevent="addDial">
-      <UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" />
-      <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" />
+      <span class="address"><UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" />
+        <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" /></span>
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
       <span class="refused" role="alert" :title="fault || undefined"><template v-if="fault"><StateGlyph state="fault" :size="12" /><span>{{ fault }}</span></template></span>
     </form>
@@ -246,7 +246,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); 
 .name i { color: var(--ui-muted); font-style: normal; margin-inline-end: var(--sp-4); }
 .dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; }
 .dial-add { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
-.dial-add .bad { margin-inline: calc(-1 * var(--sp-12) - var(--sp-8)) var(--sp-4); }
+.address { flex: 1 1 100%; min-inline-size: 0; position: relative; display: grid; align-items: center; }
+.address .bad { position: absolute; inset-inline-end: var(--sp-6); }
 .peer:hover { background: var(--ui-hover); }
 .peer[aria-pressed="true"] { background: var(--ui-selected); box-shadow: inset 2px 0 var(--ui-accent); }
 .peer:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }

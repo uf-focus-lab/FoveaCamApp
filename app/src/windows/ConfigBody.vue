@@ -600,8 +600,8 @@ onMounted(() => {
 
     <div ref="tabContent" class="tab-content">
       <section v-show="activeTab === 'global'" class="columns">
-        <div class="column">
-          <UiPanel title="Files" line>
+        <div class="column choices">
+          <UiPanel class="files" title="Files" line>
             <UiRow label="Default save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
               <UiTextField :model-value="default_save_dir ?? ''" label="Default save directory" :invalid="!saveDirValid"
                 placeholder="auto (external drive or ~/Downloads)" @update:model-value="setSaveDir" />
@@ -611,7 +611,7 @@ onMounted(() => {
             </UiRow>
           </UiPanel>
 
-          <UiPanel title="Calibration marker" line>
+          <UiPanel class="marker" title="Calibration marker" line>
             <UiRow label="Size" title="Applies live to open Extrinsic / Drift calibration windows.">
               <UiNumberField class="field" v-model="cal_marker_size_mm" label="Calibration marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
             </UiRow>
@@ -620,7 +620,7 @@ onMounted(() => {
             </UiRow>
           </UiPanel>
 
-          <UiPanel title="Application" line>
+          <UiPanel class="application" title="Application" line>
             <UiRow label="Anaglyph style" title="Left/right eye colors for the anaglyph 3D view. Applies live to Disparity Scope's Anaglyph view and the viewer's 3D mode.">
               <div class="anaglyph" role="group" aria-label="Anaglyph style">
                 <UiButton v-for="card in anaglyphCardList" :key="card.style" class="swatch" :class="{ selected: card.selected }" :pressed="card.selected"
@@ -662,7 +662,7 @@ onMounted(() => {
                 <ConfirmPopover icon="reset" action="Reset the rig's settings" title="Reset this rig's settings to defaults — calibration records are kept" danger @confirm="doClearDevice" />
               </span>
             </template>
-            <template v-if="selectedTripleKey">
+            <div v-if="selectedTripleKey" class="overrides">
               <UiRow label="Nickname" title="Shown in the rig picker and in Welcome when this rig is connected. Empty falls back to the camera serials. Applies live.">
                 <UiTextField :model-value="nicknameOf(selectedTripleKey)" label="Nickname" placeholder="optional" @update:model-value="setNickname(selectedTripleKey!, $event)" />
               </UiRow>
@@ -678,7 +678,7 @@ onMounted(() => {
                 <UiNumberField class="field" :model-value="settleMsOf(selectedTripleKey)" label="Settle time" unit="ms" :empty-value="0" placeholder="none"
                   :min="0" :max="20" :step="0.1" :digits="3" @update:model-value="setSettleMs(selectedTripleKey!, $event)" />
               </UiRow>
-            </template>
+            </div>
           </UiPanel>
 
           <UiPanel v-if="selectedTripleKey" title="Calibration records" line>
@@ -761,6 +761,13 @@ onMounted(() => {
 .config-root { display: flex; flex-direction: column; block-size: 100%; }
 .tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
 .columns .column .field { flex: none; inline-size: var(--w-slider-min); }
+.overrides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
+/* At the size it opens at, the choices stand in two columns over the TeleCanvas read-outs. */
+@media (700px <= width < 900px) {
+  .choices { display: grid; grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr); border-block-end: 1px solid var(--border); }
+  .choices .marker, .choices .application { border-block-end: 0; }
+  .choices .application { grid-area: 1 / 2 / span 2; border-inline-start: 1px solid var(--border); }
+}
 /* Below this a column is too narrow for the TeleCanvas read-outs. */
 @media (min-width: 900px) {
   .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-block-size: 100%; }

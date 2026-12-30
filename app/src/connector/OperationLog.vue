@@ -157,7 +157,7 @@ function details(operation: Operation) {
 .fault .row:not(:hover, [aria-expanded="true"]) { background: var(--danger-bg); }
 .warning .note { color: var(--warn); }
 .fault .note { color: var(--danger-text); }
-.details { padding: var(--sp-2) var(--sp-8) var(--sp-6) calc(var(--sp-12) + var(--sp-6)); font-size: var(--fs-label); }
+.details { padding: var(--sp-2) var(--sp-8) var(--sp-6) var(--sp-12); font-size: var(--fs-label); }
 .part { display: grid; grid-template-columns: 8ch minmax(0, 1fr) var(--h-control); align-items: start; }
 .part > span { color: var(--ui-muted); font: var(--fs-label)/var(--h-caption) var(--ui-mono); }
 .part > .acked { inline-size: 7ch; color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: end; }

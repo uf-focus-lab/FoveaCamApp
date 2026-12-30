@@ -249,7 +249,7 @@ function keydown(event: KeyboardEvent) {
   grid-auto-rows: 1fr;
   align-items: center;
   min-width: 0;
-  min-height: calc(var(--ui-dial-size, 72px) * 8 / 9);
+  min-height: 41px;
   width: max-content;
   line-height: 1.2;
 }
@@ -284,7 +284,7 @@ function keydown(event: KeyboardEvent) {
   .annotations :deep(.number[data-variant="invisible"] input) { width: auto; field-sizing: content; }
 }
 .annotations :deep(.unit) { inline-size: var(--dial-unit-width); padding-inline: 0; text-align: center; line-height: inherit; }
-.dial { display: block; flex: none; width: var(--ui-dial-size, 72px); aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: crosshair; }
+.dial { display: block; flex: none; width: 46px; aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: crosshair; }
 .dial.reversing { cursor: pointer; }
 .dial:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
 .face { fill: var(--ui-bg); stroke: var(--ui-border); }

@@ -235,9 +235,10 @@ onUnmounted(() => {
 }
 .inspection-grid {
   display: grid;
-  gap: var(--sp-8);
+  grid-template-rows: var(--h-caption) auto; // the titles hang over the tiles
+  column-gap: var(--sp-8);
   align-items: start;
-  padding-top: var(--h-caption);
+  & > * { grid-row: 2; }
 }
 .frozen-frame {
   aspect-ratio: var(--frame-aspect);
