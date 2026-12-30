@@ -5,7 +5,7 @@ const update = vi.hoisted(() => vi.fn(async (_path: string[], _patch: object) =>
 vi.mock("@orchestrator/store-hub", () => ({ update }));
 
 import { cameraSettingsRestored, holdsCameraValue, ownCameraValues, ownsCameraValue, recordCameraSettings } from "@orchestrator/camera-settings";
-import { dropCameraValues, flushCameraValues, readCameraValue, saveCameraValue, writeCameraValue, type ValuesCamera } from "@orchestrator/camera-values";
+import { dropCameraValues, editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue, type ValuesCamera } from "@orchestrator/camera-values";
 
 const camera = (over: Partial<ValuesCamera> = {}) => ({
   exposure: 5000, exposure_range: { min: 20, max: 30_000 }, exposure_auto: "Continuous", exposure_auto_available: true, exposure_time_available: true,
@@ -25,6 +25,26 @@ describe("who sets a camera's value", () => {
     expect([holdsCameraValue("L", "gain"), holdsCameraValue("L", "exposure")]).toEqual([true, false]);
     cameraSettingsRestored("L", ["gain"]);
     expect(holdsCameraValue("L", "gain")).toBe(false);
+  });
+});
+
+describe("the cameras an edit sets", () => {
+  const roles = new Map([["l", "L"], ["c", "C"], ["r", "R"], ["x", undefined]]);
+  const edited = (serial: string, synced: boolean) => editedCameras(serial, otherFovea(serial, roles), synced);
+
+  it("are both foveas from either one while they are synced, the tile's own first", () => {
+    expect([edited("l", true), edited("r", true)]).toEqual([["l", "r"], ["r", "l"]]);
+  });
+  it("are the tile's alone when they are not", () => {
+    expect([edited("l", false), edited("r", false)]).toEqual([["l"], ["r"]]);
+  });
+  it("are never others for the wide camera or one without a role", () => {
+    expect([edited("c", true), edited("x", true)]).toEqual([["c"], ["x"]]);
+  });
+  it("need one camera of each role to be a pair", () => {
+    expect(otherFovea("l", new Map([["l", "L"], ["c", "C"]]))).toBeNull();
+    expect(otherFovea("l", new Map([["l", "L"], ["r", "L"]]))).toBeNull();
+    expect(otherFovea("l", new Map([["l", "L"], ["r", "R"], ["s", "R"]]))).toBeNull();
   });
 });
 

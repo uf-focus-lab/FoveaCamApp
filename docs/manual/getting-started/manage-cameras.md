@@ -40,7 +40,7 @@ The moment one camera holds **Fovea Left** and another holds **Fovea Right**, th
 - **Frame Rate is not part of the pair panel.** A per-camera frame-rate setting is meaningless for a hardware-triggered camera — the trigger decides when frames happen. The linked columns still show the current readout.
 - **One camera per role.** If two cameras claim the same fovea role, the link cannot form — a warning above the columns says which role is duplicated; fix the Roles and the pair panel appears.
 
-**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left settings** or **Use Right settings**. A different exposure or gain set later in one camera's menu brings the question back. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear.
+**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left settings** or **Use Right settings**. A different exposure or gain set later in one camera's menu, with the link button off, brings the question back. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear.
 
 **Trigger budget.** The rate at the right end of the pair strip is the highest trigger rate the current exposure settings allow. Its tooltip names what binds it, the exposure or the camera's readout, and the margins. The trigger pulse must cover the slower eye's exposure, and the interval between triggers adds the camera-reported readout floor plus a small fixed overhead margin. The tracking apps derive their trigger pulse and pacing from these same settings — exposure is authoritative; lengthen the pair's exposure and the achievable trigger rate drops accordingly. The per-triple settle hold ([Settings](../workflows/settings.md#per-triple-settings)) adds on top when a tracking app drives the trigger.
 
@@ -73,6 +73,7 @@ Right-click a camera's picture, or press the **…** button in its caption: the 
 
 - Drag the slider, or click its readout and type a value (ms, dB).
 - **Auto** hands the value to the camera. Press it again to keep the value the camera found. The button beside it is **Auto once**: the camera sets the value now, then leaves it.
+- On a fovea camera, the link button beside the sliders sets both fovea cameras with each edit. It is on at first; the choice holds in every app. Turning it on changes nothing until the next edit.
 - A lock means something else sets the value now, for example a MirrorLink scan; hover it for the name.
 
 The exposure slider is logarithmic. It snaps to the anti-flicker exposures — **1/50 s (20 ms), 1/60 s (≈16.67 ms), 1/100 s (10 ms), 1/120 s (≈8.33 ms)** — and to each round decade (0.1 ms, 1 ms, 10 ms, …) inside the camera's range. Exposing for exactly one mains half-period is what kills the rolling brightness bands under 50/60 Hz artificial light.
@@ -106,7 +107,7 @@ Assigning both fovea roles links the two cameras into the [Fovea Pair](#fovea-pa
 1. Assign **Fovea Left** and **Fovea Right** so the **Fovea Pair** panel appears.
 2. If prompted that the configs differ, pick **Use Left settings** or **Use Right settings**.
 3. Edit **Black Level** or **Pixel Format** in the pair panel — both cameras follow together.
-4. Set **Exposure** and **Gain** in the menu of one fovea picture, then press **Use Left settings** or **Use Right settings** to copy them to the other.
+4. Set **Exposure** and **Gain** in the menu of either fovea picture; with the link button on, both cameras follow.
 5. Check the trigger budget at the right end of the strip: it shows the maximum trigger rate the chosen exposure allows.
 
 ### To tune exposure or gain

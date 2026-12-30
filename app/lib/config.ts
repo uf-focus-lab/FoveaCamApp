@@ -13,6 +13,7 @@ import {
 } from "../../docs/schema/anaglyph.js";
 import {
   APP_CONFIG_PATH,
+  DEFAULT_FOVEA_SYNC,
   DEFAULT_PROFILER_HOVER_CARD_MODE,
   DEFAULT_PROJECTION_AUTO_CLOSE,
   DEFAULT_RECORD_COMPRESSION,
@@ -92,6 +93,10 @@ export interface AppConfig {
   // corner that does not cover the hovered node/edge. Renderer-only; the
   // profiler window (its own BrowserWindow) reads it live over this shared doc.
   profiler_hover_card?: ProfilerHoverCardMode;
+  // ---- Camera controls -------------------------------------------------
+  // Whether an exposure or gain edit in the menu of one fovea's tile sets both fovea
+  // cameras. Default TRUE. Set in that menu; the orchestrator reads it for each edit.
+  fovea_sync?: boolean;
   // ---- Mirror motion ---------------------------------------------------
   // Who plays the laps of a settled scan. Applies live, at a lap's end.
   scan_laps?: ScanLaps;
@@ -115,6 +120,7 @@ export const APP_CONFIG_DEFAULTS: Readonly<AppConfig> = {
   export_parallel: false,
   projection_auto_close: DEFAULT_PROJECTION_AUTO_CLOSE,
   profiler_hover_card: DEFAULT_PROFILER_HOVER_CARD_MODE,
+  fovea_sync: DEFAULT_FOVEA_SYNC,
   scan_laps: DEFAULT_SCAN_LAPS,
   update_check: DEFAULT_UPDATE_CHECK,
 };

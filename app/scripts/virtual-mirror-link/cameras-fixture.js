@@ -8,12 +8,15 @@ export function installCamerasFixture(ch, { serials, without = {}, holder = () =
   const set = Object.fromEntries(Object.values(serials).map(serial => [serial, {
     exposure: { value: 4400, min: 20, max: 30_000, auto: 'Off' }, gain: { value: 3, min: 0, max: 47, auto: 'Off' },
   }]));
+  let synced = true;
   const values = serial => set[serial] ? Object.fromEntries(['exposure', 'gain'].map(key => [key,
     without[role[serial]]?.includes(key) ? null
-      : { ...set[serial][key], holder: key === 'exposure' && role[serial] !== 'C' ? holder() : null }])) : null;
+      : { ...set[serial][key], holder: key === 'exposure' && role[serial] !== 'C' ? holder() : null }]).concat([['synced', role[serial] === 'C' ? null : synced]])) : null;
   ch.handle(topic.command('cameras', 'cameraValues'), ({ serial }) => values(serial));
   ch.handle(topic.command('cameras', 'setCameraValue'), ({ serial, key, value, auto = 'Off' }) => {
-    Object.assign(set[serial][key], { auto }, value !== undefined && { value });
+    for (const each of role[serial] !== 'C' && synced ? [serials.L, serials.R] : [serial])
+      Object.assign(set[each][key], { auto }, value !== undefined && { value });
     return values(serial);
   });
+  ch.handle(topic.command('cameras', 'setFoveaSync'), ({ on }) => { synced = on; });
 }

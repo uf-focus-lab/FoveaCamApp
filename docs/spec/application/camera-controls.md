@@ -16,11 +16,20 @@ until asked. It takes no camera lease: it reaches a camera only while the app ho
 |---|---|
 | `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `holder`; null for a value with no row here, and for a camera that is not open |
 | `setCameraValue({ serial, key, value?, auto? })` | writes the running camera, saves it, answers as above; refused while the app sets the value |
+| `setFoveaSync({ on })` | saves the setting; writes no camera |
 
 Exposure is in µs, gain in dB. A value is clamped to the camera's range and takes the camera out of
 auto. `auto` is the camera's own mode: `Once`, `Continuous`, or `Off`, which alone keeps the value the
 camera found. Edits are saved 300 ms after the last one, and at the end of the session. Unify and
 Reset Config drop edits not saved yet. Under trigger sync a saved exposure sets the pulse anew.
+
+### Both foveas {#sync}
+
+`fovea_sync` in the `config` document, on by default, is one setting for every app. While it is on, an
+edit of either fovea camera (value, Auto, Auto once) sets both in one command; `editedCameras` decides.
+Turning it on writes nothing: the next edit does. Each menu shows its own camera's value, so two
+cameras that differ look different. A row is held while either camera an edit would set is held.
+The answer's `synced` is null, and there is no toggle, for a camera that is not one of a pair.
 
 A value cannot be claimed by a peer: claims cover the static state of a session.
 
@@ -61,4 +70,6 @@ A right click opens it at the pointer; the button in the caption opens it from t
 - A row ends in **Auto** and **Auto once**, or in the lock while a run holds the value: its height is
   the same in every state. A value the camera lacks has no row.
 - It opens once the camera has answered which rows there are, or after 200 ms without them.
+- On a fovea, the link button beside the rows syncs the two cameras. It governs these rows alone:
+  MirrorLink's own gain rows follow the link on its page.
 - `:info="false"` makes a tile without a menu.

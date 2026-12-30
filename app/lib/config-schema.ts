@@ -41,6 +41,9 @@ export function coerceRecordCompression(value: unknown): RecordCompression {
  *  (renderer-only consumer). */
 export const DEFAULT_PROJECTION_AUTO_CLOSE = true;
 
+/** Whether a tile-menu edit of one fovea camera sets both. */
+export const DEFAULT_FOVEA_SYNC = true;
+
 /** Look for a newer release on GitHub daily (read by MAIN, packaged app only). */
 export const DEFAULT_UPDATE_CHECK = true;
 

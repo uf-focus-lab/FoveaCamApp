@@ -42,6 +42,17 @@ export function writeCameraValue(camera: ValuesCamera, key: CameraValueKey, { va
   return { ...(hasAuto && { [mode]: "Off" }), [key]: next };
 }
 
+/** The other camera of the fovea pair; null for a camera that is not one of exactly two. */
+export function otherFovea(serial: string, roles: ReadonlyMap<string, string | undefined>): string | null {
+  const pair = [...roles].filter(([, role]) => role === "L" || role === "R");
+  if (pair.length !== 2 || pair[0]![1] === pair[1]![1] || !pair.some(([each]) => each === serial)) return null;
+  return pair.find(([each]) => each !== serial)![0];
+}
+
+/** The cameras an edit made on the tile of `serial` sets. */
+export const editedCameras = (serial: string, other: string | null, synced: boolean): string[] =>
+  other && synced ? [serial, other] : [serial];
+
 // --- saving -------------------------------------------------------------------
 
 /** After the last of a drag's edits. */
