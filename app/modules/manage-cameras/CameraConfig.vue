@@ -387,7 +387,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       tone: anyFail ? "danger" : "muted",
       title:
         "camera = the software trigger produced no frame (camera or stream path). " +
-        "wiring = software passed but the hardware pulse produced no frame — check that camera's J_CAM cable (trigger on camera Line2). " +
+        "wiring = software passed but the hardware pulse produced no frame — check that camera's J_CAM cable (trigger on camera Line3). " +
         "no pulse = the controller fired no hardware pulse; the wiring was not tested. " +
         "no record = no frame came, and the controller did not tell whether it fired the pulse. " +
         "no probe = the frame probe is unavailable (camera pipe parked) — not a failure; re-run with the preview open." +
