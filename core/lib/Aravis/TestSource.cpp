@@ -324,11 +324,10 @@ FN(feedFrame) {
     const auto pipeId = info[0].As<String>().Utf8Value();
     const auto srcName = info[1].As<String>().Utf8Value();
     const auto fill = static_cast<uint8_t>(info[2].As<Number>().Uint32Value());
-    auto &hub = Pipe::PipeHub::instance();
-    auto *sink = hub.sink(pipeId);
+    const auto sink = Pipe::PipeHub::instance().shared(pipeId);
     JS_ASSERT(sink != nullptr, Error, "feedFrame: unknown pipe " + pipeId,
               env.Undefined());
-    const auto &spec = hub.publisher(pipeId).spec();
+    const auto &spec = sink->spec();
     const PixelFormat src = convert<PixelFormat>(srcName);
     const PixelFormat dst = convert<PixelFormat>(spec.pixelFormat);
     cv::Mat raw(static_cast<int>(spec.height), static_cast<int>(spec.width),
