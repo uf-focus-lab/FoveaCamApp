@@ -243,11 +243,7 @@ public:
   Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
   Result::Ptr transform(const Arv::Frame::Ptr &input) override {
     const int64_t t = Arv::steadyNowMs();
-    const uint64_t d = upstreamDrops();
-    if (d > lastDrops_) { // camera outran detection (latest-wins overwrote)
-      meter_.drop(d - lastDrops_);
-      lastDrops_ = d;
-    }
+    meter_.drop(newDrops()); // camera outran detection (latest-wins overwrote)
     meter_.ingest("frame", t);
     std::string name = "Frame[" + input->tag + "]";
     VERBOSE("MarkerStream::transform(%s) start", name.c_str());
@@ -262,7 +258,6 @@ public:
 private:
   const std::string name_;
   Meter::ThreadMeter meter_; // single writer = the transform thread
-  uint64_t lastDrops_ = 0;   // transform-thread only
 };
 
 namespace {

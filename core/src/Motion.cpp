@@ -1256,8 +1256,10 @@ private:
       r.count = uint32_t(count);
       r.always = o.Get("always").ToBoolean().Value();
       r.throughTransfers = o.Get("throughTransfers").ToBoolean().Value();
-      if (!r.everyUs && (r.count || r.always || r.throughTransfers))
-        fail("count, always and throughTransfers apply to a repeating exposure");
+      if (!r.everyUs && (r.count || r.always || r.throughTransfers || r.afterSettleUs))
+        fail("count, always, throughTransfers and afterSettleUs apply to a repeating exposure");
+      if (!r.everyUs && !r.atNs)
+        fail("a single exposure needs atNs");
       if (o.Get("replaces").IsArray()) {
         const auto ids = o.Get("replaces").As<Array>();
         for (uint32_t i = 0; i < ids.Length(); i++)

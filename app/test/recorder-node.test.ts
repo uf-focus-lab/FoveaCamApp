@@ -295,6 +295,8 @@ describe("createRecorderNode (thin native driver)", () => {
       native,
     });
     const o = state.createOpts!;
+    // Every recording rides out a writer stall of a second at 30 fps.
+    expect(o.maxQueuedFrames).toBe(32);
     expect(o.profile).toBe("fovea");
     expect(o.library).toBe("FoveaCamApp");
     expect(o.session).toEqual({

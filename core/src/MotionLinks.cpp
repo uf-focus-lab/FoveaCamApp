@@ -215,10 +215,8 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
     out.volts = dToVolts(eye.mirrorValid ? eye.mirror : eye.d);
     out.commandVolts = dToVolts(eye.d);
     std::scoped_lock ck(s->configMtx_);
-    if (!s->calibration_.eyes[e].raw) {
-      out.angles = eye.mirrorValid ? eye.mirrorAngles : eye.angles;
+    if (!s->calibration_.eyes[e].raw)
       out.commandAngles = eye.angles;
-    }
     out.rangeVolts = reachVolts(s->calibration_.limits[size_t(s->profile_)][e].range_d);
     out.steering = s->calibration_.steering[e];
     return out;

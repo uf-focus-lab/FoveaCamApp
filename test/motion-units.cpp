@@ -355,6 +355,36 @@ static void trackStamps() {
   EXPECT(g.refuse(3) == V::Tell && g.refuse(3) == V::Told && g.sample(3, 0) == V::Taken && g.refuse(3) == V::Tell);
 }
 
+static void trackTable() {
+  const auto at = [](double x) { return TrackInput{.direction = {x, 0}}; };
+  const auto known = [](const TrackTable &t, uint32_t id) {
+    const auto all = t.all();
+    const auto it = all.find(id);
+    return it == all.end() ? NAN : it->second.direction.x;
+  };
+  TrackTable t;
+  t.sample(1, {at(0.1), 1});
+  t.correct(1, 1, TrackEntry{at(0.05), 1});
+  EXPECT(known(t, 1) == 0.05);
+  // Held at the one before: a later correction of that one still counts.
+  t.sample(1, {at(0.2), 2});
+  t.correct(1, 2, TrackEntry{at(0.05), 1});
+  t.correct(1, 1, TrackEntry{at(0.04), 1});
+  EXPECT(known(t, 1) == 0.04);
+  // What the planner says of an older sample, or of a dropped target, is late.
+  t.sample(1, {at(0.3), 3});
+  t.correct(1, 2, TrackEntry{at(0.05), 1});
+  t.correct(1, 2, std::nullopt);
+  EXPECT(known(t, 1) == 0.3);
+  t.drop(1);
+  t.correct(1, 3, TrackEntry{at(0.05), 1});
+  EXPECT(std::isnan(known(t, 1)));
+  // The first sample of a target, refused.
+  t.sample(2, {at(0.9), 4});
+  t.correct(2, 4, std::nullopt);
+  EXPECT(std::isnan(known(t, 2)));
+}
+
 static void unsampledTrack() {
   Program p;
   p.kind = Program::Kind::Follow;
@@ -734,6 +764,23 @@ static void triggers() {
     for (size_t i = 1; i < plan.size(); i++)
       EXPECT(plan[i].openUs - plan[i - 1].openUs == 10'000);
     EXPECT((plan[0].openUs - 10'000 - TRIGGER_FREEZE_US) % 10'000 == 0);
+  }
+  {
+    // A repeating request without a time passes over the slot it is too late
+    // for, without a record, and carries on.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(0, 10'000), 1);
+    const uint64_t first = uint64_t(b.us) + TRIGGER_FREEZE_US;
+    t.scheduleRepeats(b.us);
+    const size_t planned = t.plan().triggers.size();
+    b.us += 50'000;
+    t.scheduleRepeats(b.us);
+    const auto plan = t.plan().triggers;
+    EXPECT(planned >= 2 && plan.size() > planned);
+    for (size_t i = 0; i < plan.size(); i++)
+      EXPECT(plan[i].occurrence == i + 1 && plan[i].openUs == first + (i + 1) * 10'000);
+    EXPECT(b.published.empty() && t.windowsMissed() == 0);
   }
   {
     // Whatever takes a path back, a visit made on it goes, unless it is queued
@@ -1426,6 +1473,7 @@ int main() {
   hostGate();
   starvedTour();
   trackStamps();
+  trackTable();
   restarts();
   headLead();
   controllerFaults();

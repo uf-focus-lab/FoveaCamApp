@@ -42,7 +42,8 @@ public:
     virtual uint32_t commandLeadUs() const = 0;
     // How far ahead motion is planned.
     virtual uint64_t plannedUs() const = 0;
-    // The first open of a request made now.
+    // The first open of a request made now: its own time, or for a repeating
+    // one without a time the soonest its lanes have settled.
     virtual uint64_t firstOpenUs(const ExposeRequest &request) = 0;
     // Whether the lanes of `cameras` are on their path over a window; unknown
     // until it is planned.

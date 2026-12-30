@@ -82,12 +82,17 @@ private:
   const K key;
 
   void decRef() override {
-    std::scoped_lock<std::mutex, std::mutex> lock(this->mtx, map.mtx);
-    VERBOSE("Decremented reference count for %s @ %p: %zu -> %zu",
-            type_name<V>().c_str(), this, this->count, this->count - 1);
-    this->count--;
-    if (this->count == 0)
-      map.erase(Index(key));
+    // In the order of `Map::get`. The erase destroys this object, so its own
+    // mutex is free by then.
+    std::scoped_lock lock(map.mtx);
+    {
+      std::scoped_lock own(this->mtx);
+      VERBOSE("Decremented reference count for %s @ %p: %zu -> %zu",
+              type_name<V>().c_str(), this, this->count, this->count - 1);
+      if (--this->count)
+        return;
+    }
+    map.erase(Index(key));
   }
 
 public:

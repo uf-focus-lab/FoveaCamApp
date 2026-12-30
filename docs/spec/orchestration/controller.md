@@ -526,6 +526,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   open. A visit's window waits until its cameras are free, so one eye's
   readout overlaps the other eye's visit. A request (`expose`) opening inside
   a camera's readout is refused with `Overlap`.
+- A single exposure names its time (`atNs`); `expose` throws without one. A
+  repeating one may leave it out and starts at the first slot it can take.
 - A camera without a readout is triggered as planned. A trigger of it that
   times out after opening within 10 ms of the camera's previous close is
   reported with status `Unpaced`, `reason` `"readout"`: the camera was most

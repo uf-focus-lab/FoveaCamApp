@@ -283,7 +283,7 @@ async function openVisit(
   });
 
   scope.defer(preferences.flush);
-  await preferences.load();
+  await preferences.open();
   if (scope.cancelled) return null;
   const t = await rig.cameras();
   if (!t) return null;

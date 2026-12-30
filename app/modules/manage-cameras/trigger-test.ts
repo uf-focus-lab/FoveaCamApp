@@ -3,11 +3,15 @@
 // The trigger self-test of one camera, what its failures mean, and why a fovea pair is not linked.
 // spec: docs/spec/application/app-workflows.md
 
+import type { ExposureRecord } from "core/Motion";
 import { firstErrorLine } from "@lib/trigger-sync";
 import { StrobeLinesError } from "@orchestrator/camera-trigger";
+import { hostNowNs } from "@orchestrator/time-align";
 import type { TriggerTestResult, TriggerTestVerdict } from "./contract";
 
 const FRAME_POLL_MS = 50;
+/** The one pulse opens this far ahead: nothing repeats it when the planner has to wait first. */
+const PULSE_LEAD_NS = 50_000_000n;
 const BASELINE_STABLE_MS = 200;
 const BASELINE_WAIT_MS = 500;
 const pause = () => new Promise((r) => setTimeout(r, FRAME_POLL_MS));
@@ -47,8 +51,9 @@ async function settledBaseline(frames: FrameCount): Promise<number | null> {
 }
 
 /** Settle the baseline, fire, then wait for one NEW producer frame —
- *  ≥1 s, scaled so a long exposure (≥~900 ms) can still deliver in time. */
-export async function awaitTriggeredFrame(frames: FrameCount, exposureUs: number, fire: () => unknown): Promise<"ok" | "fail" | "unavailable"> {
+ *  ≥1 s, scaled so a long exposure (≥~900 ms) can still deliver in time,
+ *  or until the trigger is known to be `dropped`. */
+export async function awaitTriggeredFrame(frames: FrameCount, exposureUs: number, fire: () => unknown, dropped = () => false): Promise<"ok" | "fail" | "unavailable"> {
   const baseline = await settledBaseline(frames);
   if (baseline === null) return "unavailable";
   await fire();
@@ -56,18 +61,22 @@ export async function awaitTriggeredFrame(frames: FrameCount, exposureUs: number
   while (Date.now() < deadline) {
     const cur = frames();
     if (cur !== null && cur > baseline) return "ok";
+    if (dropped()) return "fail";
     await pause();
   }
   return "fail";
 }
+
+/** What became of the pulse: `triggerNs` is null unless the controller fired it. */
+export type PulseRecord = Pick<ExposureRecord, "status" | "triggerNs">;
 
 export interface TriggerLegs {
   serial: string;
   exposureUs: number;
   frames: FrameCount;
   software: { enable(): Promise<unknown>; fire(): unknown };
-  /** One real MCU pulse on camera Line3 while both mirrors hold; null without them. */
-  hardware: { enable(): Promise<unknown>; fire(pulseUs: number): unknown } | null;
+  /** One real MCU pulse on camera Line3 while both mirrors hold, and its record; null without them. */
+  hardware: { enable(): Promise<unknown>; fire(pulse: { pulseUs: number; atNs: bigint }, told: (record: PulseRecord) => void): unknown } | null;
   freeRun(): Promise<void>;
   report(text: string, level: "warning" | "error"): void;
 }
@@ -75,10 +84,10 @@ export interface TriggerLegs {
 /** Self-test one camera — software leg always, hardware leg iff there is one.
  *  Restores free-run COMPLETELY after each leg, even on throw. */
 export async function testTriggerLegs({ serial, exposureUs, frames, software, hardware, freeRun, report }: TriggerLegs): Promise<TriggerTestVerdict> {
-  async function leg(name: string, enable: () => Promise<unknown>, fire: () => unknown) {
+  async function leg(name: string, enable: () => Promise<unknown>, fire: () => unknown, dropped?: () => boolean) {
     try {
       await enable();
-      return await awaitTriggeredFrame(frames, exposureUs, fire);
+      return await awaitTriggeredFrame(frames, exposureUs, fire, dropped);
     } catch (err) {
       report(`${serial} ${name} leg: ${err instanceof Error ? err.message : err}`, "warning");
       return "fail";
@@ -97,7 +106,15 @@ export async function testTriggerLegs({ serial, exposureUs, frames, software, ha
   else if (hardware) {
     // Cover the exposure with a 5 ms floor for a clean rising edge.
     const pulseUs = Math.round(Math.max(exposureUs, 5000));
-    verdict.hw = await leg("hardware", hardware.enable, () => hardware.fire(pulseUs));
+    let asked = false, record = null as PulseRecord | null;
+    verdict.hw = await leg("hardware", hardware.enable, () => {
+      hardware.fire({ pulseUs, atNs: hostNowNs() + PULSE_LEAD_NS }, told => { record = told; });
+      asked = true;
+    }, () => record?.triggerNs === null);
+    if (verdict.hw === "fail" && (record?.triggerNs ?? null) === null) {
+      verdict.hw = asked && !record ? "no-record" : "not-fired";
+      if (asked) report(`${serial} hardware leg: ${record ? `no pulse (${record.status})` : "no record of the pulse"}`, "warning");
+    }
   }
   return verdict;
 }

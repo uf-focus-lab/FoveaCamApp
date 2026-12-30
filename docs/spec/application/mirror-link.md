@@ -458,7 +458,8 @@ the pre-session gain and auto mode after exposure timing.
 **Preferences.** `["mirror-link"]` holds a fixed set of keys (`orchestrator/persist-keys.ts`):
 `scan_synced`, `scan_profiles`, `scan_amp_manual`, `zigzag_amp_manual`, `display_synced`,
 `display_profiles`, `auto_vergence_timeout_s`, `checker_capture` and `linear_algorithms`. The
-opening reads them, each through its normalizer, unless the key was already edited;
+process reads them when it starts and at each opening, each through its normalizer, and a field edited meanwhile keeps the edit.
+A field set back to its start value before the first read takes the saved one;
 every change saves its keys whole. Top-level copies of profile fields in older documents are
 ignored.
 
@@ -1245,10 +1246,9 @@ unchanged (§auto-vergence).
 **A command sent while the app opens or closes is refused with `not_ready`**, but for the captures' and recordings'
 own answers. An edit made while it opens holds: the scan and display settings outlive a visit and listen for good,
 so the saved values, the defaults from the lenses and the cameras' gains leave it alone. While the app
-closes an edit is saved but reaches no camera. Named limits: they are read when the app's process starts, so an edit
-made in the milliseconds before that read ends replaces its whole group, both eyes' scan profiles or displays; and
-the old process may still be closing then, so MirrorLink opened again at once can miss the edits of the last 300 ms
-or so, and write over them. The page sends no command
+closes an edit is saved but reaches no camera. The settings are read when the app's process starts, to show them at
+once, and again at the opening: the process before this one has ended by then, and wrote its last edits as it closed.
+Nothing is written before that second read is done. The page sends no command
 before `ready`, only edits, and what would send one shows it: the mirror pads, the checker capture, the link buttons
 and the display toggles are off, titled "Waiting for the cameras"; so are the Snake's amplitude sliders, edits
 included, for their right-click asks the session for the preset; and a click on a fovea picture opens no inspector.

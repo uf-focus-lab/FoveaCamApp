@@ -117,8 +117,6 @@ export function createMultiFoveaRecording(
       return {
         nodeOptions: {
           streams,
-          // The three full-resolution streams can briefly outpace the writer.
-          maxQueuedFrames: 32,
           // Wide camera singleton metadata (omitted uncalibrated; spec §recording).
           cameraMatrix: deps.wideCamera() ?? undefined,
           exposures: { visits },

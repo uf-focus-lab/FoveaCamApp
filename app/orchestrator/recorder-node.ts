@@ -347,8 +347,6 @@ export interface RecorderNodeOptions {
   native?: RecorderNative;
   /** mcap chunk threshold (default DEFAULT_CHUNK_BYTES). */
   chunkBytes?: number;
-  /** Per-stream bounded pending window before drop-oldest (default 8). */
-  maxQueuedFrames?: number;
   /** Stats + notices poll cadence (ms, default 250). */
   pollMs?: number;
   /** Hard ceiling on `stop()`'s finalize wait (ms, default 30_000). A
@@ -462,7 +460,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     streams,
     timestamp,
     chunkBytes = DEFAULT_CHUNK_BYTES,
-    maxQueuedFrames = DEFAULT_MAX_QUEUED_FRAMES,
     pollMs = 250,
     finalizeDeadlineMs = 30_000,
   } = options;
@@ -519,7 +516,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       id,
       filePath,
       chunkBytes,
-      maxQueuedFrames,
+      maxQueuedFrames: DEFAULT_MAX_QUEUED_FRAMES,
       profile: FOVEA_PROFILE,
       library: FOVEA_LIBRARY,
       sessionMetaName: SESSION_METADATA_NAME,

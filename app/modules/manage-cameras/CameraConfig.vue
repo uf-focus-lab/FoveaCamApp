@@ -359,13 +359,17 @@ const triggerReadout = computed<TriggerReadout>(() => {
         ? "camera"
         : v.hw === "fail"
           ? "wiring"
-          : null;
+          : v.hw === "not-fired"
+            ? "no pulse"
+            : v.hw === "no-record"
+              ? "no record"
+              : null;
   const issues: string[] = [];
   let anyFail = false;
   for (const side of ["L", "R"] as const) {
     const t = token(r[side]);
     if (t) issues.push(`${side}: ${t}`);
-    if (t === "camera" || t === "wiring") anyFail = true;
+    if (t === "camera" || t === "wiring" || t === "no pulse" || t === "no record") anyFail = true;
   }
   if (issues.length)
     return {
@@ -373,7 +377,9 @@ const triggerReadout = computed<TriggerReadout>(() => {
       tone: anyFail ? "danger" : "muted",
       title:
         "camera = the software trigger produced no frame (camera or stream path). " +
-        "wiring = software passed but the hardware pulse produced no frame — check that camera's J_CAM cable (trigger on camera Line2). " +
+        "wiring = software passed but the hardware pulse produced no frame — check that camera's J_CAM cable (trigger on camera Line3). " +
+        "no pulse = the controller fired no hardware pulse; the wiring was not tested. " +
+        "no record = no frame came, and the controller did not tell whether it fired the pulse. " +
         "no probe = the frame probe is unavailable (camera pipe parked) — not a failure; re-run with the preview open." +
         testedAt(r.at),
     };

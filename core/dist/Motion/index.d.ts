@@ -249,8 +249,7 @@ declare module "core/Motion" {
 
   /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `throughTransfers` waits for that path only to start, not at all beside another such request of its cameras: from then on it fires through the transfers from one scan to the next, `residualRad` measured from the path asked for, until a lane faults. `always` fires on every slot. `replaces` names requests of the same cameras it takes over from: their triggers not yet on the controller are dropped, and its own slots begin after the rest. */
   export interface Repeating {
-    everyUs?: number;
-    rateHz?: number;
+    afterSettleUs?: number;
     count?: number;
     always?: boolean;
     throughTransfers?: boolean; replaces?: number[];
@@ -259,9 +258,12 @@ declare module "core/Motion" {
     program?: number;
   }
 
-  export type ExposeRequest =
-    | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
-    | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
+  /** A single exposure opens at `atNs` (host ns); a repeating one without it starts at the first slot it can take. */
+  export type ExposeRequest = { cameras: CameraName[]; pulseUs: number } & (
+    | { atNs: bigint | number; slot?: number; program?: number }
+    | ({ atNs?: bigint | number; everyUs: number } & Repeating)
+    | ({ atNs?: bigint | number; rateHz: number } & Repeating)
+  );
 
   export type ExposureStatus = "Ok" | "Late" | "Short" | "OffPath" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | "Unrecorded" | string;
 

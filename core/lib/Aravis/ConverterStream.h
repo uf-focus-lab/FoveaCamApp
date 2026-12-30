@@ -404,11 +404,7 @@ protected:
 
   ConvertedFrame::Ptr transform(const Frame::Ptr &frame) override {
     const int64_t t = steadyNowMs();
-    const uint64_t d = upstreamDrops();
-    if (d > lastDrops_) { // camera outran the converter (latest-wins overwrote)
-      meter_.drop(d - lastDrops_);
-      lastDrops_ = d;
-    }
+    meter_.drop(newDrops()); // camera outran the converter (latest-wins overwrote)
     meter_.ingest("frame", t);
     if (!shed_.keep(frame->device_timestamp, demandHz()))
       return nullptr;
@@ -443,7 +439,6 @@ private:
   std::string sourceFormat_; // raw wire format at attach time
   Meter::ThreadMeter meter_; // single writer = this transform thread
   cv::Mat buf_;              // reused conversion target (transform thread only)
-  uint64_t lastDrops_ = 0;  // transform-thread only
   uint64_t seq_ = 0;        // transform-thread only
   Demand::Shed shed_;       // transform-thread only
 };

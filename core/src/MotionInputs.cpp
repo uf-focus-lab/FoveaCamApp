@@ -213,7 +213,7 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
     count(&Metrics::trackShifts);
   if (placed == Placed::Held) {
     std::scoped_lock lk(s.configMtx_);
-    s.tracks_[id] = tracks[id].input;
+    s.tracks_.correct(id, update, tracks[id]);
     return;
   }
   input.maxAgeUs = measured.max_age_us;
@@ -222,14 +222,11 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
     input.velocity = measured.velocity;
     joiner.shifted(update, original);
     std::scoped_lock lk(s.configMtx_);
-    s.tracks_[id] = input;
+    s.tracks_.correct(id, update, TrackEntry{input, update});
   }
   if (placed == Placed::Refused) {
     std::scoped_lock lk(s.configMtx_);
-    if (first)
-      s.tracks_.erase(id);
-    else
-      s.tracks_[id] = tracks[id].input;
+    s.tracks_.correct(id, update, first ? std::nullopt : std::optional(tracks[id]));
     return refuse(t);
   }
   tracks[id] = {input, update};
