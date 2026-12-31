@@ -32,7 +32,7 @@ import "@src/ui/native-controls.css";
 import SaveControls from "./SaveControls.vue";
 import PreviewMeta from "./preview-meta/index.vue";
 import PreviewImage from "./preview-image/index.vue";
-import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
+import { inOrder } from "./meta-line";
 
 const props = defineProps<{ session: string }>();
 
@@ -56,11 +56,13 @@ function* entries() {
   for (const name of Object.keys(meta)) yield { name, meta: meta[name] as any };
 }
 
+/** Its data stands under its tile. */
+const pictured = (name: string) => [previews.value[name] ?? null].flat().some(image => !isEmpty(image));
 const hasMeta = (m: unknown): boolean =>
   Array.isArray(m) ? m.some((x) => !isEmpty(x)) : !isEmpty(m);
 const meta_entries = computed(() =>
   [...entries()]
-    .filter(({ meta }) => hasMeta(meta))
+    .filter(({ name, meta }) => hasMeta(meta) && !pictured(name))
     .map(({ name, meta }) => [name, meta] as const),
 );
 
@@ -96,15 +98,14 @@ watch(() => session.telemetry.capture_meta, () => void refreshPreviews(), {
 
 // Flattened tiles: an indexed (raster) resource fans out to one tile per
 // set-point in ASCENDING set-point order, each titled to match its on-disk
-// path (`left/03`, same pad rule as capture-node save()). Resource GROUPS keep
-// the newest-first ordering; the fan-out is ascending within a group.
+// path (`left/03`, same pad rule as capture-node save()). The three cameras come
+// first, left to right, then the other groups newest first.
 const image_entries = computed(() =>
-  [...entries()]
-    .map(({ name }) => [name, previews.value[name] ?? null] as const)
+  inOrder([...entries()], ({ name }) => name)
+    .map(({ name, meta }) => [name, previews.value[name] ?? null, meta] as const)
     .filter(([, image]) => !isEmpty(image))
-    .toReversed()
-    .flatMap(([name, image]) => {
-      if (!Array.isArray(image)) return [{ key: name, title: name, image }];
+    .flatMap(([name, image, meta]) => {
+      if (!Array.isArray(image)) return [{ key: name, title: name, image, meta }];
       const pad = Math.max(2, image.length.toString().length);
       return image.flatMap((payload, i) =>
         isEmpty(payload)
@@ -114,6 +115,7 @@ const image_entries = computed(() =>
                 key: `${name}:${i}`,
                 title: `${name}/${i.toString().padStart(pad, "0")}`,
                 image: payload,
+                meta: meta?.[i],
               },
             ],
       );
@@ -192,28 +194,11 @@ function save(directory: string, sequence: string, img_format: string) {
         <span class="fault" role="alert" :title="capture_error"><StateGlyph state="fault" /><span>{{ capture_error }}</span></span>
       </template>
     </SaveControls>
-    <HorizontalDivision :division="0.2" class="content">
-      <template #left>
-        <div class="meta-container">
-          <PreviewMeta
-            v-for="[name, meta] of meta_entries"
-            :key="name"
-            :name="name"
-            :meta="meta"
-          />
-        </div>
-      </template>
-      <template #right>
-        <div class="frame-container">
-          <PreviewImage
-            v-for="tile of image_entries"
-            :key="tile.key"
-            :name="tile.title"
-            :image="tile.image"
-          />
-        </div>
-      </template>
-    </HorizontalDivision>
+    <div class="content">
+      <PreviewImage v-for="tile of image_entries" :key="tile.key" :name="tile.title" :image="tile.image" :meta="tile.meta" />
+      <!-- What was held without a picture. -->
+      <PreviewMeta v-for="[name, meta] of meta_entries" :key="name" class="data" :name="name" :meta="meta" />
+    </div>
   </div>
 </template>
 
@@ -225,7 +210,6 @@ function save(directory: string, sequence: string, img_format: string) {
   flex-direction: column;
   background-color: var(--bg-chrome);
 }
-.content { flex: 1; min-block-size: 0; }
 .fault {
   flex: 0 1 auto;
   display: flex;
@@ -240,33 +224,19 @@ function save(directory: string, sequence: string, img_format: string) {
   @media (max-width: 700px) { flex-basis: 100%; max-inline-size: none; }
 }
 
-.meta-container,
-.frame-container {
-  width: 100%;
-  height: 100%;
-}
-.meta-container {
-  overflow-x: hidden;
-  overflow-y: scroll;
-  padding: 0;
-  & > * {
-    width: 100%;
-    margin: 0;
-  }
-}
-// Responsive tile grid. The TILE (preview-image/index.vue) owns its own box,
-// clipping and the explicit size it hands FrameView — this rule only lays the
-// tracks out. `min(…, 100%)` keeps a narrow pane from clipping a tile;
-// `scrollbar-gutter` keeps the gutter from reflowing the grid.
-.frame-container {
+// The TILE (preview-image/index.vue) owns its own box, clipping and the explicit
+// size it hands FrameView: this only lays the tracks out, three at most. `min(…, 100%)` keeps a narrow window from clipping a tile.
+.content {
+  flex: 1;
+  min-block-size: 0;
   padding: var(--sp-8);
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--w-side), 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(min(var(--w-slider), 100%), (100% - 2 * var(--sp-8)) / 3), 1fr));
   gap: var(--sp-8);
   align-content: start;
   align-items: start;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
+.data { grid-column: 1 / -1; }
 </style>

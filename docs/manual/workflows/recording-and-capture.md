@@ -78,7 +78,7 @@ The **camera** icon in the title bar opens the **Capture preview** window; `Cmd/
 
 1. Click the title-bar **camera** icon (or press `Cmd/Ctrl-S`) to open the **Capture preview** window.
 2. Click **Capture shot** (bottom-right of the window). While the shot is being taken the button reads **Capturing…**.
-3. The window fills with the shot: a metadata list on the left (click any row to expand its detail) and preview images on the right — one tile per captured stream (left / right / center, or the single sensor).
+3. The window fills with the shot: one tile per captured stream (left / center / right, or the single sensor), with its size, channels and exposure in a line below. Hover over the line for everything that is stored with the picture.
 4. In the path row at the top, set the **directory** and **sequence** name (same `/`-separated path fields as recording) and pick the image format (`.png .jpg .bmp .tiff`; 16-bit data always saves as `.png`). An invalid or already-used path outlines red and disables **Save**.
 5. Click the **Save** icon button. It spins while the images are written, and the window closes once they are. Click the **Discard** (trash) icon instead to throw the shot away and close the window.
 
@@ -90,7 +90,7 @@ Closing the **Capture preview** window at any time keeps the held shot on the se
 
 ### Uncalibrated (degraded) captures
 
-Some apps hold the cameras but not the per-frame calibration needed to warp the fovea crops and slice the center. In those apps a capture still works, but it falls back to **raw stacks with no warp**: the left/right images are stacked straight from the sensors and the center is the full undistorted frame. The metadata list marks this — the affected streams carry `capture: raw-stack`, `wrap: none`, and a short note explaining why (for example, no undistort before extrinsic calibration). If you expect aligned fovea crops and instead see raw, un-warped frames, check the metadata for the `raw-stack` note — the shot is intentionally degraded, not broken.
+Some apps hold the cameras but not the per-frame calibration needed to warp the fovea crops and slice the center. In those apps a capture still works, but it falls back to **raw stacks with no warp**: the left/right images are stacked straight from the sensors and the center is the full undistorted frame. The line below the tile marks this with `raw-stack`; its tooltip has `wrap: none` and a short note explaining why (for example, no undistort before extrinsic calibration). If you expect aligned fovea crops and instead see raw, un-warped frames, look for `raw-stack` below the tile — the shot is intentionally degraded, not broken.
 
 ### Capture and save immediately
 

@@ -3,16 +3,19 @@ import { computed } from "vue";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import { payloadToMat } from "@lib/orchestrator/client";
 import { isEmpty } from "@lib/util";
+import { metaLine } from "../meta-line";
 import FrameView from "@src/components/FrameView.vue";
 
 const props = defineProps<{
   name: string;
   image: FramePayload | Empty;
+  meta?: unknown;
 }>();
 
 const image = computed(() =>
   isEmpty(props.image) ? props.image : payloadToMat(props.image),
 );
+const line = computed(() => metaLine(props.meta, isEmpty(props.image) ? null : props.image));
 </script>
 
 <template>
@@ -28,12 +31,14 @@ const image = computed(() =>
         height="100%"
       />
     </div>
+    <span class="line" :title="meta ? JSON.stringify(meta, null, 2) : undefined">{{ line }}</span>
   </div>
 </template>
 
 <style scoped lang="scss">
 // The picture's box, and above it the title that FrameView hangs there.
-.tile { display: grid; grid-template-rows: var(--h-caption) auto; }
+.tile { display: grid; grid-template: var(--h-caption) auto auto / minmax(0, 1fr); }
+.line { grid-row: 3; margin-block-start: var(--sp-2); overflow: hidden; color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-table-row); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .picture {
   grid-row: 2;
   position: relative;
