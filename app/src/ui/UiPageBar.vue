@@ -17,7 +17,7 @@ withDefaults(defineProps<{ as?: "header" | "nav" | "div"; /** Two rows where the
   gap: var(--sp-8);
   min-inline-size: 0;
   min-block-size: var(--h-page-bar);
-  padding: var(--sp-6) var(--sp-8);
+  padding: var(--sp-4) var(--sp-8) calc(var(--sp-4) - 1px);
   border-block-end: 1px solid var(--border);
 }
 .wrap { flex-wrap: wrap; row-gap: var(--sp-4); }

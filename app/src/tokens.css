@@ -50,7 +50,7 @@
     --h-row: 18px;       /* a label and its read-out */
     --h-table-row: 14px;
     --h-caption: 20px;   /* a tile's caption, a panel's title */
-    --h-page-bar: 35px;  /* the band under the title bar: 6 + 22 + 6 and its line */
+    --h-page-bar: 30px;  /* the band under the title bar, its line included: 4 + 22 + 4 */
 
     /* ---- Lanes of a UiRow ------------------------------------------------ */
     --w-label: 80px;     /* 12 characters */
