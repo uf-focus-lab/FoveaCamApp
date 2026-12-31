@@ -11,5 +11,5 @@ const error = computed(() =>
 </script>
 
 <template>
-  <UiTextArea v-model="points.raw" :invalid="!!error" label="Set points, one a line" />
+  <UiTextArea v-model="points.raw" :invalid="!!error" label="Set points, one a line" placeholder="0.0, 0.0" />
 </template>

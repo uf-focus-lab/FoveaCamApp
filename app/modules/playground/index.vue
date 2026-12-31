@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiRow from "@src/ui/UiRow.vue";
-import "@src/ui/native-controls.css";
 import Marker from "@src/graphics/Marker.vue";
 import { computed, ref } from "vue";
 import {
@@ -14,7 +13,8 @@ import { MARKER_PATTERNS } from "@lib/marker-patterns.generated";
 import type { Point2d } from "core/Geometry";
 import { radians } from "@lib/util";
 import Drawer from "@src/components/Drawer.vue";
-import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
+import "@src/layouts/camera-row.css";
+import UiPanel from "@src/ui/UiPanel.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import SetPoints from "@src/set-points";
 import SetPointsEditor from "@src/set-points/Editor.vue";
@@ -42,113 +42,69 @@ const points = new SetPoints();
 </script>
 
 <template>
-  <div class="content" :style="{ paddingBottom: drawer_height + 'px' }">
-    <div class="view">
-      <svg viewBox="-1 -1 2 2">
-        <Marker :id="marker_id" :cx="0" :cy="0" :size="1" opacity="0.2" />
-        <circle
-          v-for="(p, i) in project(corners, obj_points)"
-          :key="i"
-          :cx="p.x"
-          :cy="p.y"
-          r="0.02"
-          fill="yellow"
-        />
-      </svg>
-      <svg viewBox="-1 -1 2 2">
-        <circle
-          v-for="(p, i) in transformPoints(
-            project(corners, obj_points),
-            { x: radians(rx), y: radians(ry) },
-            d,
-          )"
-          :key="i"
-          :cx="p.x"
-          :cy="p.y"
-          r="0.02"
-          fill="cyan"
-        />
-      </svg>
-      <svg viewBox="-1 -1 2 2">
-        <circle
-          v-for="(p, i) in transformPoints(
-            project(corners, obj_points),
-            { x: radians(rx), y: radians(ry) },
-            Infinity,
-          )"
-          :key="i"
-          :cx="p.x"
-          :cy="p.y"
-          r="0.02"
-          fill="magenta"
-        />
-      </svg>
-    </div>
+  <div class="camera-row" :style="{ '--drawer': drawer_height + 'px' }">
+    <svg viewBox="-1 -1 2 2">
+      <Marker :id="marker_id" :cx="0" :cy="0" :size="1" opacity="0.2" />
+      <circle
+        v-for="(p, i) in project(corners, obj_points)"
+        :key="i"
+        :cx="p.x"
+        :cy="p.y"
+        r="0.02"
+        fill="yellow"
+      />
+    </svg>
+    <svg viewBox="-1 -1 2 2">
+      <circle
+        v-for="(p, i) in transformPoints(
+          project(corners, obj_points),
+          { x: radians(rx), y: radians(ry) },
+          d,
+        )"
+        :key="i"
+        :cx="p.x"
+        :cy="p.y"
+        r="0.02"
+        fill="cyan"
+      />
+    </svg>
+    <svg viewBox="-1 -1 2 2">
+      <circle
+        v-for="(p, i) in transformPoints(
+          project(corners, obj_points),
+          { x: radians(rx), y: radians(ry) },
+          Infinity,
+        )"
+        :key="i"
+        :cx="p.x"
+        :cy="p.y"
+        r="0.02"
+        fill="magenta"
+      />
+    </svg>
   </div>
-  <Drawer v-model="drawer_height" :toggle="true">
-    <HorizontalDivision
-      class="drawer-fill"
-      :division="0.6"
-      fit-content
-      :min-width-left="0.2"
-      :min-width-right="0.2"
-    >
-      <template #left>
-        <HorizontalDivision
-          :division="0.5"
-          fit-content
-          :min-width-left="0.3"
-          :min-width-right="0.3"
-        >
-          <template #left>
-            <SetPointsEditor :points="points" />
-          </template>
-          <template #right>
-            <SetPointsList
-              :points="points"
-              :unit="['°', '°', Scale.millimeters]"
-            />
-          </template>
-        </HorizontalDivision>
-      </template>
-      <template #right>
-        <div class="pad ui-controls native-controls">
-          <UiRow label="Marker ID"><UiNumberField v-model="marker_id" label="Marker ID" :min="0" :step="1" :digits="0" /></UiRow>
-          <RangeSlider
-            v-model.number="rx"
-            :min="-45"
-            :max="45"
-            :step="0.1"
-            :neutral="0"
-            style="max-width: 40ch"
-          >
-            <span>Angle X</span>
-            <span>{{ rx.toFixed(2) }}°</span>
-          </RangeSlider>
-          <RangeSlider
-            v-model.number="ry"
-            :min="-45"
-            :max="45"
-            :step="0.1"
-            :neutral="0"
-            style="max-width: 40ch"
-          >
-            <span>Angle Y</span>
-            <span>{{ ry.toFixed(2) }}°</span>
-          </RangeSlider>
-          <RangeSlider
-            v-model.number="d"
-            :min="1"
-            :max="100"
-            :step="0.1"
-            style="max-width: 40ch"
-          >
-            <span>Distance</span>
-            <span>{{ d.toFixed(2) }}</span>
-          </RangeSlider>
-        </div>
-      </template>
-    </HorizontalDivision>
+  <Drawer v-model="drawer_height" toggle>
+    <UiPanel>
+      <SetPointsEditor :points="points" />
+    </UiPanel>
+    <UiPanel>
+      <UiRow label="Marker ID"><UiNumberField v-model="marker_id" label="Marker ID" :min="0" :step="1" :digits="0" /></UiRow>
+      <RangeSlider v-model="rx" :min="-45" :max="45" :step="0.1" :neutral="0">
+        <span>Angle X</span>
+        <span>{{ rx.toFixed(2) }}°</span>
+      </RangeSlider>
+      <RangeSlider v-model="ry" :min="-45" :max="45" :step="0.1" :neutral="0">
+        <span>Angle Y</span>
+        <span>{{ ry.toFixed(2) }}°</span>
+      </RangeSlider>
+      <RangeSlider v-model="d" :min="1" :max="100" :step="0.1">
+        <span>Distance</span>
+        <span>{{ d.toFixed(2) }}</span>
+      </RangeSlider>
+    </UiPanel>
+    <UiPanel>
+      <SetPointsList :points="points" :unit="['°', '°', Scale.millimeters]" />
+    </UiPanel>
   </Drawer>
   <RemoteCanvasTeleport>
     <Marker :id="1" :size="60" :cx="-100" />
@@ -157,37 +113,16 @@ const points = new SetPoints();
   </RemoteCanvasTeleport>
 </template>
 
-<style scoped lang="scss">
-.content {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-  min-height: 100%;
-  .view {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-evenly;
-    align-items: center;
-    width: 100%;
-    margin: var(--sp-12) 0;
-    svg {
-      outline: 4px solid var(--tint-4);
-      width: min(25vw, 50vh);
-      height: min(25vw, 50vh);
-      &:hover {
-        outline-color: var(--tint-8);
-      }
-      &:active {
-        outline-color: #08fa;
-      }
-    }
-  }
+<style scoped>
+/* Squares in the place of the camera pictures. */
+.camera-row {
+  --beneath: .25;
+  --picture-column: calc(2 * var(--sp-8) + var(--sp-12));
 }
-
-.pad {
-  padding: var(--sp-12);
+svg {
+  inline-size: var(--tile);
+  aspect-ratio: 1;
   box-sizing: border-box;
+  border: 1px solid var(--border);
 }
 </style>
