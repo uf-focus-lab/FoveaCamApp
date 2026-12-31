@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
 import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
-import { arrowHint, arrowSlider, cursorMeets, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, typedArrow, typedArrowHint, type SliderEntry } from "./slider-step";
+import { arrowHint, arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, typedArrow, typedArrowHint, type SliderEntry } from "./slider-step";
 
 defineOptions({ inheritAttrs: false });
 
@@ -141,29 +141,12 @@ const editHint = computed(() => !canEdit.value ? undefined
   : ["Click to type an exact value", (!props.entry || props.entry.trackUnits) && arrowHint(props.step, readoutDigits.value)].filter(Boolean).join("\n"));
 
 const trackWidth = ref(0);
-const intent = useTemplateRef<HTMLElement>("intent");
-/** Where the texts in the track begin and end. */
-const texts = shallowRef<[number, number][]>([]);
-function measure() {
-  const track = element.value, inside = intent.value;
-  if (!track || !inside) return;
-  const { left, width } = track.getBoundingClientRect(), range = document.createRange();
-  trackWidth.value = width;
-  texts.value = Array.from(inside.children).flatMap((child): [number, number][] => {
-    if (child.matches(OVERLAYS)) return [];
-    range.selectNodeContents(child);
-    const box = range.getBoundingClientRect(), own = child.getBoundingClientRect();
-    return box.width ? [[Math.max(box.left, own.left) - left, Math.min(box.right, own.right) - left]] : [];
-  });
-}
-const OVERLAYS = ".track-marks, .infill, .cursor-line";
-watch([intent, () => props.label], ([inside], _, onCleanup) => {
-  if (!inside) return;
-  const observer = new ResizeObserver(measure);
-  for (const part of [inside, ...Array.from(inside.children)]) if (!part.matches(OVERLAYS)) observer.observe(part);
+watch(element, (track, _, onCleanup) => {
+  if (!track) return;
+  const observer = new ResizeObserver(() => { trackWidth.value = track.getBoundingClientRect().width; });
+  observer.observe(track);
   onCleanup(() => observer.disconnect());
 }, { flush: "post" });
-const overText = computed(() => cursorMeets(ratioOf(props.modelValue) * trackWidth.value, texts.value));
 
 function ratioOf(value: number) {
   const { min: l, max: r } = props;
@@ -399,7 +382,7 @@ function handleKeydown(e: KeyboardEvent) {
       @keydown="handleKeydown"
       @blur="blur"
     >
-      <div ref="intent" class="intent">
+      <div class="intent">
         <slot>
           <span v-if="label !== undefined || entry" class="label">{{ label }}</span>
           <span v-if="label !== undefined || entry" class="readout" :class="{ 'edit-target': canEdit }"
@@ -423,7 +406,7 @@ function handleKeydown(e: KeyboardEvent) {
           ></div>
         </div>
         <div class="infill" :style="infillStyle"></div>
-        <div class="cursor-line" :class="{ over: overText }" :style="cursorStyle"></div>
+        <div class="cursor-line" :style="cursorStyle"></div>
       </div>
       <div class="cursor" :style="cursorStyle"></div>
     </div>
@@ -539,15 +522,11 @@ function handleKeydown(e: KeyboardEvent) {
       linear-gradient(currentColor, currentColor) bottom / 100% 3px no-repeat;
     &.major { opacity: .6; }
   }
-  .cursor-line { background: currentColor; }
-  // At a text only its ends show: no line goes through a digit.
-  .cursor-line.over {
-    background: linear-gradient(currentColor, currentColor) top / 100% 4px no-repeat,
-      linear-gradient(currentColor, currentColor) bottom / 100% 4px no-repeat;
-  }
+  // Whole at every value: over the label and the read-out, and inside both ends.
+  .cursor-line { z-index: 2; background: currentColor; }
   .cursor-line,
   .cursor {
-    inset-inline-start: round(calc(var(--at) - 1px), 1px);
+    inset-inline-start: clamp(0px, round(calc(var(--at) - 1px), 1px), 100% - 2px);
     inline-size: 2px;
   }
   .cursor {
