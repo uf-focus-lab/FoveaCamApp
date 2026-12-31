@@ -197,14 +197,12 @@ function place(point: Point2d | null) {
 }
 @container wide (width < 625px) {
   .wide :deep(.loop-rate) { display: none; }
-  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
-  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
-}
-@container wide (width < 520px) {
-  .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
 }
 @container wide (width < 700px) {
   .wide :deep(> .title > .title-text) { display: none; }
+  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
+  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
+  .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
   /* Both are in the menu. */
   .wide :deep(> .title > :is(.project, .fullscreen)) { display: none; }
 }
