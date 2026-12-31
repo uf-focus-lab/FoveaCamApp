@@ -203,8 +203,8 @@ function place(point: Point2d | null) {
   .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
   .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
   .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
-  /* Both are in the menu. */
-  .wide :deep(> .title > :is(.project, .fullscreen)) { display: none; }
+  /* It is in the menu. Project stays: it is the drag handle. */
+  .wide :deep(> .title > .fullscreen) { display: none; }
 }
 .bounds { pointer-events: none; position: absolute; inset: 0; z-index: 2; }
 .callout { position: absolute; width: fit-content; display: grid; gap: var(--sp-4);
