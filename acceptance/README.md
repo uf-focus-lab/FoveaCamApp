@@ -44,7 +44,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Manual Control | rig | `write-path`: output off, on, three refused writes, `splitEye` L, steer | nothing moves; then L alone; then both | the replies' codes, `volt` |
 | Manual Control, Disparity Scope, MirrorLink | rig | `visit-rig`: steer, reload the window; MirrorLink again while it scans | the same process, no volt step, the scan goes on | `instances`, `volt`, `perf.motion` |
 | Manual Control, MirrorLink scanning | rig | crash the page while it records | mirrors disarmed, Welcome back, the file reads back | `instanceExits`, the file |
-| MirrorLink, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller | the launch, `instanceExits` |
+| MirrorLink, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller; after a close the controller itself says off | the launch, `instanceExits`, the controller |
 | Manual Control, MirrorLink, Disparity Scope | rig | `halt`: output off, on; wait; name one eye, then the other | nothing moves by itself; the other eye within 0.05 V until it is named | `volt` |
 | MirrorLink | rig | `halt`: foveas made to answer as Timed ones; output off while a pulse edit arms the left one; on; trim L | R stands and plays no scan; `KNOWN`, not a failure, on heads before `step6/halt-once` | the motion stream's `poseAt`, `probe` |
 | MirrorLink | rig | output off, the controller's link closed and opened, on, trim L; a halt, Start | R stands while the calibration loads again; the scan starts | `volt`, `perf.motion` |

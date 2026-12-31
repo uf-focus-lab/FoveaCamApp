@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // A visit on the rig: a reload moves nothing, 50 switches disarm in between, a crashed page ends it with its files closed.
+import { createRequire } from "node:module";
 import { join } from "node:path";
-import { apart, exitOf, gone, main, open, page, recording, sleep } from "../lib.mjs";
+import { apart, exitOf, gone, main, open, page, recording, ROOT, sleep } from "../lib.mjs";
 
 const STILL_V = 0.1, SWITCHES = 50, READY_MS = 1300, STRIP = { x: 840, y: 575 };
 /** What steers each app, and the state that keeps its mirrors where it put them. */
@@ -15,6 +16,19 @@ const STEER = {
 };
 const reload = (id) => page(id, "const loaded = new Promise((done) => w.webContents.once('did-finish-load', done)); w.webContents.reload(); await loaded;");
 const byLine = (times) => { const sorted = [...times].sort((a, b) => a - b); return `median ${Math.round(sorted[sorted.length >> 1])}, worst ${Math.round(sorted.at(-1))} ms`; };
+
+/** Whether the controller itself says that its drivers are on, while no app has it; asked again for a second. */
+async function driversOn(ids) {
+  const need = createRequire(join(ROOT, "app/package.json")), { Device } = need(join(ROOT, "core/dist/index.cjs")).Controller;
+  const port = (await need("serialport").SerialPort.list()).find((it) => it.vendorId === ids.vendorId && it.productId === ids.productId);
+  if (!port) throw new Error("no controller port");
+  const device = new Device(port.path);
+  try {
+    await device.verifyVersion();
+    for (const t0 = performance.now(); (await device.state()).enabled; await sleep(100)) if (performance.now() - t0 > 1000) return true;
+    return false;
+  } finally { device.close(); }
+}
 
 export default async function ({ row, profile }) {
   for (const [id, steer] of Object.entries(STEER)) {
@@ -57,8 +71,7 @@ export default async function ({ row, profile }) {
     if (last) {
       readyMs.push(app.readyMs);
       const exit = await exitOf(last.instance), step = (name) => exit?.steps.find((done) => done.step === name)?.outcome;
-      const armed = (await app.telemetry("controller")).enabled;
-      if (exit?.outcome !== "acked" || step("mirrors") !== "disarmed" || step("cameras") !== "released" || Date.parse(exit.at) > app.connectedAt || armed) wrong.push({ k, id, exit, armed });
+      if (exit?.outcome !== "acked" || step("mirrors") !== "disarmed" || step("cameras") !== "released" || Date.parse(exit.at) > app.connectedAt) wrong.push({ k, id, exit });
     }
     await app.output(true);
     await STEER[id](app);
@@ -66,8 +79,20 @@ export default async function ({ row, profile }) {
     if (apart(await app.volts(), [0, 0, 0, 0]) < 1) wrong.push({ k, id, stands: await app.volts() });
     last = app;
   }
+  // Between two apps of a switch nobody can ask the controller: after a close, which ends an app the same way.
+  for (const id of ["mirror-link", "manual-control"]) {
+    const app = await open(id);
+    await app.output(true);
+    await STEER[id](app);
+    await sleep(500);
+    const { state, telemetry } = await app.snapshot("controller");
+    await page(id, "w.close();"); // not close(), which switches the output off first
+    await gone(app.instance);
+    const exit = await exitOf(app.instance), on = await driversOn(state);
+    if (!telemetry.enabled || exit?.outcome !== "acked" || on) wrong.push({ id, exit, drivers: { before: telemetry.enabled, after: on } });
+  }
   row(`${SWITCHES} switches, each ready within ${READY_MS} ms`, Math.max(...readyMs) < READY_MS, byLine(readyMs));
-  row("each switch disarms the mirrors and releases the cameras before the next app has the controller", !wrong.length, wrong.length ? wrong.slice(0, 3) : "all acked");
+  row("each switch disarms the mirrors and releases the cameras before the next app has the controller", !wrong.length, wrong.length ? wrong.slice(0, 3) : "all acked, and off by the controller's own state");
 }
 
 async function crash(row, app, id, file, what) {
