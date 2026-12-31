@@ -138,7 +138,8 @@ function activate(e: MouseEvent) {
   z-index: 12; /* over the empty text and the camera faults of the pictures */
   display: flex;
   flex-direction: column;
-  background: var(--bg-chrome);
+  --surface: var(--bg-chrome);
+  background: var(--surface);
 }
 .drawer-button.grab-area { position: static; flex: none; transform: none; }
 .drawer-scroll { min-block-size: 0; overflow: auto; }

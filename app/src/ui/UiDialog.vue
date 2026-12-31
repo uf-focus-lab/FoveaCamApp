@@ -40,7 +40,8 @@ function closeOnBackdrop(event: MouseEvent) {
   padding: 0;
   border: 1px solid var(--ui-divider, var(--border-strong));
   border-radius: var(--radius);
-  background: var(--ui-panel, var(--bg-panel-alt));
+  --surface: var(--ui-panel, var(--bg-panel-alt));
+  background: var(--surface);
   color: var(--ui-text, var(--text));
   box-shadow: 0 12px 32px var(--shadow, #0008);
 }

@@ -65,7 +65,8 @@ onBeforeUnmount(() => removeEventListener("resize", place));
   padding: var(--sp-8);
   border: 1px solid var(--ui-divider, var(--border-strong));
   border-radius: var(--radius);
-  background: var(--ui-panel, var(--bg-panel-alt));
+  --surface: var(--ui-panel, var(--bg-panel-alt));
+  background: var(--surface);
   color: var(--ui-text, var(--text));
   box-shadow: 0 6px 18px var(--shadow, #0008);
 }

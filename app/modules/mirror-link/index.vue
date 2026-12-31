@@ -1471,7 +1471,8 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
     position: fixed;
     inset: auto 0 0;
     border-block-start: 1px solid var(--border);
-    background: var(--bg-chrome);
+    --surface: var(--bg-chrome);
+    background: var(--surface);
     // Under it, the handle of a closed drawer.
     &::after { content: ""; grid-column: 1 / -1; block-size: var(--h-caption); }
   }

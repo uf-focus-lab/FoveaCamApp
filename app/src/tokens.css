@@ -66,6 +66,7 @@
     --bg-chrome: #111;       /* window chrome, titlebars, stream gutter */
     --bg-panel-alt: #1a1a1a; /* recessed panels, code/detail blocks */
     --bg-app: #222;          /* app + control-panel surface (body bg) */
+    --surface: var(--bg-app); /* what the content stands on; set again where the ground is another */
     --bg-elevated: #2a2a2a;  /* raised / hover surface */
 
     /* ---- Dividers / borders ------------------------------------------- */

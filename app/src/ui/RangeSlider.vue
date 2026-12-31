@@ -437,6 +437,7 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 .range-slider {
+  --ground: color-mix(in srgb, white 13.333%, var(--surface)); /* --tint-2 on what the slider stands on */
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
@@ -477,9 +478,13 @@ function handleKeydown(e: KeyboardEvent) {
     overflow: hidden;
     padding-inline: var(--sp-6);
     pointer-events: none;
+    // The line passes behind the text: each glyph keeps a rim in the colour of the track. The fill
+    // lies over both, in the colour of the text, so the rim is the fill's colour there.
     > :deep(:not(.track-marks, .infill, .cursor-line)) {
       position: relative;
       z-index: 1;
+      -webkit-text-stroke: 3px var(--ground);
+      paint-order: stroke fill;
     }
     > :deep(:first-child) {
       flex: 1 1 auto;
@@ -522,8 +527,9 @@ function handleKeydown(e: KeyboardEvent) {
       linear-gradient(currentColor, currentColor) bottom / 100% 3px no-repeat;
     &.major { opacity: .6; }
   }
-  // Whole at every value: over the label and the read-out, and inside both ends.
-  .cursor-line { z-index: 2; background: currentColor; }
+  // Whole at every value, and inside both ends.
+  .infill { z-index: 2; }
+  .cursor-line { background: currentColor; }
   .cursor-line,
   .cursor {
     inset-inline-start: clamp(0px, round(calc(var(--at) - 1px), 1px), 100% - 2px);
@@ -570,7 +576,7 @@ function handleKeydown(e: KeyboardEvent) {
     align-items: center;
     pointer-events: auto;
   }
-  .unit { opacity: .7; }
+  .unit { color: color-mix(in srgb, currentColor 70%, var(--ground)); }
   .editor {
     pointer-events: auto;
     box-sizing: content-box;
