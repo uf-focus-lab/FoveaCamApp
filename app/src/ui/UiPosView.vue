@@ -23,6 +23,8 @@ const props = withDefaults(defineProps<{
   color?: string;
   interactive?: boolean;
   disabled?: boolean;
+  /** Takes input, and nothing follows it: drawn as a disabled one. */
+  idle?: boolean;
   step?: number;
   fineStep?: number;
   yDirection?: 'down' | 'up';
@@ -292,7 +294,7 @@ function keydown(event: KeyboardEvent) {
   <div class="ui-pos-view" :data-tone="tone"
     :style="{ '--pos-accent': color, '--pos-guardband': guardband, '--pos-radius': `${defaultGuardband * 100}%` }"
     :class="{ 'is-interactive': enabled, 'is-aiming': aim, 'is-dragging': pointerId !== undefined,
-      'is-disabled': disabled || !known, 'at-limit': limitReached }">
+      'is-disabled': disabled || idle || !known, 'at-limit': limitReached }">
     <div class="pos-layout">
       <div ref="pad" class="pos-pad" :class="{ 'has-ring': ring }"
         :role="interactive ? 'group' : 'img'" :tabindex="enabled ? 0 : undefined"
@@ -329,6 +331,7 @@ function keydown(event: KeyboardEvent) {
           <span v-if="rail.axis" class="pos-axis-name">{{ rail.axis }}</span>{{ rail.text }}
         </span>
       </div>
+      <div v-if="$slots.note" class="pos-note" :class="{ 'pos-note--start': padFractions(projection).x > .5 }"><slot name="note" /></div>
       <div class="pos-aim-layer" aria-hidden="true">
         <span v-if="known" class="pos-marker" :style="place(padFractions(point))" />
         <svg v-if="reticleAt" class="pos-reticle" :style="place(reticleAt)" viewBox="0 0 34 34">
@@ -364,9 +367,10 @@ function keydown(event: KeyboardEvent) {
 .ui-pos-view[data-tone="right"] { --pos-accent: var(--app-right, var(--ui-success, var(--role-r))); }
 .ui-pos-view[data-tone="center"] { --pos-accent: var(--app-center, var(--ui-accent, var(--role-c))); }
 .pos-layout {
-  --pos-gutter: 14px;
+  --pos-gutter: 16px;
   --pos-span: calc(100cqi - 2 * var(--pos-gutter));
   --pos-lane: 12px;
+  --pos-lane-inset: calc((var(--pos-gutter) - var(--pos-lane)) / 2);
   --pos-reticle-size: clamp(22px, 10cqi, 32px);
   position: relative;
   aspect-ratio: 1;
@@ -484,23 +488,23 @@ function keydown(event: KeyboardEvent) {
   font: var(--fs-label)/var(--pos-lane) var(--ui-mono, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
 }
-.pos-rail--top { top: 0; }
-.pos-rail--bottom { bottom: 0; }
+.pos-rail--top { top: var(--pos-lane-inset); }
+.pos-rail--bottom { bottom: var(--pos-lane-inset); }
 .pos-rail--left, .pos-rail--right { top: calc(50% - var(--pos-lane) / 2); }
-.pos-rail--left { left: calc((var(--pos-lane) - var(--pos-span)) / 2); rotate: -90deg; }
-.pos-rail--right { left: auto; right: calc((var(--pos-lane) - var(--pos-span)) / 2); rotate: 90deg; }
+.pos-rail--left { left: calc(var(--pos-lane-inset) + (var(--pos-lane) - var(--pos-span)) / 2); rotate: -90deg; }
+.pos-rail--right { left: auto; right: calc(var(--pos-lane-inset) + (var(--pos-lane) - var(--pos-span)) / 2); rotate: 90deg; }
 .pos-rail--right, .pos-rail--bottom { color: var(--pos-muted); }
 .pos-notching {
   position: absolute;
   left: calc(var(--at) * 100%);
-  top: calc(var(--pos-gutter) - 3px);
+  top: calc(var(--pos-gutter) - var(--pos-lane-inset) - 3px);
   inline-size: 1px;
   block-size: 3px;
   translate: -50% 0;
   background: var(--pos-muted);
   opacity: .55;
 }
-.pos-rail--bottom .pos-notching { top: auto; bottom: calc(var(--pos-gutter) - 3px); }
+.pos-rail--bottom .pos-notching { top: auto; bottom: calc(var(--pos-gutter) - var(--pos-lane-inset) - 3px); }
 .pos-reading {
   position: absolute;
   left: calc(var(--at) * 100%);
@@ -517,6 +521,16 @@ function keydown(event: KeyboardEvent) {
   pointer-events: auto;
 }
 .pos-axis-name { color: var(--pos-muted); margin-inline-end: 3px; }
+/* On the rail of X, at the end its reading is away from. */
+.pos-note {
+  position: absolute;
+  inset: 0 var(--pos-gutter) auto;
+  display: flex;
+  justify-content: flex-end;
+  block-size: var(--pos-gutter);
+  font: var(--fs-label)/var(--pos-gutter) var(--ui-mono, ui-monospace, monospace);
+}
+.pos-note--start { justify-content: flex-start; }
 .is-disabled .pos-reading { color: var(--pos-muted); }
 .pos-sr {
   position: absolute;

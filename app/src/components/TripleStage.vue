@@ -107,4 +107,6 @@ const drawer = ref(0);
   gap: var(--sp-2);
   min-inline-size: 0;
 }
+/* The rail of a pad is the gap to its picture. */
+.under:has(> .pad-frame:first-child) { margin-block-start: calc(-1 * var(--sp-4)); }
 </style>

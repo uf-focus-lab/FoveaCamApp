@@ -14,10 +14,11 @@ defineProps<{ status: Pick<StatusView, "state" | "text" | "title"> | null }>();
 
 <template>
   <span v-if="status" class="motion-status-tag" :style="{ color: STATUS_TONE[status.state] }" :title="status.title">
-    <StateGlyph :state="status.state" :title="status.title" />{{ status.text }}
+    <StateGlyph :state="status.state" :title="status.title" /><span class="word">{{ status.text }}</span>
   </span>
 </template>
 
 <style scoped>
-.motion-status-tag { display: inline-flex; align-items: center; gap: var(--sp-4); margin-left: var(--sp-4); white-space: nowrap; }
+.motion-status-tag { display: inline-flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; margin-left: var(--sp-4); white-space: nowrap; }
+.word { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 </style>

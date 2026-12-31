@@ -4,7 +4,8 @@
 // detached scope keeps it subscribed for the window's lifetime.
 
 import { computed, effectScope, type ComputedRef } from "vue";
-import { useSession, type Session } from "@lib/orchestrator/client";
+import { orchestratorDown, useSession, type Session } from "@lib/orchestrator/client";
+import { statusView, type StatusView } from "@lib/motion-status";
 import { controller, type ControllerContract, type ControllerGrant } from "@lib/orchestrator/contracts";
 
 let session: Session<ControllerContract> | null = null;
@@ -35,5 +36,14 @@ export function useControllerGrant(): ComputedRef<ControllerGrant | null> {
   return computed(() => {
     const t = controllerSession().telemetry;
     return t.connected ? t.grant : null;
+  });
+}
+
+/** Why no mirror follows: the controller is connected and its output off. Null while on, switching on or unknown. */
+export function useOutputOff(): ComputedRef<StatusView | null> {
+  const off = statusView({ kind: "halted" });
+  return computed(() => {
+    const { connected, enabled, enabling } = controllerSession().telemetry;
+    return connected && !enabled && !enabling && orchestratorDown.value === null ? off : null;
   });
 }
