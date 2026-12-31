@@ -452,7 +452,7 @@ window.addEventListener("keydown", (e) => {
           </div>
         </div>
         <div>
-          <SetPointsEditor :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
+          <SetPointsEditor class="points" :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
           <RangeSlider
             v-model="state.cap_stack"
             :min="1"
@@ -526,7 +526,8 @@ window.addEventListener("keydown", (e) => {
 .remote { inline-size: var(--w-choice); }
 /* As wide as two panels of a drawer. */
 .capture-panel.wide { flex: 2 1 calc(var(--w-slider) + var(--w-slider-min)); max-inline-size: calc(var(--w-slider) + var(--w-slider) + 3 * var(--sp-8)); }
-.capture-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
+.points { min-block-size: var(--h-control); }
+.capture-columns { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .capture-columns > div { display: flex; flex-direction: column; gap: var(--sp-2); min-inline-size: 0; }
 .capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
 .warning { color: var(--warn); }
