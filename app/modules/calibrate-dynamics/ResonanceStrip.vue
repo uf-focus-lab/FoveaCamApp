@@ -156,7 +156,7 @@ const title = (r: ResonanceRow) => [
 .strip { display: grid; gap: var(--sp-2); font-variant-numeric: tabular-nums; }
 .row { position: relative; display: grid; grid-template-columns: 4ch minmax(0, 1fr) 7ch; align-items: center;
   height: var(--h-table-row); }
-.name { font-weight: 600; white-space: nowrap; }
+.name { font-weight: var(--fw-strong); white-space: nowrap; }
 .track { width: 100%; height: 12px; display: block; }
 .track * { vector-effect: non-scaling-stroke; }
 .axis { stroke: var(--border-strong); stroke-width: 1px; }
@@ -176,7 +176,7 @@ const title = (r: ResonanceRow) => [
 .hatch-mark { justify-self: center; inline-size: 9px; block-size: 9px; box-sizing: border-box; border: 1px solid currentColor;
   background: repeating-linear-gradient(45deg, currentColor 0 1px, transparent 1px 3px); }
 .stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: calc(-1 * var(--sp-4)) 0 0 calc(-1 * var(--sp-4)); transform: rotate(45deg);
-  border: 1.5px solid var(--text-bright); background: var(--bg-canvas); pointer-events: none; }
+  border: 1.5px solid var(--text); background: var(--bg-canvas); pointer-events: none; }
 .decide .stored { border-color: var(--decide); }
 .gap { stroke: var(--decide); stroke-width: 1px; }
 .cause { color: var(--decide); white-space: nowrap; text-align: right; font-size: var(--fs-label); }

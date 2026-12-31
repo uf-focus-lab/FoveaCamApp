@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import { computed, ref, useTemplateRef, watch } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
@@ -217,7 +218,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
     <table v-if="!expanded" class="compact">
       <tbody title="Resonance per axis: stored on the controller → what a save writes (= unchanged), Hz">
         <tr v-for="row in rows" :key="row.eye">
-          <th :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
+          <th><UiCameraMark :role="row.eye" /></th>
           <td class="pair">
             <span v-for="a in row.axes" :key="a.axis" class="axis-pair" :class="{ faded: a.noEvidence }">
               <span class="axis">{{ a.axis.toUpperCase() }}</span>
@@ -246,7 +247,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
       </thead>
       <tbody v-for="row in rows" :key="row.eye">
         <tr v-for="(a, i) in row.axes" :key="a.axis" :class="{ first: i === 0, faded: a.noEvidence }">
-          <th v-if="i === 0" :rowspan="2" :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
+          <th v-if="i === 0" :rowspan="2"><UiCameraMark :role="row.eye" /></th>
           <th class="axis">{{ a.axis.toUpperCase() }}</th>
           <template v-for="c in COLUMNS" :key="c.kind">
             <td v-for="(v, k) in a.columns[c.kind]" :key="k" :title="v?.title"
@@ -296,23 +297,20 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
 
 <style scoped>
 .records { display: flex; gap: var(--sp-12); align-items: flex-start; font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
-table { border-collapse: collapse; }
-th, td { padding: 0 var(--sp-6); line-height: var(--h-table-row); text-align: right; white-space: nowrap; }
-thead th, .axis, .mark { color: var(--text-muted); font-weight: normal; }
+table { border-collapse: collapse; color: var(--text-strong); }
+th, td { padding: 0 var(--sp-6); block-size: var(--h-row); line-height: var(--h-table-row); text-align: right; white-space: nowrap; }
+thead th, .axis, .mark { color: var(--text-muted); font-weight: var(--fw-text); }
 .full { flex: 1; inline-size: 100%; }
-@media (min-height: 700px) { .full :is(th, td) { line-height: var(--h-row); } }
 tr.first > * { border-top: 1px solid var(--border); }
-.group { text-align: left; border-bottom: 1px solid var(--border); }
+.full .group { text-align: left; color: var(--text-muted); font-weight: var(--fw-strong); border-bottom: 1px solid var(--border); }
 .start { border-left: 1px solid var(--border); }
-.left { color: var(--role-l); }
-.right { color: var(--role-r); }
 .warn { color: var(--warn); }
-.fate { display: inline-flex; align-items: center; gap: var(--sp-4); min-width: calc(12px + 14ch + 8px); text-align: left; height: var(--h-caption); }
+.fate { display: inline-flex; align-items: center; gap: var(--sp-4); min-width: calc(12px + 14ch + 8px); text-align: left; }
 td.fate { display: table-cell; }
 td.fate > * { vertical-align: middle; }
 td.fate > * + * { margin-left: var(--sp-4); }
 .mark { display: inline-block; inline-size: 12px; text-align: center; }
-.changed { font-weight: 600; color: var(--text-strong); }
+.changed { font-weight: var(--fw-strong); color: var(--text); }
 .faded > * { opacity: .55; }
 .compact td.pair { text-align: left; padding: 0; }
 .axis-pair { display: inline-flex; align-items: center; gap: var(--sp-4); margin-right: var(--sp-12); height: var(--h-control); }
@@ -324,11 +322,11 @@ td.fate > * + * { margin-left: var(--sp-4); }
 .save { min-width: var(--w-slider-min); }
 .save.worse { color: var(--warn); border-color: var(--warn); }
 .save.decide :deep(.button-icon), .save .count { color: var(--decide); }
-.count { margin-left: var(--sp-4); font-weight: 600; }
+.count { margin-left: var(--sp-4); font-weight: var(--fw-strong); }
 .chip { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); min-width: var(--w-slider-min); padding-inline: var(--sp-8); box-sizing: border-box; height: var(--h-control);
   border: 1px solid transparent; border-radius: var(--radius); color: var(--text-strong); }
 .chip.blocker { justify-content: flex-start; color: var(--text-muted); }
-.chip.blocker.decide { color: var(--decide); font-weight: 600; }
+.chip.blocker.decide { color: var(--decide); font-weight: var(--fw-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
 .chip.neutral { color: var(--text-muted); }
 .provisional-cell { display: inline-grid; align-items: center; }

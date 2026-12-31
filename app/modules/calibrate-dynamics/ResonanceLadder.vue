@@ -170,8 +170,8 @@ svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .thumbs { aspect-ratio: 4 / 3; }
 .thumb-labels span { display: flex; flex-direction: column; justify-content: center; align-items: flex-end; font-size: var(--fs-xs);
   line-height: 1.15; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.thumb-labels b { font-weight: normal; color: var(--text-strong); }
-.thumb-labels .peak b { font-weight: 600; }
+.thumb-labels b { font-weight: var(--fw-text); color: var(--text-strong); }
+.thumb-labels .peak b { font-weight: var(--fw-strong); }
 .thumb { position: relative; min-height: 0; background: var(--bg-canvas); }
 .thumb .frame { position: absolute; inset: 0; width: 100% !important; height: 100% !important; margin: 0 !important; }
 </style>

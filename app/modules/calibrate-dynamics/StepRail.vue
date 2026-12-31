@@ -65,7 +65,7 @@ const title = (id: StepId, i: number) => {
 .rail.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 li { display: flex; align-items: center; }
 li:not(:first-child, .sim-mark)::before { content: "›"; color: var(--text-faint); }
-button { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-caption); padding: 0 var(--sp-6); border: 0; border-radius: var(--radius);
+button { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); padding: 0 var(--sp-6); border: 0; border-radius: var(--radius);
   background: none; color: var(--text-muted); font: var(--fs-body) var(--font-mono); cursor: pointer;
   box-shadow: inset 0 -2px 0 transparent; }
 button:not(:disabled):hover { background: var(--tint-3); }
@@ -74,17 +74,17 @@ button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--acce
 button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
 button.passed.unconfirmed { box-shadow: inset 0 -2px 0 var(--text-muted); }
 button.passed.decide { box-shadow: inset 0 -2px 0 var(--decide); }
-.open-choices { color: var(--decide); font-weight: 700; flex: none; }
+.open-choices { color: var(--decide); font-weight: var(--fw-strong); flex: none; }
 button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
 button.viewing { background: var(--tint-2); }
-button.viewing .name { font-weight: 700; color: var(--text-bright); }
-button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: var(--radius) var(--radius) 0 0; }
+button.viewing .name { color: var(--text); }
+button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text); border-radius: var(--radius) var(--radius) 0 0; }
 button { position: relative; }
 button.current::after { content: ""; position: absolute; inset: auto var(--sp-6) var(--sp-2); block-size: 1px; background: var(--accent-bright); }
 .index { font-variant-numeric: tabular-nums; }
-.question { inline-size: 12px; text-align: center; font-weight: 700; color: var(--text-muted); flex: none; }
+.question { inline-size: 12px; text-align: center; font-weight: var(--fw-strong); color: var(--text-muted); flex: none; }
 .dot { inline-size: 7px; block-size: 7px; margin: 0 var(--sp-2); border-radius: 50%; background: var(--accent-bright); flex: none; }
-.sim-mark { display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-6); color: var(--warn); font: 700 var(--fs-label) var(--font-mono); }
+.sim-mark { display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-6); color: var(--warn); font: var(--fw-strong) var(--fs-label) var(--font-mono); }
 .hidden { visibility: hidden; }
 .stale button { opacity: .55; }
 .stale button.passed, .stale button.failed { box-shadow: inset 0 -2px 0 var(--text-faint); }

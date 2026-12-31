@@ -1,5 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import UiRow from "@src/ui/UiRow.vue";
+import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import "@src/ui/native-controls.css";
 import { useSession } from "@lib/orchestrator/client";
@@ -266,7 +268,7 @@ function exportDraft() {
 
 <template>
   <section class="mirror-workbench native-controls ui-controls">
-    <nav class="modes" aria-label="Measurement source">
+    <UiPageBar as="nav" wrap aria-label="Measurement source">
       <UiSegmented v-model="mode" label="Measurement source" :options="[{ value: 'live', label: 'Live calibration' }, { value: 'offline', label: 'Recording and demo', disabled: running || !!pending }]" />
       <UiSegmented v-if="mode === 'live'" :model-value="study" label="Calibration study" @update:model-value="settings.study = $event ?? study" :options="[
         { value: 'response', label: 'Frequency response', disabled: locked, title: '10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz' },
@@ -274,7 +276,7 @@ function exportDraft() {
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
-    </nav>
+    </UiPageBar>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
       <div class="bars">
@@ -304,32 +306,29 @@ function exportDraft() {
           <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
             :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
               : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
-          <UiButton variant="danger" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
+          <UiButton variant="running" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
             :pending="pending === 'stop'" title="Halt, steer to neutral, restore the cameras and release the rig"
             @click="control('stop')">Stop</UiButton>
         </div>
       </div>
       <!-- One band in both states: running only disables the fields, so the stage never moves. -->
       <section class="controls" aria-label="Live calibration settings">
-        <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
-          {{ field.caption }}
+        <UiRow v-for="field in settingsFields" :key="field.key" inline press :label="field.caption" :title="running ? field.title + ' · ' + LOCKED : field.title">
           <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
-            :digits="field.digits" :unit="field.unit" live class="amount" :disabled="locked" @update:model-value="settings[field.key] = $event" />
-        </label>
-        <div class="switches">
-        <label class="field" :title="switchTitle.autoGain">Auto gain
-          <UiToggle class="ui-small" :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="locked"
+            :digits="field.digits" :unit="field.unit" live :disabled="locked" @update:model-value="settings[field.key] = $event" />
+        </UiRow>
+        <UiRow inline press label="Auto gain" :title="switchTitle.autoGain">
+          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="locked"
             @update:model-value="settings.autoGain = $event" />
-        </label>
-        <label class="field" :title="switchTitle.autoAlign">Auto-align
-          <UiToggle class="ui-small" :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="locked"
+        </UiRow>
+        <UiRow inline press label="Auto-align" :title="switchTitle.autoAlign">
+          <UiToggle :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="locked"
             @update:model-value="settings.autoAlign = $event" />
-        </label>
-        <label v-if="DEV" class="field" :title="switchTitle.sim">Simulated
-          <UiToggle class="ui-small" :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="locked"
+        </UiRow>
+        <UiRow v-if="DEV" inline press label="Simulated" :title="switchTitle.sim">
+          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="locked"
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
-        </label>
-        </div>
+        </UiRow>
       </section>
       </div>
       <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
@@ -375,39 +374,36 @@ function exportDraft() {
 <style scoped>
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
-.modes, .actions { display: flex; align-items: center; gap: var(--sp-6); }
+.actions { display: flex; align-items: center; gap: var(--sp-6); }
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
-.modes { gap: var(--sp-12); font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-8); border-bottom: 1px solid var(--border-strong); }
-.live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-6); flex: 1;
+.live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
-.bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-6); }
+.bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
 .run, .controls { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-block-size: var(--h-control); }
-.controls { gap: var(--sp-12); flex-wrap: wrap; }
-.switches { display: flex; gap: var(--sp-8); }
-.field { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; color: var(--text-muted); }
-.amount { inline-size: var(--ui-number-width); font-size: var(--fs-body); color: var(--text-strong); }
+.controls { gap: var(--sp-2) var(--sp-12); flex-wrap: wrap; }
+.controls > * { flex: none; }
 .actions { flex: none; margin-inline-start: auto; }
 .command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font: var(--fs-label) var(--font-mono);
   font-variant-numeric: tabular-nums; }
 .gauge { position: relative; inline-size: var(--w-short); block-size: 6px; border-radius: var(--radius); background: var(--tint-2); overflow: hidden; }
 .gauge .fill { position: absolute; inset: 0 auto 0 0; background: var(--text-muted); }
-.gauge .limit { position: absolute; inset: 0 auto 0 80%; inline-size: 1px; background: var(--text-bright); }
+.gauge .limit { position: absolute; inset: 0 auto 0 80%; inline-size: 1px; background: var(--text); }
 .command .value { inline-size: 6ch; text-align: right; }
 .command.over { color: var(--danger-text); }
 .command.over .fill { background: var(--danger); }
 .hidden { visibility: hidden; }
-.message { display: flex; align-items: center; gap: var(--sp-6); min-height: var(--h-table-row); color: var(--text-muted); white-space: nowrap; overflow: hidden;
+.message { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: var(--w-select); }
 .export { flex: none; }
 footer > :first-child { flex: 1; min-inline-size: 0; }
-.primary .count { margin-left: var(--sp-4); font-weight: 600; }
+.primary .count { margin-left: var(--sp-4); font-weight: var(--fw-strong); }
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
-.stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin-inline: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
+.stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
 /* As high as its pictures; what they leave shows the records' response. */
 .stage.aim { flex: 10000 1 0; max-block-size: calc((100vw - 2 * var(--sp-8) - (var(--pictures) - 1) * var(--sp-8)) / var(--pictures) * 3 / 4 + var(--h-caption) + var(--sp-6) + 2 * var(--sp-4) + 2px); }
 .response { flex: 1 1 0; min-block-size: 0; }
@@ -417,11 +413,11 @@ footer > :first-child { flex: 1; min-inline-size: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: var(--sp-12);
   overflow: auto; }
 .split > * { min-height: 0; }
-footer { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-6);
-  border-top: 1px solid var(--border-strong); }
+footer { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-8);
+  border-top: 1px solid var(--border); }
 @media (max-width: 1000px) {
   /* The rows run on into each other; what only a run shows comes last. */
-  .bars { flex-flow: row wrap; align-items: center; gap: var(--sp-6) var(--sp-8); }
+  .bars { flex-flow: row wrap; align-items: center; gap: var(--sp-2) var(--sp-8); }
   .run, .controls { display: contents; }
   .actions { order: 1; }
   .split { grid-template-columns: 1fr; }

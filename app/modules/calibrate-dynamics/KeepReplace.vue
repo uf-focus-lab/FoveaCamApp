@@ -38,5 +38,5 @@ function confirm() {
 .keep-replace { font-size: var(--fs-label); }
 .keep-replace button { inline-size: calc(9ch + 12px); padding-inline: var(--sp-6); box-sizing: border-box; justify-content: center; }
 .keep-replace.open { border-color: var(--decide); }
-.keep-replace button.is-selected { font-weight: 600; }
+.keep-replace button.is-selected { font-weight: var(--fw-strong); }
 </style>

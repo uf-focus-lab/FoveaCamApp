@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import { ROLE } from "@lib/camera-config";
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
@@ -148,7 +149,7 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
   <section class="aim" :style="{ '--ratio': ratio }" :class="[`n${views.length}`, { frozen }]" aria-label="Aim" :title="frozen ? 'The last picture before the controller cut the mirrors' : undefined">
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
-        <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
+        <span class="text-caption">{{ ROLE[v.id] }}</span>
         <StateGlyph :state="v.state" :title="v.title" />
         <span class="readouts">
           <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room, v.gain)">
@@ -199,7 +200,7 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
 .n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
 .n3 { grid-template-columns: repeat(3, minmax(0, var(--picture))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */
 .readouts { display: flex; gap: var(--sp-8); margin-left: auto; min-width: 0; overflow: hidden; }
 .pose, .readout { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -214,7 +215,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 /* R's dashes fall in L's gaps: coinciding outlines show both colours. */
 .reach.R path { stroke-dashoffset: 5; }
 .reach.R.small path { stroke-dashoffset: 3; }
-.reach text { stroke: none; font-weight: 600; paint-order: stroke; }
+.reach text { stroke: none; font-weight: var(--fw-strong); paint-order: stroke; }
 .needs { display: flex; gap: var(--sp-6); flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .needs .over { color: var(--danger-text); }
 .spot.out { stroke: var(--danger); }
@@ -225,8 +226,8 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .ok .ring { stroke: var(--ok); }
 .fault .ring { stroke: var(--danger); }
 .centre { stroke: var(--text-muted); stroke-width: 1px; }
-.offset { stroke: var(--text-bright); stroke-width: 1px; stroke-dasharray: 4 3; }
-.spot { stroke: var(--text-bright); stroke-width: 2px; }
+.offset { stroke: var(--text); stroke-width: 1px; stroke-dasharray: 4 3; }
+.spot { stroke: var(--text); stroke-width: 2px; }
 .spot.saturated { stroke: var(--danger); fill: color-mix(in srgb, var(--danger) 55%, transparent); }
 .candidate { stroke: var(--danger); stroke-width: 2px; }
 .brightest { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 3 3; }

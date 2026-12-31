@@ -1,12 +1,13 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import { ROLE } from "@lib/camera-config";
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternView, type Pt } from "./procedure";
 import type { Status } from "@src/ui/status";
 import { patternReadouts, patternReason, type ReadoutMark } from "./pattern-readouts";
-import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
+import { EYE_COLOR, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: PatternPicture | null; eyes: readonly LiveEye[];
@@ -85,7 +86,7 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
   <section class="pattern" aria-label="Pattern">
     <figure v-for="s in strips" :key="s.eye" :class="[s.state, s.view?.verdict]">
       <figcaption>
-        <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
+        <span class="text-caption">{{ ROLE[s.eye] }}</span>
         <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : patternReason(s.view)) : undefined" />
         <span class="readouts">
           <span :class="['hz', 'checked', { failed: s.readouts.clock.failed }]"
@@ -147,7 +148,7 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
 .hidden { visibility: hidden; }
 .pattern { display: grid; gap: var(--sp-12); align-content: start; height: 100%; }
 figure { margin: 0; display: grid; gap: var(--sp-6); }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 .readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
 .hz { min-width: 12ch; }
@@ -160,7 +161,7 @@ small { color: var(--text-muted); font-size: var(--fs-label); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
-.tick path { stroke: var(--text-bright); stroke-width: 1.5px; }
+.tick path { stroke: var(--text); stroke-width: 1.5px; }
 .tick.miss path { stroke: var(--danger); stroke-width: 2px; }
 .capsule { stroke: var(--ok); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
 .capsule.off, .capsule.bad { stroke: var(--danger); }
@@ -175,6 +176,6 @@ small { color: var(--text-muted); font-size: var(--fs-label); }
 .room .needed { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 3 2; }
 .room .needed.short { stroke: var(--danger); stroke-width: 1.5px; }
 .room .span { fill: var(--text-strong); opacity: .6; }
-.room .limit { stroke: var(--text-bright); stroke-width: 2px; }
-.room .aim { stroke: var(--text-bright); stroke-width: 2px; }
+.room .limit { stroke: var(--text); stroke-width: 2px; }
+.room .aim { stroke: var(--text); stroke-width: 2px; }
 </style>

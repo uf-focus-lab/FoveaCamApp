@@ -1,11 +1,12 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import { ROLE } from "@lib/camera-config";
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { pairedText, spreadWorse, VERIFY_SPREAD_PCT, VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA, zoomed, type VerifyPicture, type VerifyRing, type VerifyView } from "./procedure";
 import { VERIFY_VERDICT } from "./step-causes";
-import { EYE_COLOR, EYE_NAME, rateDash, stepFrame, stretch, type DynamicsSession } from "./step-frame";
+import { EYE_COLOR, rateDash, stepFrame, stretch, type DynamicsSession } from "./step-frame";
 import type { Bounded } from "core/Motion";
 import type { Record2 } from "./contract";
 import { LIVE_AXES, type LiveEye } from "./study";
@@ -90,7 +91,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
   <section class="verify" :style="{ '--ratio': ratio }" :class="`n${eyes.length}`" aria-label="Verify">
     <figure v-for="p in panels" :key="p.eye" :class="p.state">
       <figcaption>
-        <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
+        <span class="text-caption">{{ ROLE[p.eye] }}</span>
         <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
         <span class="readouts" :class="{ hidden: !p.view, stale }">
           <svg class="meter" viewBox="0 0 160 14" role="img"
@@ -162,11 +163,11 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6)
 .changes dd { margin: 0; }
 .changes .same dd { color: var(--text-muted); }
 .changes s { color: var(--text-muted); text-decoration: none; }
-.changes b { font-weight: 600; }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+.changes b { font-weight: var(--fw-strong); }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 .foot { margin: 0; display: flex; align-items: center; gap: var(--sp-12); min-width: 0; white-space: nowrap; }
 .paired { min-width: 14ch; color: var(--text-muted); }
-.paired.worse { color: var(--warn); font-weight: 600; }
+.paired.worse { color: var(--warn); font-weight: var(--fw-strong); }
 .readouts.stale > * { opacity: .45; text-decoration: line-through; }
 .rates { display: flex; gap: var(--sp-8); flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates > span { display: inline-flex; align-items: center; gap: var(--sp-4); }
@@ -175,19 +176,19 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .swatch line { stroke-width: 1.5px; }
 .readouts { margin-left: auto; display: flex; align-items: center; gap: var(--sp-8); flex: none; font-variant-numeric: tabular-nums; }
 .readouts .after { min-width: 14ch; text-align: right; }
-.readouts .sd { font-size: var(--fs-label); color: var(--text-muted); font-weight: normal; }
+.readouts .sd { font-size: var(--fs-label); color: var(--text-muted); font-weight: var(--fw-text); }
 .readouts .worse { color: var(--warn); }
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
 .readouts .before { min-width: 12ch; color: var(--text-muted); }
 .meter { width: var(--w-slider-min); height: var(--h-table-row); overflow: visible; }
 .meter .track { fill: var(--tint-2); }
-.meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }
+.meter .m-before { fill: none; stroke: var(--text); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
 .meter .m-after.fault { fill: var(--danger); }
 .meter .m-after.idle { fill: var(--text-muted); }
 .meter .m-wider { fill: var(--warn); }
-.meter .pass { stroke: var(--text-bright); stroke-width: 1.5px; }
+.meter .pass { stroke: var(--text); stroke-width: 1.5px; }
 .frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }

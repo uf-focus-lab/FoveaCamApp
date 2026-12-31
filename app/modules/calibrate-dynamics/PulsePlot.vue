@@ -103,7 +103,7 @@ function inspect(e: PointerEvent) {
 section { display: grid; grid-template-rows: var(--h-control) minmax(var(--w-label), 1fr); gap: var(--sp-4); min-height: 0; }
 header { display: flex; align-items: center; gap: var(--sp-12); color: var(--text-strong); }
 output { margin-left: auto; }
-.key { color: var(--text-dim); font-size: var(--fs-label); }
+.key { color: var(--text-muted); font-size: var(--fs-label); }
 .key::before { content: ""; display: inline-block; width: 19px; border-top: 1px dashed; vertical-align: middle; margin-right: var(--sp-4); }
 .plot { min-width: 0; min-height: 0; position: relative; }
 svg { position: absolute; inset: 0; overflow: visible; }

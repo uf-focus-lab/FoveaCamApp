@@ -1,11 +1,12 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import { ROLE } from "@lib/camera-config";
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { zoomed, type AxesPicture, type AxesView, type Pt } from "./procedure";
 import { AXES_VERDICT } from "./step-causes";
-import { AXIS_COLOR, EYE_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-frame";
+import { AXIS_COLOR, EYE_COLOR, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: AxesPicture | null; eyes: readonly LiveEye[] }>();
@@ -58,7 +59,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
   <section class="axes" :style="{ '--ratio': ratio }" :class="`n${eyes.length}`" aria-label="Axes and range">
     <figure v-for="p in panels" :key="p.eye" :class="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'">
       <figcaption>
-        <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
+        <span class="text-caption">{{ ROLE[p.eye] }}</span>
         <StateGlyph :state="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'"
           :title="p.view ? (p.view.verdict === 'ok' ? 'Axes pass' : verdicts[p.view.verdict]) : undefined" />
         <span class="readouts">
@@ -100,7 +101,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
 .n1 { grid-template-columns: minmax(0, var(--picture)); }
 .n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 .readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
 .direction { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); }
@@ -112,13 +113,13 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
-.box { stroke: var(--text-bright); stroke-width: 1.5px; stroke-dasharray: 8 5; opacity: .8; }
+.box { stroke: var(--text); stroke-width: 1.5px; stroke-dasharray: 8 5; opacity: .8; }
 .outside { fill: var(--danger); fill-opacity: .18; stroke: var(--danger); stroke-width: 1.5px; }
 .fault .box { stroke: var(--danger); }
 .expected { stroke-width: 1px; stroke-dasharray: 2 3; opacity: .6; }
 .arrow { stroke-width: 3px; }
 .expected { stroke-width: 1.5px; }
-.rest { stroke: var(--text-bright); stroke-width: 1.5px; }
+.rest { stroke: var(--text); stroke-width: 1.5px; }
 text { font: var(--fs-title) var(--font-mono); stroke: none; text-anchor: middle; dominant-baseline: central; }
 .reason { margin: 0; min-height: var(--h-table-row); color: var(--danger-text); }
 </style>

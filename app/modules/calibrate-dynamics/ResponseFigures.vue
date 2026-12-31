@@ -140,7 +140,7 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 .analysis.fit { grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 3fr) auto minmax(calc(2 * var(--h-caption)), 2fr) auto auto auto; }
 .analysis.fit > .gain { max-height: none; }
 header { display: flex; gap: var(--sp-4); align-items: center; }
-thead th { color: var(--text-muted); font-weight: normal; }
+thead th { color: var(--text-muted); font-weight: var(--fw-text); }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
 th, td { padding: 0 var(--sp-4); line-height: var(--h-table-row); border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
