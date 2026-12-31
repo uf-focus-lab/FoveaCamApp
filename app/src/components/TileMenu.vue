@@ -9,7 +9,7 @@ import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
 import UiRow from "@src/ui/UiRow.vue";
-import { sessionDown } from "./crash-bar";
+import { PAGE_DEAD } from "./dead-session";
 import { CAMERA_ROWS, nextStop, swallowPress } from "./tile-menu";
 
 const props = defineProps<{
@@ -27,7 +27,7 @@ const body = useTemplateRef<HTMLElement>("body");
 const open = ref(false);
 watch(open, (now) => { if (!now) emit("close"); });
 const shut = () => { open.value = false; };
-watch(sessionDown, (down) => { if (down) shut(); });
+watch(inject(PAGE_DEAD, ref(false)), (dead) => { if (dead) shut(); });
 /** Opens once its height is known, or without the rows of a camera that does not answer. */
 const show = () => { open.value = true; };
 const ANSWER_MS = 200;
