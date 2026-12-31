@@ -126,8 +126,9 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 .pad > .eye { inset: var(--sp-4) auto auto var(--sp-6); }
 .at { position: absolute; inset: auto var(--sp-6) var(--sp-4) auto; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; }
 .plot > .eye { inset-inline-end: var(--sp-4); }
-/* Both share one axis of time. The plots keep their height, so that the controls under them stand still. */
-.time { --plot: calc(2 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-4);
+/* Both share one axis of time. Their height depends on the panel alone, so that the controls under them stand still:
+   they halve what the feeds (4:3), the pads (square), the rows between and the controls of the fullest target leave. */
+.time { --rest: calc(18 * var(--h-row)); --plot: clamp(calc(2 * var(--h-row)), (100cqb - 7 / 8 * 100cqi - var(--rest)) / 2, calc(9 * var(--h-row))); display: flex; flex-direction: column; gap: var(--sp-4);
   color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; }
 .plot { display: flex; gap: var(--sp-4); }
 .plot { position: relative; block-size: var(--plot); }

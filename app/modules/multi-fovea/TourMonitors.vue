@@ -3,6 +3,7 @@
 import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import ProfileMark from "@src/components/ProfileMark.vue";
 import { useControllerGrant } from "@src/components/controller-session";
+import { ROLE } from "@lib/camera-config";
 import { computed } from "vue";
 import type { TargetTile } from "./frame-routing";
 import type { Session } from "@lib/orchestrator/client";
@@ -160,11 +161,11 @@ function toggleLink() {
           <div class="feed-label">
             <UiCameraMark :role="eye" />
             <UiToggle v-if="definition" :model-value="enabled"
-              :label="eye === 'L' ? 'Left fovea enabled' : 'Right fovea enabled'"
+              :label="ROLE[eye] + ' enabled'"
               class="ui-small" :disabled="autoMono" @update:model-value="toggleEye(definition, eye)" />
           </div>
           <UiButton v-if="definition && manualMono && unused" class="transfer"
-            :aria-label="'Transfer target to ' + (eye === 'L' ? 'left' : 'right') + ' fovea'"
+            :aria-label="'Transfer target to ' + ROLE[eye]"
             :title="'Transfer target from ' + otherEye(eye) + ' to ' + eye"
             @click="transferEye(definition, eye)">
             <svg class="transfer-icon" :class="{ 'points-left': eye === 'L' }" width="14" height="14"
@@ -239,9 +240,10 @@ function toggleLink() {
 .gain { display: flex; gap: var(--sp-4); }
 .gain > .metric { flex: 1; }
 .gain > button { flex: none; padding-inline: var(--sp-6); }
-/* In the line between the two columns, at the middle of the rows it links. */
-[data-eye="L"] .settings { margin-inline-end: var(--sp-8); }
-[data-eye="R"] .settings { margin-inline-start: var(--sp-8); }
+/* In the line between the two columns, at the middle of the rows it links: they keep to that line. */
+.settings { box-sizing: border-box; inline-size: 100%; max-inline-size: calc(var(--w-slider) + var(--sp-8)); }
+[data-eye="L"] .settings { margin-inline-start: auto; padding-inline-end: var(--sp-8); }
+[data-eye="R"] .settings { padding-inline-start: var(--sp-8); }
 .link { position: absolute; inset: auto 0 var(--sp-4); display: grid; place-items: center; block-size: calc(2 * var(--h-control) + var(--sp-2)); pointer-events: none; }
 .link > * { pointer-events: auto; }
 /* Beside the pads, a line each. */
