@@ -99,6 +99,9 @@ function rmsOf({ rms, fov }: Known): { state: Status; title: string } {
   if (rms == null) return { state: "idle", title: fov ? "This record keeps no error" : "Not calibrated" };
   return { state: rms < RMS_LIMIT_PX ? "ok" : "warning", title: `Reprojection error of the stored solve, rms: good below ${RMS_LIMIT_PX} px` };
 }
+/** The last solve against the same limit as its camera's row. */
+const lastRms = computed((): { state: Status; title: string } => telemetry.lastRms == null ? { state: "idle", title: "No solve yet" }
+  : { state: telemetry.lastRms < RMS_LIMIT_PX ? "ok" : "warning", title: `Reprojection error of the last solve, rms: good below ${RMS_LIMIT_PX} px` });
 
 function stroke(): number {
   return Math.max(telemetry.size.width, telemetry.size.height, 1) * 0.006;
@@ -185,7 +188,8 @@ const pendingWrites = usePendingWrites();
             <span>1 / {{ state.scale }}</span>
           </RangeSlider>
         </template>
-        <UiRow label="Last RMS" title="Error of the last solve"><template #value>{{ telemetry.lastRms != null ? `${telemetry.lastRms.toFixed(3)} px` : "—" }}</template></UiRow>
+        <UiRow label="Last RMS" title="Error of the last solve"><template #value><span class="rms last" :class="lastRms.state" :title="lastRms.title">{{ telemetry.lastRms != null ? telemetry.lastRms.toFixed(3) : "—" }}
+          <small>/ {{ RMS_LIMIT_PX }} px</small><StateGlyph :state="lastRms.state" :title="lastRms.title" :size="12" /></span></template></UiRow>
       </UiPanel>
       <UiPanel class="samples" :title="`Samples ${telemetry.recordCount}`">
         <div class="records">
@@ -223,6 +227,7 @@ const pendingWrites = usePendingWrites();
 .pick:focus-visible { outline: 1px solid var(--accent-bright); }
 .rms { justify-self: end; display: flex; align-items: center; gap: var(--sp-4); }
 .rms small { color: var(--text-muted); font-size: var(--fs-label); }
+.rms.last { inline-size: max-content; }
 .rms.warning { color: var(--warn); }
 .facts { grid-column: 1 / -1; display: flex; justify-content: space-between; color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-row); white-space: nowrap; }
 
