@@ -24,21 +24,23 @@ const props = defineProps<{
   timed?: boolean;
   refused?: ScanRefusal | null;
   maxHz?: number | null;
+  /** Its settings alone, in two rows: the scan stands on the stage. */
+  compact?: boolean;
 }>();
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch] }>();
 const state = computed(() => props.state);
 const zigzag = computed(() => state.value.scan_mode === 'zigzag');
 </script>
 <template>
-  <div class="scan-pattern" :class="{ zigzag }">
+  <div class="scan-pattern" :class="{ zigzag, compact }">
     <b v-if="eye" class="eye" :style="{ color: THEME[eye] }" :title="ROLE[eye]">{{ eye }}</b>
-    <ZigzagControls v-if="zigzag" class="settings" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed"
+    <ZigzagControls v-if="zigzag" class="settings" :compact="compact" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed"
       :refused="refused" @patch="emit('patch', $event)" />
     <div v-else class="settings dials">
       <ScanDial v-model="state.scan_axis_deg" :refusal="refusedFor(refused, 'scan_axis_deg')" :mode="state.scan_mode" />
       <ScanDial v-model="state.scan_phase" />
     </div>
-    <ScanOutcome class="outcome" :stacked="zigzag" :state="state" :scope="scope" :flying="flying" :settling="settling" :eye="eye" :timed="timed"
+    <ScanOutcome v-if="!compact" class="outcome" :stacked="zigzag" :state="state" :scope="scope" :flying="flying" :settling="settling" :eye="eye" :timed="timed"
       :refused="refused" :max-hz="maxHz" @patch="emit('patch', $event)" />
   </div>
 </template>
@@ -57,6 +59,7 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
 /* Its settings fill the height: the plot stands beside them. */
 .zigzag {
   grid-template: minmax(0, 1fr) / 1ch max-content minmax(0, 1fr);
+  &.compact { grid-template-columns: 1ch minmax(0, 1fr); }
   .outcome { grid-column: 3; min-inline-size: 28ch; max-inline-size: var(--w-slider); }
 }
 </style>

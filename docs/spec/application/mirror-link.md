@@ -868,8 +868,10 @@ the timeout, the SHARED tuning block with the keys, defaults, ranges and hovers 
 they stand in its place. A ring view that is chosen replaces the matrix by its histogram.
 
 While the drawer is shut, the height left under the scan controls shows each eye's scope and its
-numbers (`ScanOutcome.vue`), and with 64 px more its decoder or PSF. What it shows depends on the
-window alone, never on the waveform. **Start Scan** is disabled while the mirror output is off.
+numbers (`ScanOutcome.vue`). A window with 64 px more also has room for the decoder or PSF of each eye
+(`full`): there both stay under the controls when the drawer opens, and the drawer holds the settings
+alone, lower and still of one height. What stands where depends on the window alone, never on the waveform.
+Under **Start Scan** each eye has its line; an eye whose camera failed says so on its own. **Start Scan** is disabled while the mirror output is off.
 
 The scan shape and the Scan Pattern pane edit the profile of their eye. The session applies
 changes to its scan (§actuation). **Frequency** shows two decimal places and

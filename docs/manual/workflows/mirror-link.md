@@ -48,7 +48,8 @@ beside **Auto Vergence** opens its settings and the manual alignment controls, i
 drawer while that is open. The smallest window is 1100 × 720.
 
 While the drawer is closed, both scopes stand under the scan controls. A larger window, such as
-1440 × 900, also shows both decoders there.
+1440 × 900, also shows both decoders there, and keeps them there while the drawer is open: the drawer
+then holds the dials, the timing and the decoder settings only.
 
 ### To aim
 

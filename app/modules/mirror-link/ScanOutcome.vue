@@ -76,7 +76,7 @@ const refusal = computed(() => refusedFor(props.refused));
     :deep(.flown > span + span) { grid-area: 1 / 2; }
     :deep(.flown > span + span + span) { grid-area: 2 / 2; }
     .refusal, :deep(.flown > .state-glyph) { grid-area: 3 / 2; justify-self: end; }
-    .rate { grid-area: 3 / 1 / auto / -1; justify-content: start; gap: var(--sp-4); }
+    .rate { grid-area: 3 / 1 / auto / -1; inline-size: 0; justify-content: start; gap: var(--sp-4); }
   }
 }
 .ui-refused b, .settling b { color: inherit; }

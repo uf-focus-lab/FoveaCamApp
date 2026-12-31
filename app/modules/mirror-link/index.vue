@@ -254,9 +254,12 @@ watch(() => drawer_height.value > 0, () => {
 /** Under the scan controls, what the window has left: with the drawer shut it shows the scans, and with more the decoders. */
 const roomElement = ref<HTMLElement | null>(null);
 const room = new ElementSize(roomElement);
-const scansOnStage = computed(() => drawer_height.value === 0 && room.height >= outcomeHeight(room.width));
-const decodersOnStage = computed(() => scansOnStage.value && room.height >= outcomeHeight(room.width) + DECODER_MIN_PX);
-const checkerPsfVisible = computed(() => (decodersOnStage.value || drawer_height.value > 0 && !vergenceOpen.value) && eyes.some(side => decoderKind(side) === "checker"));
+/** The same with the drawer shut: a window with room for the decoders keeps them and the scans on the stage. */
+const stageElement = ref<HTMLElement | null>(null);
+const stage = new ElementSize(stageElement);
+const full = computed(() => stage.height >= outcomeHeight(stage.width) + DECODER_MIN_PX);
+const scansOnStage = computed(() => full.value || drawer_height.value === 0 && room.height >= outcomeHeight(room.width));
+const checkerPsfVisible = computed(() => (full.value || drawer_height.value > 0 && !vergenceOpen.value) && eyes.some(side => decoderKind(side) === "checker"));
 watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
   if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
@@ -542,6 +545,14 @@ const failed = computed(() => failedCameras(telemetry.stream_faults));
 const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
 const scanMarked = computed(() => preparing.value || scanSettling.value || isMarked(scanStatus.value.tone) || shortRows.value.some(Boolean));
 const flightShown = computed(() => !starting.value && telemetry.scan !== null);
+/** The lines of the running scan; an eye whose camera failed says so on its own. */
+const flightLines = computed(() => {
+  const lines = flightRows.value.map((row, i) => ({ row, short: shortRows.value[i], lost: undefined as { role: string; title: string } | undefined }));
+  for (const lost of failed.value) if (lost.role !== "C") lines.splice(lost.role === "L" ? 0 : lines.length, 0, { row: [], short: null, lost });
+  return lines;
+});
+/** The failed cameras that no line of the scan names. */
+const failedApart = computed(() => failed.value.filter(({ role }) => !flightShown.value || role === "C"));
 
 // The path asked for in volt space, closed back onto its first point for the
 // ellipse so the pad's polyline reads as a loop; the sawtooth and snake
@@ -808,7 +819,8 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div class="camera-row mirror-workspace" :style="{ '--drawer': taken + 'px' }">
+  <div class="camera-row mirror-workspace" :class="{ full }" :style="{ '--drawer': taken + 'px' }">
+    <div ref="stageElement" class="stage-room" aria-hidden="true" />
     <div class="cameras">
       <div class="view eye-view">
         <StreamView
@@ -983,7 +995,7 @@ const statusR = computed(() => ringStatus("R"));
           </PosPad>
         </MirrorPad>
       </section>
-      <div class="workspace-actions">
+      <div class="workspace-actions" data-keep-clear>
         <!-- A plain row, not a <label>, which would
              forward a click on the status text to the button and toggle a
              hardware exposure override. -->
@@ -1005,18 +1017,21 @@ const statusR = computed(() => ringStatus("R"));
               title="Auto Vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" @click="toggleVergenceSettings" />
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
-            <span v-if="failed.length" class="failed">
-              <span v-for="{ role, title } in failed" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
+            <span v-if="failedApart.length" class="failed">
+              <span v-for="{ role, title } in failedApart" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
             </span>
-            <span v-if="flightShown" class="flight" :class="{ split: flightRows[0]?.length === 5 }">
-              <template v-for="(row, eye) in flightRows" :key="eye">
-                <span v-for="(value, i) in row.slice(0, -1)" :key="i" :class="{ pattern: i === row.length - 4, window: i === row.length - 2 }">{{ value }}</span>
-                <span class="valid" :class="{ short: shortRows[eye] }" :title="shortRows[eye] ?? undefined">{{ row[row.length - 1] }}<StateGlyph
-                  :class="{ hidden: !shortRows[eye] }" state="warning" :size="12" :title="shortRows[eye] ?? undefined" /></span>
+            <span v-if="flightShown" class="flight" :class="{ split: flightLines.length > 1 }">
+              <template v-for="({ row, short, lost }, i) in flightLines" :key="i">
+                <template v-if="lost"><span>{{ lost.role }}</span><span class="lost" :title="lost.title"><StateGlyph state="fault" :title="lost.title" :size="12" />no pictures</span></template>
+                <template v-else>
+                  <span v-for="(value, cell) in row.slice(0, -1)" :key="cell" :class="{ pattern: cell === row.length - 4, window: cell === row.length - 2 }">{{ value }}</span>
+                  <span class="valid" :class="{ short }" :title="short ?? undefined">{{ row[row.length - 1] }}<StateGlyph
+                    :class="{ hidden: !short }" state="warning" :size="12" :title="short ?? undefined" /></span>
+                </template>
               </template>
             </span>
             <span v-else class="status-text">{{ scanStatus.text }}</span>
-            <StateGlyph v-if="scanMarked || !failed.length" :class="{ hidden: !scanMarked }" :state="scanGlyph"
+            <StateGlyph v-if="scanMarked || !failedApart.length" :class="{ hidden: !scanMarked }" :state="scanGlyph"
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
@@ -1067,7 +1082,7 @@ const statusR = computed(() => ringStatus("R"));
             <ScanOutcome stacked :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
               :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
               :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
-            <template v-if="decodersOnStage">
+            <template v-if="full">
               <DecoderView v-if="decoderKind(side) === 'pixels' && !ringViewed(side)" class="decoder-view" fill
                 :key="`${foveaPipe(side)}:${eyeMode(side)}:${frameOf(side)?.shape[1]}x${frameOf(side)?.shape[0]}`"
                 :readout="telemetry.ring[side]" :scanning="scanning" :preview-inverted="state.display_profiles[side].output_invert"
@@ -1115,7 +1130,7 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </div>
   <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
-    <div class="drawer-fill drawer-page">
+    <div class="drawer-fill drawer-page" :class="{ compact: full }">
       <div v-show="vergenceOpen" ref="vergencePage" />
       <div v-show="!vergenceOpen" class="control-grid">
         <UiPanel v-if="!hasZigzag('L')" class="decoder-column" aria-label="L decoder">
@@ -1132,8 +1147,8 @@ const statusR = computed(() => ringStatus("R"));
                 label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
               <UiButton icon="grid" aria-label="Left sample grid" title="Left sample grid" :pressed="sampleGridL" @click="sampleGridL = !sampleGridL" />
             </div>
-            <RingHistogram v-if="ringViewed('L')" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
-            <DecoderView v-else class="decoder-view" fill
+            <RingHistogram v-if="!full && ringViewed('L')" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
+            <DecoderView v-else-if="!full" class="decoder-view" fill
               :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
               :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
               @hover="matrixHover.L = $event"
@@ -1141,7 +1156,7 @@ const statusR = computed(() => ringStatus("R"));
           </template>
           <div v-if="decoderKind('L') === 'checker'" class="decoder-view">
             <div class="checker">
-              <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+              <div v-if="!full" class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
                 <DecoderPsfPanel :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
                   :empty-reason="checkerReason('L')" />
               </div>
@@ -1155,7 +1170,7 @@ const statusR = computed(() => ringStatus("R"));
         </UiPanel>
         <UiPanel class="pattern-section" aria-label="Scan timing">
           <div class="scan-profiles">
-            <ScanPatternPane v-for="side in eyes" :key="side" class="scan-profile" :class="{ snake: hasZigzag(side) }"
+            <ScanPatternPane v-for="side in eyes" :key="side" :compact="full" class="scan-profile" :class="{ snake: hasZigzag(side) }"
               :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
               :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
@@ -1177,8 +1192,8 @@ const statusR = computed(() => ringStatus("R"));
                 label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
               <UiButton icon="grid" aria-label="Right sample grid" title="Right sample grid" :pressed="sampleGridR" @click="sampleGridR = !sampleGridR" />
             </div>
-            <RingHistogram v-if="ringViewed('R')" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
-            <DecoderView v-else class="decoder-view" fill
+            <RingHistogram v-if="!full && ringViewed('R')" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
+            <DecoderView v-else-if="!full" class="decoder-view" fill
               :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
               :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
               @hover="matrixHover.R = $event"
@@ -1186,7 +1201,7 @@ const statusR = computed(() => ringStatus("R"));
           </template>
           <div v-if="decoderKind('R') === 'checker'" class="decoder-view">
             <div class="checker">
-              <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+              <div v-if="!full" class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
                 <DecoderPsfPanel :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
                   :empty-reason="checkerReason('R')" />
               </div>
@@ -1296,6 +1311,11 @@ const statusR = computed(() => ringStatus("R"));
   --controls: calc(3 * var(--h-table-row) + 8 * var(--h-control) + 6 * var(--sp-2) + 2 * var(--sp-4) + var(--sp-8));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
   --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
+  // The scans and decoders under the controls give way with the picture, whose width sets theirs.
+  &.full {
+    --under: calc(8 * var(--h-table-row) + var(--sp-12) + var(--sp-4));
+    --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94));
+  }
   // The pads leave two sliders room between them.
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
@@ -1305,6 +1325,12 @@ const statusR = computed(() => ringStatus("R"));
   flex-wrap: nowrap;
   align-items: center;
   row-gap: var(--sp-4);
+}
+.stage-room {
+  position: absolute;
+  visibility: hidden;
+  inline-size: calc((100vw - 4 * var(--sp-8)) / 3);
+  block-size: max(0px, var(--page-height) - var(--beside) - (100vw - 4 * var(--sp-8)) / 4 - var(--controls) - var(--sp-12) - var(--sp-4));
 }
 .cameras, .workspace-controls {
   display: grid;
@@ -1392,6 +1418,9 @@ const statusR = computed(() => ringStatus("R"));
     &.split { --cells: 5; }
     .valid { display: inline-flex; align-items: center; gap: var(--sp-4); }
     .short { color: var(--warn); }
+    // As wide as the longest name, so that no change of the waveform moves the rate.
+    .pattern { min-inline-size: 8ch; }
+    .lost { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--sp-4); color: var(--danger-text); }
   }
   // Whole values leave a narrow status, never parts of one; the hover keeps them.
   .scan-status { container: scan-status / inline-size; }
@@ -1465,7 +1494,7 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 
 // What is left under the controls down to the handle of the drawer. It never makes the page higher.
 .room {
-  block-size: max(0px, var(--free) - var(--beside) - var(--tile) * .75 - var(--controls) - var(--sp-12));
+  block-size: max(0px, var(--free) - var(--beside) - var(--tile) * .75 - var(--controls) - var(--sp-12) - var(--sp-4));
   margin-block-start: calc(-1 * var(--sp-4));
   overflow: clip;
 }
@@ -1476,6 +1505,8 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
 .drawer-page {
   block-size: calc(clamp(5 * var(--h-control) + var(--sp-12), 41vh - 8 * var(--h-control), 9 * var(--h-control)) + 2 * var(--sp-8));
   > * { block-size: 100%; }
+  // Without the scans and decoders, which are on the stage.
+  &.compact { block-size: calc(3 * var(--h-control) + var(--sp-2) + 2 * var(--sp-8)); }
 }
 .control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
 .decoder-column { flex: 0 0 224px; }
