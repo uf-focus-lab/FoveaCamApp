@@ -411,8 +411,8 @@ engage reverts it via an epoch counter):
    faults feed the `trigger` telemetry at the volt-telemetry throttle; `hz` rolls on ≥1 s maturity windows (`TriggerRateWindow`) — held between
    rolls, null until the first window matures after (re-)engage, since a per-publish
    33 ms window quantizes the rate to 0 or ~30; `pulseMs` = `pulseUs / 1000`.
-4. Both fovea config docs are subscribed — an exposure edit re-derives the budget and
-   restarts the exposure live.
+4. An exposure edit goes [through trigger sync](./camera-controls.md#trigger-sync). Both fovea config docs
+   are subscribed too: a saved setting that changes the budget restarts the exposure.
 
 **Disengage** (intent off / controller detach or replacement / session idle): exposure
 cancel → config-doc unsubscribe → best-effort `disarmTrigger` on both leases →
@@ -425,8 +425,8 @@ RisingEdge, Line2 ExposureActive out — V0.1 board, `spec/controller/rig.md`) w
 pulse never reaches the cameras' trigger inputs fails every exposure with the same
 status and zero frames. `TriggerFaultDetector`
 (`@lib/trigger-sync`) watches the exposure outcomes: `TRIGGER_FAULT_STREAK` = 10
-consecutive identical-reason failures with no completed exposure in between trip the
-gate. ANY completed exposure clears the streak (frames are flowing); a reason change restarts it; `trip` returns the reason exactly ONCE so the
+consecutive identical-reason failures with no completed exposure in between, and ten periods
+without one since the last edit settled, trip the gate. ANY completed exposure clears the streak (frames are flowing); a reason change restarts it; `trip` returns the reason exactly ONCE so the
 session acts once. On trip the session `report`s an ERROR — not a warning — naming the
 reason and the check (`triggerFaultMessage`, e.g. `hardware trigger fault:
 every capture failed ("Exposure Timeout") — no camera exposures; check trigger wiring.

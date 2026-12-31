@@ -11,13 +11,6 @@ import { same } from "@orchestrator/persist-keys";
 import { usToNs } from "@lib/util/time";
 import type { AppliedScan, EyeScanPlan } from "./scan-program";
 
-/** Earliest a new repeating exposure opens after it is requested. */
-export const EXPOSE_LEAD_NS = 10_000_000n;
-/** This many periods in a row without an OK exposure, none of them during an
- *  edit, warn once per run: at 50 Hz, longer than the 150 ms the motion stream
- *  rides out on its own, so only a missing trigger or strobe lasts. */
-export const NO_OK_PERIODS = 10;
-
 /** One accepted scan of an eye. */
 export type Flown = {
   plan: EyeScanPlan;
@@ -96,11 +89,4 @@ export function phaseOf(plan: EyeScanPlan, eye: Pick<Flown, "plan" | "referenceN
   if (plan.periodUs === eye.plan.periodUs) return { referenceNs: eye.referenceNs };
   if (plan.periodUs === other.plan.periodUs) return { referenceNs: other.referenceNs };
   return { referenceNs: eye.referenceNs, carryPhase: { fromUs: eye.plan.periodUs, toUs: plan.periodUs } };
-}
-
-/** No OK exposure for {@link NO_OK_PERIODS} periods since `seenNs`, the eye's
- *  last one or its first record, or since the last edit. */
-export function isSilent(seenNs: bigint | undefined, settledNs: bigint, nowNs: bigint, periodUs: number): boolean {
-  const since = seenNs !== undefined && seenNs < settledNs ? settledNs : seenNs;
-  return since !== undefined && nowNs - since > usToNs(NO_OK_PERIODS * periodUs) + EXPOSE_LEAD_NS;
 }

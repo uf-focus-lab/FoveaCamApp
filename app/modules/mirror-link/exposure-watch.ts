@@ -9,7 +9,7 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { report } from "@orchestrator/diagnostics";
 import { hostNowNs } from "@orchestrator/time-align";
 import type { MotionTelemetry } from "./contract";
-import { isSilent, NO_OK_PERIODS } from "./eye-run";
+import { isSilent, NO_OK_PERIODS } from "@lib/trigger-sync";
 
 export function createExposureWatch({ streamFaults }: {
   /** The cameras whose stream failed: they are told of elsewhere. */

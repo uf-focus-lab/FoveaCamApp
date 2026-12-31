@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, phaseOf, revisionInForce, stepBack,
+  firstPassNs, fliesOther, flownOf, flownVergence, isRefused, phaseOf, revisionInForce, stepBack,
   type EyeRun, type Flown,
 } from "@modules/mirror-link/eye-run";
 import type { EyeScanPlan } from "@modules/mirror-link/scan-program";
@@ -90,13 +90,4 @@ it("a new rate joins the eye that already runs at it, else carries on from its o
   expect(phaseOf(plan(50, 3), eye, { ...other, plan: plan(50) })).toEqual({ referenceNs: 1n });
   expect(phaseOf(plan(40), eye, other)).toEqual({ referenceNs: 2n });
   expect(phaseOf(plan(80), eye, other)).toEqual({ referenceNs: 1n, carryPhase: { fromUs: 20_000, toUs: 12_500 } });
-});
-
-it("an eye is silent only past ten periods and the lead since its last exposure or the last edit", () => {
-  const limit = BigInt(NO_OK_PERIODS) * 20_000_000n + EXPOSE_LEAD_NS;
-  expect(isSilent(5n, 0n, 5n + limit, 20_000)).toBe(false);
-  expect(isSilent(5n, 0n, 6n + limit, 20_000)).toBe(true);
-  expect(isSilent(5n, 100n, 100n + limit, 20_000)).toBe(false);
-  expect(isSilent(5n, 100n, 101n + limit, 20_000)).toBe(true);
-  expect(isSilent(undefined, 100n, 1n << 60n, 20_000)).toBe(false);
 });

@@ -14,7 +14,8 @@ import { holdTriggeredCameras, type TriggeredHold } from "@orchestrator/camera-s
 import type { MotionSession } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import type { ScanProfile, ScanRefusal } from "./contract";
-import { EXPOSE_LEAD_NS, type EyeRun } from "./eye-run";
+import { EXPOSE_LEAD_NS } from "@lib/trigger-sync";
+import type { EyeRun } from "./eye-run";
 import { appliedScan, nextSlotNs, refusalFor, scanProgram, type AppliedScan, type EyeScanPlan } from "./scan-program";
 
 type Played = { applied: AppliedScan; anchorNs: bigint; refusal: null } | { applied: null; refusal: ScanRefusal };

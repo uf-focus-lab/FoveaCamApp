@@ -102,6 +102,17 @@ export const ownsCameraValue = (serial: string, key: CameraValueKey): boolean =>
 /** Whether a run overrides this value now; the camera's own is written back after it. */
 export const holdsCameraValue = (serial: string, key: CameraValueKey): boolean => recorded.get(serial)?.[key] !== undefined;
 
+/** Makes the exposure change `write` together with what depends on it. */
+export type ExposureChange = <T>(write: () => T) => Promise<T>;
+const followed = new Map<string, ExposureChange>();
+
+/** Until the returned call, something is timed by the exposure of these cameras: it is changed through `change` alone. */
+export function followExposure(serials: readonly string[], change: ExposureChange): () => void {
+  for (const serial of serials) followed.set(serial, change);
+  return () => { for (const serial of serials) if (followed.get(serial) === change) followed.delete(serial); };
+}
+export const exposureChange = (serial: string): ExposureChange | undefined => followed.get(serial);
+
 const clamp = (v: number, r: { min: number; max: number }) => Math.min(Math.max(v, r.min), r.max);
 
 /** Writes recorded settings back to a free-running camera, the exposure mode

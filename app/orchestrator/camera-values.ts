@@ -14,9 +14,25 @@ export type ValuesCamera = Pick<Camera, "exposure" | "exposure_range" | "exposur
 
 const AVAILABLE = { exposure: "exposure_time_available", gain: "gain_available" } as const;
 
-export function readCameraValue(camera: ValuesCamera, key: CameraValueKey, holder: string | null): Omit<CameraValue, "other"> | null {
+/** The camera may refuse the bounds of a value it does not have now: they only place the disabled slider. */
+function heldRange(camera: ValuesCamera, key: CameraValueKey, value: number) {
   try {
-    if (camera[AVAILABLE[key]] === false) return null;
+    const { min, max } = camera[`${key}_range`];
+    if (max > min) return { min, max };
+  } catch { /* no bounds either */ }
+  return { min: value / 2, max: value * 2 };
+}
+
+type OwnValue = Omit<CameraValue, "other" | "autoBlocked">;
+
+/** `holder`: who holds the value now; `own`: the camera's own, which comes back after. A trigger-width
+ *  exposure has no value meanwhile: the own one stands in for it. */
+export function readCameraValue(camera: ValuesCamera, key: CameraValueKey, holder: string | null, own?: { value?: number; auto?: AutoMode }): OwnValue | null {
+  try {
+    if (camera[AVAILABLE[key]] === false) {
+      if (!holder || own?.value === undefined) return null;
+      return { value: own.value, ...heldRange(camera, key, own.value), holder, auto: own.auto ?? null };
+    }
     const { min, max } = camera[`${key}_range`], value = camera[key];
     if (!(max > min) || !Number.isFinite(value)) return null;
     return { value, min, max, holder, auto: camera[`${key}_auto_available`] ? camera[`${key}_auto`] : null };

@@ -15,8 +15,8 @@ import { exposureDetents, fromTrack, toTrack } from "./exposure-scale";
 import { differs } from "./tile-menu";
 
 const props = defineProps<{ serial: string }>();
-/** Which rows there are is known. */
-const emit = defineEmits<{ ready: []; /** The camera or the session has gone. */ gone: [] }>();
+/** `ready`: which rows there are is known, and the pixel format. */
+const emit = defineEmits<{ ready: [format: string | null]; /** The camera or the session has gone. */ gone: [] }>();
 const session = useSession(cameras, "cameras");
 
 /** Undefined until the camera has answered. */
@@ -34,7 +34,7 @@ async function read() {
     clearInterval(timer); // reported by the session client
     if (had) emit("gone");
   }
-  emit("ready");
+  emit("ready", values.value?.format ?? null);
 }
 const READ_MS = 1000;
 const timer = setInterval(read, READ_MS);
@@ -89,24 +89,28 @@ const rows = [
   row("gain", "Gain", "dB", 1, 0.1, { to: same, from: same }, 1),
 ];
 const shown = computed(() => rows.map(({ value }) => value).filter(({ now }) => now));
+const differing = computed(() => shown.value.filter(({ difference }) => difference));
 const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase()).join(" and "));
 </script>
 
 <template>
-  <UiButton v-if="values && values.synced !== null && shown.length" class="sync" :pressed="values.synced" :icon="values.synced ? 'link' : 'unlink'"
-    aria-label="Sync the fovea cameras" :title="`An edit of ${governed} sets ${values.synced ? 'both fovea cameras' : 'this camera only'}`"
-    @click="sync(!values.synced)">L + R</UiButton>
+  <div v-if="values && values.synced !== null && shown.length" class="pair">
+    <UiButton :pressed="values.synced" :icon="values.synced ? 'link' : 'unlink'"
+      aria-label="Sync the fovea cameras" :title="`An edit of ${governed} sets ${values.synced ? 'both fovea cameras' : 'this camera only'}`"
+      @click="sync(!values.synced)">L + R</UiButton>
+    <span v-for="r in differing" :key="r.key" class="difference" :title="r.difference!"><StateGlyph state="warning" :title="r.difference!" />{{ r.label }}</span>
+  </div>
   <div v-for="r in shown" :key="r.key" class="value-row">
     <RangeSlider :label="r.label" :model-value="r.at" :min="r.min" :max="r.max" :step="r.step" :detents="r.detents" :entry="r.entry"
       :disabled="!r.manual" :aria-label="r.label" :title="r.title" @update:model-value="r.slide" />
-    <StateGlyph v-if="values!.synced !== null" :class="{ hidden: !r.difference }" state="warning" :title="r.difference ?? undefined" />
     <span class="who">
       <span v-if="r.now!.auto" class="modes" :class="{ hidden: r.now!.holder }">
         <UiButton :pressed="r.now!.auto === 'Continuous'" :aria-label="`Auto ${r.label.toLowerCase()}`"
-          :title="r.now!.auto === 'Continuous' ? 'Auto: press to keep this value' : 'Auto: the camera sets it all the time'" :disabled="!!r.now!.holder"
+          :title="r.now!.auto === 'Continuous' ? 'Auto: press to keep this value' : r.now!.autoBlocked ?? 'Auto: the camera sets it all the time'"
+          :disabled="!!r.now!.holder || !!r.now!.autoBlocked && r.now!.auto === 'Off'"
           @click="set(r.key, { auto: r.now!.auto === 'Continuous' ? 'Off' : 'Continuous' })">Auto</UiButton>
-        <UiButton :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder"
-          title="Auto once: the camera sets it now, then leaves it" @click="set(r.key, { auto: 'Once' })">1×</UiButton>
+        <UiButton :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder || !!r.now!.autoBlocked"
+          :title="r.now!.autoBlocked ?? 'Auto once: the camera sets it now, then leaves it'" @click="set(r.key, { auto: 'Once' })">1×</UiButton>
       </span>
       <StateGlyph v-if="r.now!.holder" state="idle" icon="lock" :title="r.title" />
     </span>
@@ -114,7 +118,9 @@ const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase
 </template>
 
 <style scoped>
-.sync { justify-self: start; }
+.pair, .difference { display: flex; align-items: center; }
+.pair { gap: var(--sp-8); }
+.difference { gap: var(--sp-4); color: var(--warn); }
 .value-row { display: flex; align-items: center; gap: var(--sp-4); }
 .who { flex: none; display: grid; align-items: center; justify-items: start; }
 .who > * { grid-area: 1 / 1; }

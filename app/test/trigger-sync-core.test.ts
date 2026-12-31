@@ -12,6 +12,9 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  EXPOSE_LEAD_NS,
+  isSilent,
+  NO_OK_PERIODS,
   createTriggerOpChain,
   engageFailureReason,
   frameRequestFromBudget,
@@ -105,6 +108,12 @@ describe("TriggerRateWindow (hz maturity — finding 1)", () => {
     expect(w.sample(2000)).toBe(5); // matured — recomputed
   });
 
+  it("holds a full streak back until the pair is silent too", () => {
+    const d = new TriggerFaultDetector();
+    for (let i = 0; i < 2 * TRIGGER_FAULT_STREAK; i++) expect(d.onFailure("Timeout", false)).toBeNull();
+    expect(d.onFailure("Timeout", true)).toBe("Timeout");
+  });
+
   it("reset (re-engage) drops the held rate back to null", () => {
     const w = new TriggerRateWindow();
     w.reset(0);
@@ -170,6 +179,12 @@ describe("TriggerFaultDetector (passive fault gate)", () => {
     expect(d.onFailure("Strobe timeout")).toBeNull();
     // It takes a full fresh streak of the NEW reason to trip.
     expect(trip(d, "Strobe timeout", TRIGGER_FAULT_STREAK - 1)).toBe("Strobe timeout");
+  });
+
+  it("holds a full streak back until the pair is silent too", () => {
+    const d = new TriggerFaultDetector();
+    for (let i = 0; i < 2 * TRIGGER_FAULT_STREAK; i++) expect(d.onFailure("Timeout", false)).toBeNull();
+    expect(d.onFailure("Timeout", true)).toBe("Timeout");
   });
 
   it("reset (re-engage) drops any streak", () => {
@@ -277,4 +292,13 @@ describe("TriggerSpanSampler (outcome-span rate cap)", () => {
     sampler.reset();
     expect(sampler.shouldLog("exposure")).toBe(true); // window fresh again
   });
+});
+
+it("an eye is silent only past ten periods and the lead since its last exposure or the last edit", () => {
+  const limit = BigInt(NO_OK_PERIODS) * 20_000_000n + EXPOSE_LEAD_NS;
+  expect(isSilent(5n, 0n, 5n + limit, 20_000)).toBe(false);
+  expect(isSilent(5n, 0n, 6n + limit, 20_000)).toBe(true);
+  expect(isSilent(5n, 100n, 100n + limit, 20_000)).toBe(false);
+  expect(isSilent(5n, 100n, 101n + limit, 20_000)).toBe(true);
+  expect(isSilent(undefined, 100n, 1n << 60n, 20_000)).toBe(false);
 });
