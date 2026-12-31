@@ -25,7 +25,7 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
 }
 .ui-row--readout:not(.ui-row--aligned) { block-size: var(--readout-row, var(--h-row)); }
 /* Its digits stand in one column, which ends with the control lane of the rows beside it. */
-.ui-row--aligned { max-inline-size: calc(var(--w-label) + var(--sp-4) + var(--w-choice)); padding-inline-end: var(--sp-6); }
+.ui-row--aligned { inline-size: fit-content; min-inline-size: min(100%, var(--w-label) + var(--sp-4) + var(--w-choice)); padding-inline-end: var(--sp-6); }
 .ui-row--aligned .ui-row-value { margin-inline-start: auto; }
 /* As wide as its lane or its words, and the first to give way in a narrow column. */
 .ui-row-label {

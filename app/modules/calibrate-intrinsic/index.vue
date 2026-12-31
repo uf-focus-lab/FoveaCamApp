@@ -167,7 +167,7 @@ const pendingWrites = usePendingWrites();
             <span>&times;</span>
             <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="999" :step="1" :digits="0" />
           </UiRow>
-          <RangeSlider v-model="pattern_size_mm" class="slider" label="Square" unit="mm" :digits="2" editable title="Side of a projected square" :min="1" :max="50" :step="1" />
+          <RangeSlider v-model="pattern_size_mm" label="Square" unit="mm" :digits="2" editable title="Side of a projected square" :min="1" :max="50" :step="1" />
           <UiRow label="Corners"><template #value>{{ telemetry.detection?.points.length ?? 0 }}</template></UiRow>
         </template>
         <template v-else>
@@ -178,7 +178,7 @@ const pendingWrites = usePendingWrites();
               @update:model-value="(v: PreDefinedDictionary) => (state.dictionary = v)"
             />
           </UiRow>
-          <RangeSlider v-model.number="state.scale" class="slider" :min="1" :max="8" :step="1" title="The detector works on a picture this many times smaller">
+          <RangeSlider v-model.number="state.scale" :min="1" :max="8" :step="1" title="The detector works on a picture this many times smaller">
             <span>Downscale</span>
             <span>1 / {{ state.scale }}</span>
           </RangeSlider>
@@ -245,7 +245,6 @@ const pendingWrites = usePendingWrites();
   aspect-ratio: 4 / 3;
 }
 .side { --row-max: none; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
-.slider { margin-inline-start: auto; }
 .samples { flex: 1; min-block-size: 0; }
 .records {
   flex: 1;
