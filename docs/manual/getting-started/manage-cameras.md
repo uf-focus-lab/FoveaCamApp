@@ -25,15 +25,15 @@ Every camera column offers the following, from top to bottom. Sliders that a giv
 The **Role** dropdown tells the rest of the app what this camera is:
 
 - **[ NONE ]** — unassigned.
-- **Fovea Left** — the left fovea camera.
-- **Wide Angle** — the center, wide-angle camera.
-- **Fovea Right** — the right fovea camera.
+- **Left Fovea** — the left fovea camera.
+- **Center Wide** — the center, wide-angle camera.
+- **Right Fovea** — the right fovea camera.
 
 Roles are how the stereo and tracking apps know which camera is which, so assign them before using those apps.
 
 ### Fovea Pair
 
-The moment one camera holds **Fovea Left** and another holds **Fovea Right**, the two are **linked** and a shared **Fovea Pair** strip appears above the columns. The left and right fovea cameras are hardware-triggered together — one trigger pulse exposes both — so their imaging settings must match; the pair panel makes that structural instead of something you maintain by hand:
+The moment one camera holds **Left Fovea** and another holds **Right Fovea**, the two are **linked** and a shared **Fovea Pair** strip appears above the columns. The left and right fovea cameras are hardware-triggered together — one trigger pulse exposes both — so their imaging settings must match; the pair panel makes that structural instead of something you maintain by hand:
 
 - **One set of controls for both cameras.** Black Level (with its auto mode) and Pixel Format move to the pair panel; every edit there is applied to **both** cameras together and saved into **both** cameras' configurations (there is no separate "pair" config — each camera's saved config stays complete on its own, so calibration and the other apps read exactly what they always did).
 - **The L/R columns collapse.** While linked, each fovea camera's own column shows its live preview, its **Role** dropdown, and read-only value rows. **Changing either camera's Role is how you unlink** — set it to [ NONE ] (or another role) and the full per-camera controls come back.
@@ -97,14 +97,14 @@ The red **Reset Config** button at the bottom of the column asks once more, then
 ### To assign camera roles
 
 1. In each camera's column, open the **Role** dropdown.
-2. Choose **Fovea Left**, **Wide Angle**, or **Fovea Right** to match the physical camera.
+2. Choose **Left Fovea**, **Center Wide**, or **Right Fovea** to match the physical camera.
 3. Give the remaining cameras their roles. The choice is saved immediately and reused by the other apps.
 
 Assigning both fovea roles links the two cameras into the [Fovea Pair](#fovea-pair) — if their settings differ at that moment, the pair panel asks which camera's settings to keep before anything is shared.
 
 ### To tune the fovea pair
 
-1. Assign **Fovea Left** and **Fovea Right** so the **Fovea Pair** panel appears.
+1. Assign **Left Fovea** and **Right Fovea** so the **Fovea Pair** panel appears.
 2. If prompted that the configs differ, pick **Use Left settings** or **Use Right settings**.
 3. Edit **Black Level** or **Pixel Format** in the pair panel — both cameras follow together.
 4. Set **Exposure** and **Gain** in the menu of either fovea picture; with **L + R** on, both cameras follow.

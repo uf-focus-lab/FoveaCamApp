@@ -102,6 +102,6 @@ it("says what a failure means, the software path first", () => {
 
 it("names the fovea role that two cameras claim, Left first", () => {
   expect(pairBlockReason(["L", "R", "C", "C", undefined])).toBeNull();
-  expect(pairBlockReason(["L", "R", "R"])).toContain("Fovea Right");
-  expect(pairBlockReason(["R", "R", "L", "L"])).toContain("Fovea Left");
+  expect(pairBlockReason(["L", "R", "R"])).toContain("Right Fovea");
+  expect(pairBlockReason(["R", "R", "L", "L"])).toContain("Left Fovea");
 });

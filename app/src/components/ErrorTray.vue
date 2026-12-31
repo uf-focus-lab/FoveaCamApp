@@ -13,6 +13,8 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
 import "@src/ui/native-controls.css";
 import { STATUS_ICON, type Status } from "@src/ui/status";
+import { cameraNames, camerasByName } from "./camera-names";
+import { controllerSession } from "./controller-session";
 import StateGlyph from "./StateGlyph.vue";
 import TitleBarButton from "./TitleBarButton.vue";
 import { useHardwareAlarm } from "./use-hardware-alarm";
@@ -49,9 +51,12 @@ const rows = computed(() =>
   ),
 );
 
+const names = computed(() => cameraNames(controllerSession().telemetry.store?.records));
+const named = (report: ErrorReport) => camerasByName(report.message, names.value);
+
 const summary = computed(() => {
   const [newest] = errorTray;
-  return newest ? `${count.value} report${count.value === 1 ? "" : "s"}\n${newest.scope}: ${newest.message}` : "No recent errors";
+  return newest ? `${count.value} report${count.value === 1 ? "" : "s"}\n${newest.scope}: ${named(newest)}` : "No recent errors";
 });
 
 // Live "age" clock — a 1 Hz tick so the relative timestamps stay current while
@@ -114,7 +119,7 @@ function clearAll(): void {
               <CopyButton :text="reportText(report)" title="Copy report" />
               <UiButton variant="quiet" icon="close" title="Dismiss" aria-label="Dismiss" @click="dismiss(report)" />
             </div>
-            <div class="message">{{ report.message }}</div>
+            <div class="message" :title="named(report) === report.message ? undefined : report.message">{{ named(report) }}</div>
           </li>
         </ul>
       </template></div>

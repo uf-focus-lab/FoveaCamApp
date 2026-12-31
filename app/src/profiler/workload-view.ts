@@ -11,6 +11,7 @@
 // spec: docs/spec/orchestration/profiler-graph.md#workloads
 
 import type { WorkloadCounterSnapshot } from "@lib/orchestrator/contracts";
+import { ROLE, type Role } from "@lib/camera-config";
 import type { GraphNode } from "@lib/orchestrator/graph-contract";
 import { SATURATED_UTILIZATION, type DispatchStat, type FrameAgeStat, type WorkloadSnapshot } from "@lib/orchestrator/stats";
 
@@ -270,9 +271,13 @@ export function inOrder(rows: readonly WorkloadRow[], order: readonly string[]):
 export const streamsTitle = (streams: readonly WorkloadCounterRow[]): string =>
   streams.map((s) => `${s.name}: ${s.ratePerSec.toFixed(1)} Hz · ${s.count.toLocaleString()} in all · longest gap ${s.maxIntervalMs.toFixed(1)} ms`).join("\n") || "None";
 
+/** A node's path with its camera by name, where its role is known. */
+export const nodeName = (name: string, roles: Record<string, string> = {}): string =>
+  name.replace(/^camera\/([^/]+)/, (path, serial: string) => ROLE[roles[serial] as Role] ?? path);
+
 /** The camera and the end of a node's path, which tell producers apart; `tail` is never clipped. */
-export function shortName(name: string): { head: string; tail: string } {
-  const path = name.replace(/^camera\//, "").split("/");
+export function shortName(name: string, roles?: Record<string, string>): { head: string; tail: string } {
+  const path = nodeName(name, roles).replace(/^camera\//, "").split("/");
   const short = path.length > 3 ? [path[0]!, "…", ...path.slice(-2)] : path;
   const tail = short.pop()!;
   return { head: short.map((part) => `${part}/`).join(""), tail };

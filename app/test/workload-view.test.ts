@@ -287,8 +287,14 @@ describe("the workloads table", () => {
   });
 
   it("keeps the camera and the end of a long path", () => {
-    expect(["camera/24155467/undistort/slice/scope-strip/scale/match", "camera/24155467/convert", "stereo/scope"].map(shortName))
+    expect(["camera/24155467/undistort/slice/scope-strip/scale/match", "camera/24155467/convert", "stereo/scope"].map((name) => shortName(name)))
       .toEqual([{ head: "24155467/…/scale/", tail: "match" }, { head: "24155467/", tail: "convert" }, { head: "stereo/", tail: "scope" }]);
+  });
+
+  it("names a camera by its role where that is known", () => {
+    expect(shortName("camera/24155467/convert", { 24155467: "L" })).toEqual({ head: "Left Fovea/", tail: "convert" });
+    expect(shortName("camera/24155467", { 24155467: "C" })).toEqual({ head: "", tail: "Center Wide" });
+    expect(shortName("camera/24155467", { 1: "C" })).toEqual({ head: "", tail: "24155467" });
   });
 
   it("holds its order while the numbers move, and puts new producers last", () => {

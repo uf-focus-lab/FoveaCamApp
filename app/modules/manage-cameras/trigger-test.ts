@@ -21,8 +21,8 @@ const pause = () => new Promise((r) => setTimeout(r, FRAME_POLL_MS));
  *  panel-vanish. Null = linked or simply unclaimed. */
 export function pairBlockReason(roles: readonly (string | undefined)[]): string | null {
   const claims = (role: string) => roles.filter((r) => r === role).length;
-  if (claims("L") > 1) return "Two cameras claim Fovea Left — resolve Roles to link the pair.";
-  if (claims("R") > 1) return "Two cameras claim Fovea Right — resolve Roles to link the pair.";
+  if (claims("L") > 1) return "Two cameras claim Left Fovea — resolve Roles to link the pair.";
+  if (claims("R") > 1) return "Two cameras claim Right Fovea — resolve Roles to link the pair.";
   return null;
 }
 

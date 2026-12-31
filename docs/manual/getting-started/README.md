@@ -10,7 +10,7 @@
 
 ## Camera roles, focus and wiring
 
-1. Open **Manage Cameras** and identify each camera by its live preview and serial number. Assign **Fovea Left**, **Wide Angle**, and **Fovea Right** to match the rig. If prompted, choose which fovea settings the pair should share.
+1. Open **Manage Cameras** and identify each camera by its live preview and serial number. Assign **Left Fovea**, **Center Wide**, and **Right Fovea** to match the rig. If prompted, choose which fovea settings the pair should share.
 2. Put a high-contrast target at the intended working distance. With each live preview visible, adjust that camera's physical focus ring in small increments. Compare detail on either side of the best setting, then lock the ring if the lens has a lock and check sharpness again. For the foveal cameras, make sure the target is visible in their reflected views while adjusting.
 3. Open the controller panel from the title bar and connect the controller. In **Manage Cameras**, click **test** in the **Trigger** row. Look for **OK · sw+hw trigger · L R C**. A software-only pass confirms the cameras can deliver frames. The hardware leg checks the outgoing trigger line on each assigned camera.
 4. Verify the fovea strobe returns during a live [Trigger sync](../workflows/manual-control.md#capturing-and-recording) session when the rig meets that app's [prerequisites](../workflows/manual-control.md). Look for an engaged status showing the achieved rate and pulse width. If it remains in free-run, read the warning tray. The hardware trigger test in Manage Cameras confirms the trigger inputs, while live trigger sync exercises the exposure feedback from **Line2**. See the [rig wiring reference](../../spec/controller/rig.md#cameras) for port mapping and strobe timeouts.

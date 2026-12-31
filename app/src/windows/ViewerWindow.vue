@@ -11,6 +11,7 @@ You may find the full license in project root directory.
   spec: docs/spec/application/viewer.md#timeline (engine topology: #topology)
 -->
 <script setup lang="ts">
+import { ROLE } from "@lib/camera-config";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Stages } from "@lib/surface/stages";
 import type { Mat } from "core/Vision";
@@ -51,6 +52,7 @@ import {
   reconcileLayout,
   reconcileTileOrder,
   sideOf,
+  channelRole,
   trackColor,
   THREE_D_MODES,
   visibleFrameMarks,
@@ -866,7 +868,7 @@ function trackTag(track: number): string {
 /** Placeholder-slot accessors (kept as helpers so the template never leans on
  *  v-else discriminated-union narrowing). */
 function placeholderLabel(slot: TileSlot): string {
-  return slot.kind === "placeholder" ? slot.label : "";
+  return slot.kind === "placeholder" ? channelLabel(slot.label) : "";
 }
 function placeholderReason(slot: TileSlot): string {
   if (slot.kind !== "placeholder") return "";
@@ -969,7 +971,10 @@ function channelLabel(channel: string, timeline = false): string {
     const title = id === meta.targetLabel ? id : `${meta.targetLabel} · ${id}`;
     return `${title} · ${eye}`;
   }
-  return groupedVisits.value && isMasterChannel(channel) ? "Wide" : channel;
+  if (groupedVisits.value && isMasterChannel(channel)) return ROLE.C;
+  const role = channelRole(channel);
+  // Two streams of one camera keep their paths, which tell them apart.
+  return role && frameChannels.value.filter(name => channelRole(name) === role).length === 1 ? ROLE[role] : channel;
 }
 function tileLabel(tile: Tile): string {
   if (tile.kind === "single") return channelLabel(tile.channel);
@@ -1455,7 +1460,7 @@ function pairedLane(index: number, neighbor: number): boolean {
 function blockColor(channel: string, index: number): string {
   const target = channelInfoByName.value.get(channel)?.metadata.targetId;
   if (target) return targetColors.value.get(target) ?? trackColor([channel], index);
-  if (pairByChannel.value.has(channel)) return "#8a97ce";
+  if (pairByChannel.value.has(channel) && !channelRole(channel)) return "#8a97ce";
   return trackColor([channel], index);
 }
 
@@ -1960,7 +1965,7 @@ function onPanelResizeUp(): void {
                 @pointerdown="onTileDragDown($event, si)"
               >
                 <span class="chip" />
-                <span class="tile-name" :class="{ master: slot.tile.kind === 'single' && isMasterChannel(slot.tile.channel) }">
+                <span class="tile-name" :class="{ master: slot.tile.kind === 'single' && isMasterChannel(slot.tile.channel) }" :title="slot.tile.channels.join('\n')">
                   {{ tileLabel(slot.tile) }}
                 </span>
                 <UiButton
@@ -2054,7 +2059,7 @@ function onPanelResizeUp(): void {
               <div class="tile-head" :style="{ '--track-color': slotColor(slot) }">
                 <span class="chip" />
                 <span class="tile-tag">{{ trackTag(slot.track) }}</span>
-                <span class="tile-name">{{ placeholderLabel(slot) }}</span>
+                <span class="tile-name" :title="slot.kind === 'placeholder' ? slot.label : undefined">{{ placeholderLabel(slot) }}</span>
               </div>
               <div class="tile-body" :style="{ '--ratio': slotRatio(slot) }">
                 <div class="tile-placeholder">{{ placeholderReason(slot) }}</div>

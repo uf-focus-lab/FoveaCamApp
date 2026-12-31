@@ -187,9 +187,9 @@ const SHOWN = CAMERA_CONTROLS.filter(({ key }) => key === "exposure" || key === 
 const role = field("role");
 const ROLE_OPTIONS = [
   { value: undefined, label: "[ NONE ]" },
-  { value: "L", label: "Fovea Left" },
-  { value: "C", label: "Wide Angle" },
-  { value: "R", label: "Fovea Right" },
+  { value: "L", label: ROLE.L },
+  { value: "C", label: ROLE.C },
+  { value: "R", label: ROLE.R },
 ] as const;
 
 /** Why two claimed fovea roles do not make a pair, on the cameras that claim one. */

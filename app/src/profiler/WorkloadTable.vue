@@ -4,7 +4,7 @@
 import { computed, ref } from "vue";
 import { ageTitle, copiesTitle, dispatchTitle, inOrder, shortName, sortedNames, stateOf, streamsTitle, WORKLOAD_COLUMNS, type WorkloadColumn, type WorkloadRow } from "./workload-view";
 
-const props = defineProps<{ rows: WorkloadRow[] }>();
+const props = defineProps<{ rows: WorkloadRow[]; /** Of the cameras, by serial. */ roles?: Record<string, string> }>();
 
 const sort = ref<{ by: WorkloadColumn; down: boolean }>({ by: "name", down: false });
 const order = ref<string[]>([]);
@@ -30,7 +30,7 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
     </thead>
     <tbody>
       <tr v-for="w in shown" :key="w.name" :class="stateOf(w)">
-        <td class="name" :title="`${w.name}\nThread ${w.name}`"><span class="path"><span class="head">{{ shortName(w.name).head }}</span><span>{{ shortName(w.name).tail }}</span></span></td>
+        <td class="name" :title="`${w.name}\nThread ${w.name}`"><span class="path"><span class="head">{{ shortName(w.name, roles).head }}</span><span>{{ shortName(w.name, roles).tail }}</span></span></td>
         <td class="state" :title="w.note ?? undefined">{{ stateOf(w) }}</td>
         <td class="in" :title="streamsTitle(w.inputs)">{{ w.parked ? "—" : rate(w, "inputs") }}</td>
         <td class="out" :title="streamsTitle(w.outputs)">{{ w.parked ? "—" : rate(w, "outputs") }}</td>

@@ -396,13 +396,13 @@ export function insertBlockAt(
     );
 }
 
-/** The L/C/R role of a single channel: L/R via `sideOf()`, C via the wide/
- *  center designation names, else null. */
-function channelRole(channel: string): "L" | "C" | "R" | null {
+const LAST_SEGMENT_ROLE: Record<string, "L" | "C" | "R"> = { left: "L", l: "L", center: "C", wide: "C", c: "C", right: "R", r: "R" };
+/** The L/C/R role of a single channel: its last segment, else L/R via `sideOf()`. */
+export function channelRole(channel: string): "L" | "C" | "R" | null {
+  const last = LAST_SEGMENT_ROLE[segments(channel).at(-1)?.toLowerCase() ?? ""];
+  if (last) return last;
   const s = sideOf(channel);
   if (s) return s.side === "left" ? "L" : "R";
-  if ((WIDE_DESIGNATION_NAMES as readonly string[]).includes(channel.toLowerCase()))
-    return "C";
   return null;
 }
 

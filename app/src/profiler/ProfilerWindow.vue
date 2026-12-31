@@ -28,7 +28,7 @@ import {
   type PerfSnapshot,
   type Span,
 } from "@lib/orchestrator/contracts";
-import { stateOf, workloadRows, type WorkloadRow } from "./workload-view";
+import { nodeName, stateOf, workloadRows, type WorkloadRow } from "./workload-view";
 import WorkloadTable from "./WorkloadTable.vue";
 import StateGlyph from "../components/StateGlyph.vue";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
@@ -323,7 +323,7 @@ async function readExits(): Promise<void> {
 onMounted(readExits);
 watch(sessionEnded, readExits);
 const exitCounts = computed(() => exits.value && exitGroups(exits.value));
-const unackedTitle = "Instances that ended without confirming mirrors disarmed and cameras closed";
+const unackedTitle = "Apps, over all sessions, that ended without confirming that the mirrors were switched off and the cameras closed";
 const exitsTooltip = computed(() => exits.value
   ? [`Since ${new Date(exits.value.since).toLocaleString()}`,
       ...(exits.value.setAside ? [`Earlier counts unreadable, kept in ${exits.value.setAside}`] : [])].join("\n")
@@ -447,7 +447,7 @@ watch(activeTab, (t) => {
       <div v-show="shows('pipeline')" class="stack">
         <section>
           <h2 class="text-heading">Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
-          <WorkloadTable :rows="workloads" />
+          <WorkloadTable :rows="workloads" :roles="graphTopology?.roles" />
         </section>
         <section class="plots" aria-label="Event-loop lag">
           <Sparkline label="Loop lag, orchestrator" title="Event-loop lag of the orchestrator, last minute" :lines="[{ values: orchLoopLag, color: 'var(--accent-bright)' }]">
@@ -602,7 +602,7 @@ watch(activeTab, (t) => {
             </thead>
             <tbody>
               <tr v-for="c in clockRows" :key="c.id">
-                <td class="mono">{{ c.id }}</td>
+                <td class="mono" :title="c.id">{{ nodeName(c.id, graphTopology?.roles) }}</td>
                 <td>{{ c.method }}</td>
                 <td class="mono">{{ c.offsetMs }} ms</td>
                 <td class="mono" :class="{ saturated: c.jitterUs > 500 }">
