@@ -89,6 +89,7 @@
        brighter hover/active sibling. */
     --accent: #08c;
     --accent-bright: #0af;
+    --accent-count: #0077b3; /* behind the white digits of a count */
     /* ok: the progress "done" green (ProgressMonitor). One green for "good". */
     --ok: #4caf50;
     /* warn: #fa0 won — the dominant amber accent (welcome/viewer/profiler). */

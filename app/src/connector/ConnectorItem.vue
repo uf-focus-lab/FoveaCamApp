@@ -35,8 +35,8 @@ watch(() => state.value.lastTrafficAt, (at) => {
       <span v-if="glyph.mark === 'count'" class="mark">{{ state.peers.length }}</span>
       <span v-else-if="glyph.mark === 'fault'" class="mark">!</span>
       <span v-else-if="glyph.mark === 'dot'" class="mark bare"></span>
-      <StateGlyph v-if="glyph.lan" class="exposure lan" state="warning" :size="10" aria-hidden="true" />
-      <StateGlyph v-if="glyph.code" class="exposure code" state="warning" icon="code" :size="10" aria-hidden="true" />
+      <StateGlyph v-if="glyph.lan && glyph.mark !== 'count'" class="exposure lan" state="warning" :size="10" aria-hidden="true" />
+      <StateGlyph v-if="glyph.code && glyph.mark !== 'count'" class="exposure code" state="warning" icon="code" :size="10" aria-hidden="true" />
     </button>
   </span>
 </template>
@@ -55,7 +55,7 @@ watch(() => state.value.lastTrafficAt, (at) => {
 .icon { display: grid; }
 .mark {
   position: absolute; inset: -1px calc(-1 * var(--sp-4)) auto auto; min-inline-size: 12px; box-sizing: border-box; padding: 0 var(--sp-2); border-radius: var(--radius);
-  background: var(--accent); color: white; font: 600 var(--fs-label)/1.2 var(--ui-mono); text-align: center; pointer-events: none;
+  background: var(--accent-count); color: white; font: 600 var(--fs-label)/1.2 var(--ui-mono); text-align: center; pointer-events: none;
 }
 .fault .mark { background: var(--danger); }
 .mark.bare { inset: 1px 0 auto auto; min-inline-size: 7px; block-size: 7px; padding: 0; outline: 1.5px solid var(--bg-chrome); }
