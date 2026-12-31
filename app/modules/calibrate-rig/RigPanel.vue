@@ -158,8 +158,8 @@ function fit(role: string) {
             <StreamView flush class="stream" :name="ROLE[c.role]" :feed="streams[c.role]" :theme="THEME[c.role]">
               <path v-if="c.path" class="dots halo" :d="c.path" /><path v-if="c.path" class="dots" :d="c.path" />
             </StreamView>
-            <CoverageMap v-if="c.role === 'C'" class="map" :counts="c.counts" :cols="16" :rows="12" :enough="40" :color="THEME.C" title="Dots over the wide sensor" />
-            <CoverageMap v-else class="map" :counts="c.counts" :cols="8" :rows="8" :enough="4" :color="THEME[c.role]" title="Visits over the mirror's ±155 V" />
+            <template v-if="c.counts?.some(Boolean)"><CoverageMap v-if="c.role === 'C'" class="map" :counts="c.counts" :cols="16" :rows="12" :enough="40" :color="THEME.C" title="Dots over the wide sensor" />
+            <CoverageMap v-else class="map" :counts="c.counts" :cols="8" :rows="8" :enough="4" :color="THEME[c.role]" title="Visits over the mirror's ±155 V" /></template>
           </div>
         </div>
         <div class="strip">
