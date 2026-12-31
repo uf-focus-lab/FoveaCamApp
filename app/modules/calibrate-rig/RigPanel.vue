@@ -29,7 +29,7 @@ import { STATUS_TONE } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import CoverageMap from "./CoverageMap.vue";
 import { MAX_PLACEMENTS, type RigApply, type RigFault, type RigPlatform, type RigRun, type RigSaved, type RigSeen } from "./contract";
-import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, saveMark, saveOf, scaleOf, startBlock, steps, undoOf } from "./view";
+import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, saveMark, saveOf, scaleOf, startBlock, startNext, steps, undoOf } from "./view";
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
@@ -120,7 +120,7 @@ function fit(role: string) {
   <section class="rig-panel ui-controls native-controls" aria-label="Rig calibration">
     <UiPageBar class="bar">
       <!-- One button for both, so that the keyboard focus stays on it. -->
-      <UiButton class="run" :class="{ armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="running ? 'running' : !blocked && !telemetry.apply && !owed ? 'primary' : 'default'"
+      <UiButton class="run" :class="{ armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="running ? 'running' : !blocked && startNext(now, telemetry.apply, owed) ? 'primary' : 'default'"
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
       <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="!clear" :pending="pending === 'next'"
@@ -209,7 +209,7 @@ function fit(role: string) {
       <div class="press">
           <UiButton class="keep" :icon="save.action === 'resend' ? 'refresh' : 'check'" :variant="save.primary ? 'primary' : 'default'" :disabled="!!save.block"
             :pending="pending === 'apply' || pending === 'resend'" :title="save.block ?? save.title" @click="applyOrResend">{{ save.label }}</UiButton>
-          <ConfirmPopover icon="reset" :action="undo.label" labelled danger :title="undo.title" :disabled="!!undo.block || pending === 'revert'" :disabled-reason="undo.block ?? undefined"
+          <ConfirmPopover icon="reset" :action="undo.label" labelled :title="undo.title" :disabled="!!undo.block || pending === 'revert'" :disabled-reason="undo.block ?? undefined"
             @confirm="emit('revert')" />
           <span class="marks"><span class="outcome" :class="mark?.state" :title="mark?.title"><template v-if="mark"><StateGlyph :state="mark.state" :title="mark.title" :size="12" />{{ mark.label }}</template></span>
             <PendingWrites :count="pendingWrites" /></span>

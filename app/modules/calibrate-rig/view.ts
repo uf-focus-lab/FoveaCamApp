@@ -168,6 +168,9 @@ function displayWarning(canvas: CanvasStatus): RigFault | null {
 /** Why Start cannot work: the session's reason, else what this window sees of the display. */
 export const startBlock = (blocked: RigFault | null, canvas: CanvasStatus): RigFault | null => blocked ?? displayFault(canvas);
 
+/** Start is the next thing to do: nothing waits to be saved, or what is said asks for it. */
+export const startNext = ({ label }: Pick<Doing, "label">, apply: RigApply | null, owed: boolean): boolean => (!apply && !owed) || /\bstart (again|near)/i.test(label);
+
 export interface Known { run: RigRun; blocked: RigFault | null; apply: RigApply | null; saved: RigSaved | null; motion_status: StatusView | null }
 
 /** Why Apply writes nothing, and the way on once Start works. */
