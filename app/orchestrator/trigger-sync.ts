@@ -37,6 +37,8 @@ const eyes = ["L", "R"] as const;
 /** An edit takes at least this many of the longer period, old or new, after the new pulse is asked for: the frame under way
  *  and the next one may still have the old exposure. */
 const SETTLE_PERIODS = 2;
+/** An unfit pair is looked at again this often: each look reads both cameras. */
+const UNFIT_RETRY_MS = 1000;
 const DETACHED = "controller or camera pair detached";
 
 export type PairExposureRequest = ReturnType<typeof frameRequestFromBudget>;
@@ -115,6 +117,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   let active = false;
   let generation = 0;
   let faulted = false;
+  let unfitUntil = 0;
   let blocked: string | null = null;
   let engaging = false;
   let live: {
@@ -192,6 +195,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   /** One pulse does not fit the pair: told once, and tried again until the operator has mended it. */
   function refuse(reason: string, engaged = false): void {
     if (reason !== blocked) report("trigger-sync", `Trigger sync is off: ${reason}`, "error");
+    unfitUntil = opts.now() + UNFIT_RETRY_MS;
     if (engaged) void stop(reason);
     publishBlocked(reason);
   }
@@ -328,7 +332,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
           controller.enabled && live.triple === opts.triple() && opts.poseReady())
         publishTelemetry();
       else void stop(DETACHED);
-    } else if (opts.intent() && !faulted && !engaging) {
+    } else if (opts.intent() && !faulted && !engaging && opts.now() >= unfitUntil) {
       engaging = true;
       void queue(engage).finally(() => { engaging = false; });
     }
@@ -341,12 +345,14 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       active = next;
       if (next) {
         faulted = false;
+        unfitUntil = 0;
         blocked = null;
       }
     },
     setIntent(on: boolean) {
       if (!on) return stop();
       faulted = false;
+      unfitUntil = 0;
       tick();
       return Promise.resolve();
     },

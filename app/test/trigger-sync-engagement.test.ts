@@ -185,13 +185,19 @@ describe("an exposure edit under trigger sync", () => {
   });
 
   it.each([[{ R: { exposure: 5000 } }, "Left and Right exposures differ"],
-    [{ R: { exposure_auto_available: true, exposure_auto: "Continuous" } }, "Exposure Auto is on"]])("is not begun over %o, told once, and is once that is mended", async (set, reason) => {
-    const { sync, order, R, published } = await engaged(set, false);
+    [{ R: { exposure_auto_available: true, exposure_auto: "Continuous" } }, "Exposure Auto is on"]])("is not begun over %o, told once, and is within a second once that is mended", async (set, reason) => {
+    const { sync, order, R, published, pass } = await engaged(set, false);
+    pass(1000);
     sync.tick();
     await new Promise((done) => setTimeout(done, 5));
     expect([sync.engaged, order, published.trigger_blocked]).toEqual([false, [], reason]);
     expect(report.mock.calls).toEqual([["trigger-sync", `Trigger sync is off: ${reason}`, "error"]]);
     Object.assign(R, { exposure: 8000, exposure_auto: "Off" });
+    pass(999);
+    sync.tick();
+    await new Promise((done) => setTimeout(done, 5));
+    expect(sync.engaged).toBe(false);
+    pass(1);
     sync.tick();
     await vi.waitFor(() => expect(sync.engaged).toBe(true));
     await sync.stop();
