@@ -41,12 +41,32 @@ describe("the menu of a tile", () => {
     expect(covers(placeByTile(pictures[0]!, pictures, menu, viewport), menu, pictures)).toBe(false);
   });
 
-  it("takes a neighbour's edge before its own picture, and stays in the window", () => {
-    const pictures = [box(0, 0, 400, 300), box(400, 0, 400, 300)];
-    const small = { width: 800, height: 320 };
-    const at = placeByTile(pictures[0]!, pictures, menu, small);
-    expect(at.left + menu.width).toBeGreaterThan(400);
-    expect(at.top + menu.height).toBeLessThanOrEqual(small.height);
+  it("covers the lower edge of its own picture before another camera's, in a low window", () => {
+    const low = { width: 1200, height: 600 };
+    const cameras = [box(8, 101, 389, 312), box(405, 101, 389, 312), box(803, 101, 389, 312)];
+    for (const tile of cameras) {
+      const at = placeByTile(tile, cameras, menu, low);
+      expect(at).toEqual({ left: tile.left, top: 358 });
+      expect(covers(at, menu, cameras.filter((other) => other !== tile))).toBe(false);
+    }
+  });
+
+  it("stands a little aside of its tile for actions wider than it", () => {
+    const tiles = [box(38, 60, 336, 252), box(382, 60, 336, 252), box(726, 60, 336, 252)], actions = box(350, 316, 400, 22);
+    expect(placeByTile(tiles[1]!, [...tiles, actions], menu, viewport)).toEqual({ left: 66, top: 316 });
+  });
+
+  it("covers its own picture before an action", () => {
+    const tile = box(0, 0, 400, 300), action = box(0, 304, 400, 22);
+    const at = placeByTile(tile, [tile, action], menu, { width: 400, height: 330 });
+    expect(covers(at, menu, [action])).toBe(false);
+  });
+
+  it("never goes to a free place away from its tile", () => {
+    const tile = box(8, 40, 300, 540), next = box(312, 40, 300, 540);
+    const at = placeByTile(tile, [tile, next], menu, { width: 1200, height: 600 });
+    expect(at.left).toBeLessThan(tile.right);
+    expect(covers(at, menu, [next])).toBe(false);
   });
 
   it("stays in the window when its picture fills it", () => {

@@ -14,27 +14,31 @@ export function placeBelow(anchor: Box, panel: Size, viewport: Size, gap = 4, ma
 
 /** The edge of a picture that a panel may touch: where the window ends just below it. */
 const EDGE = 3;
-const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left) - EDGE)
-  * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) - EDGE);
+const shared = (a: Box, b: Box) => [Math.min(a.right, b.right) - Math.max(a.left, b.left) - EDGE, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) - EDGE]
+  .map((length) => Math.max(0, length)) as [number, number];
+const area = (a: Box, b: Box) => { const [width, height] = shared(a, b); return width * height; };
+/** How far `a` reaches into `b`. */
+const depth = (a: Box, b: Box) => Math.min(...shared(a, b));
 
-/** Under the tile, start-aligned; where that covers a picture, the place that covers the least of all
- *  `pictures`, the tile's own counted twice. Always inside the viewport. */
-export function placeByTile(tile: Box, pictures: readonly Box[], panel: Size, viewport: Size, gap = 4, margin = 4): { left: number; top: number } {
+/** How far beside its tile a panel may stand to clear an action wider than the tile. */
+const REACH = 48;
+
+/** Under or beside its own `tile`: start-aligned under it where that covers nothing. It never
+ *  covers another of the `kept` (pictures, actions) where a place without them exists; only then the least of
+ *  its own picture, which for a low window is the lower edge. Always inside the viewport. */
+export function placeByTile(tile: Box, kept: readonly Box[], panel: Size, viewport: Size, gap = 4, margin = 4): { left: number; top: number } {
+  const others = kept.filter((box) => box.left !== tile.left || box.top !== tile.top || box.right !== tile.right || box.bottom !== tile.bottom);
   const within = (at: number, size: number, room: number) => Math.max(margin, Math.min(at, room - size - margin));
-  const across = (at: number) => within(at, panel.width, viewport.width);
-  const down = (at: number) => within(at, panel.height, viewport.height);
   const lefts = [tile.left, tile.right - panel.width, tile.left - gap - panel.width, tile.right + gap,
-    ...pictures.flatMap(({ left, right }) => [right + gap, left - gap - panel.width]), 0, viewport.width].map(across);
+    ...others.flatMap(({ left, right }) => [left - gap - panel.width, right + gap])].map((at) => within(at, panel.width, viewport.width));
   const tops = [tile.bottom + gap, tile.top, tile.top - gap - panel.height,
-    ...pictures.flatMap(({ top, bottom }) => [bottom + gap, top - gap - panel.height]), viewport.height, 0].map(down);
-  const covered = (left: number, top: number) => {
-    const box = { left, top, right: left + panel.width, bottom: top + panel.height };
-    return pictures.reduce((sum, picture) => sum + overlap(box, picture), overlap(box, tile));
-  };
-  let best = { left: lefts[0]!, top: tops[0]! }, least = covered(best.left, best.top);
+    ...others.flatMap(({ top, bottom }) => [bottom + gap, top - gap - panel.height])].map((at) => within(at, panel.height, viewport.height));
+  let best = { left: lefts[0]!, top: tops[0]! }, least = [Infinity, Infinity];
   for (const top of tops) for (const left of lefts) {
-    const area = covered(left, top);
-    if (area < least) { best = { left, top }; least = area; }
+    const box = { left, top, right: left + panel.width, bottom: top + panel.height };
+    if (left > tile.right + REACH || box.right < tile.left - REACH || top > tile.bottom + gap || box.bottom < tile.top - gap) continue;
+    const foreign = others.reduce((sum, other) => sum + area(box, other), 0), own = depth(box, tile);
+    if (foreign < least[0]! || foreign === least[0] && own < least[1]!) { best = { left, top }; least = [foreign, own]; }
   }
   return best;
 }

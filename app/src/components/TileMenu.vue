@@ -26,9 +26,9 @@ const emit = defineEmits<{ close: [] }>();
 
 /** No wider than its tile where that is enough, so that it stays off the picture beside the pad. */
 const width = { "--tile-width": `${props.tile.clientWidth}px` };
-/** Off the pictures, and off what a page marks `data-keep-clear`: the actions it must not hide. */
+/** Off the other pictures, and off the actions: the primary ones, and what a page marks `data-keep-clear`. */
 const place = (panel: Size, viewport: Size) => placeByTile(props.tile.getBoundingClientRect(),
-  Array.from(document.querySelectorAll(".frame-view, [data-keep-clear]"), (picture) => picture.getBoundingClientRect()), panel, viewport);
+  Array.from(document.querySelectorAll(".frame-view, .ui-button--primary, [data-keep-clear]"), (picture) => picture.getBoundingClientRect()), panel, viewport);
 
 const cameraRows = inject(CAMERA_ROWS, null);
 const body = useTemplateRef<HTMLElement>("body");
