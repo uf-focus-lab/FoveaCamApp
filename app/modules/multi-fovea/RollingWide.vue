@@ -198,6 +198,10 @@ function place(point: Point2d | null) {
 @container wide (width < 625px) {
   .wide :deep(.loop-rate) { display: none; }
 }
+/* The caption stays whole: the room before a control gives way to it. */
+@container wide (width < 850px) {
+  .wide :deep(:is(.loop-rate, .path-toggle)) { margin-inline-start: 0; }
+}
 @container wide (width < 700px) {
   .wide :deep(> .title > .title-text) { display: none; }
   .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
