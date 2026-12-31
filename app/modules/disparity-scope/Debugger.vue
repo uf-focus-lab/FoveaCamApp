@@ -28,14 +28,6 @@ const aspectRatio = computed(() => {
   const { expand_x, expand_y } = state.tuning;
   return width && height ? (width * expand_x) / (height * expand_y) : 4;
 });
-/** As wide as the window, and no higher than a third of it. */
-function sizeOf(feed: FrameFeed | null | undefined) {
-  const [height, width] = feed?.shape ?? [];
-  const aspect = width && height ? width / height : aspectRatio.value;
-  const size = `min(100cqi, ${aspect} * (100cqb - var(--h-caption)))`;
-  return { width: size, height: `calc(${size} / ${aspect})` };
-}
-
 // Row 1: the guide-strip slice pipe.
 const frameStrip = usePipeView(() =>
   state.serials?.C ? nodeId.slice(state.serials.C, "scope-strip") : null,
@@ -43,10 +35,24 @@ const frameStrip = usePipeView(() =>
 // Rows 2–3: the two per-side correlation heatmaps (haystack-aligned columns).
 const frameMatchLeft = session.view("match_left");
 const frameMatchRight = session.view("match_right");
+
+/** Pictures as narrow as this fill the window better with the guide large and the matches beside it. */
+const STRIP = 2.2;
+const stacked = computed(() => aspectOf(frameStrip.value) >= STRIP);
+function aspectOf(feed: FrameFeed | null | undefined) {
+  const [height, width] = feed?.shape ?? [];
+  return width && height ? width / height : aspectRatio.value;
+}
+/** The largest that its cell holds under its caption. */
+function sizeOf(feed: FrameFeed | null | undefined) {
+  const aspect = aspectOf(feed);
+  const size = `min(100cqi, ${aspect} * (100cqb - var(--h-caption)))`;
+  return { width: size, height: `calc(${size} / ${aspect})` };
+}
 </script>
 
 <template>
-  <div class="debugger">
+  <div class="debugger" :class="{ stacked }">
     <div class="cell">
       <StreamView
         title="Template Match Guide Strip"
@@ -82,7 +88,7 @@ const frameMatchRight = session.view("match_right");
     </div>
     <div class="cell">
       <StreamView
-        title="Left Match (Red = Match, Blue = Mismatch)"
+        title="Left Match (red = match)"
         :feed="frameMatchLeft"
         :stages="{ colormap: 'blue-red' }"
         :projectable="false"
@@ -91,7 +97,7 @@ const frameMatchRight = session.view("match_right");
     </div>
     <div class="cell">
       <StreamView
-        title="Right Match (Red = Match, Blue = Mismatch)"
+        title="Right Match (red = match)"
         :feed="frameMatchRight"
         :stages="{ colormap: 'blue-red' }"
         :projectable="false"
@@ -102,7 +108,9 @@ const frameMatchRight = session.view("match_right");
 </template>
 
 <style scoped>
-.debugger { box-sizing: border-box; block-size: 100%; display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-8); }
-/* Three of one height; a caption stands over each. */
-.cell { container-type: size; flex: 1 1 0; min-block-size: var(--w-label); }
+.debugger { box-sizing: border-box; block-size: 100%; display: grid; grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 2fr) minmax(0, 1fr); gap: var(--sp-8); padding: var(--sp-8); }
+.debugger:not(.stacked) > :first-child { grid-row: span 2; }
+/* Three of one height, their columns aligned. */
+.stacked { grid-template: repeat(3, minmax(0, 1fr)) / minmax(0, 1fr); }
+.cell { container-type: size; }
 </style>
