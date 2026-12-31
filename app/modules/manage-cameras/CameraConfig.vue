@@ -377,10 +377,10 @@ const triggerReadout = computed<TriggerReadout>(() => {
       </div>
       <div v-if="divergent.length" class="unify">
         <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
-        <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
-          @click="unify(pair!.left)">Use Left settings</UiButton>
-        <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
-          @click="unify(pair!.right)">Use Right settings</UiButton>
+        <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera" aria-label="Use Left settings"
+          @click="unify(pair!.left)">Use Left<span class="word">&nbsp;settings</span></UiButton>
+        <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera" aria-label="Use Right settings"
+          @click="unify(pair!.right)">Use Right<span class="word">&nbsp;settings</span></UiButton>
       </div>
     </div>
   </UiPanel>
@@ -408,7 +408,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       <div class="readouts" title="Read-only: set them in the menu of the picture">
         <template v-for="{ key, label, autoKey, availableKey, format } in SHOWN" :key="key">
           <UiRow v-if="view[availableKey as keyof CameraView]" :label="label">
-            <template #value><span :class="{ differs: differs(key, autoKey) }" :title="differs(key, autoKey) ? 'The two cameras differ' : undefined">{{ differs(key, autoKey) ? "≠ " : "" }}{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " (auto)" }}</span></template>
+            <template #value><span :class="{ differs: differs(key, autoKey) }" :title="differs(key, autoKey) ? 'The two cameras differ' : undefined">{{ differs(key, autoKey) ? "≠ " : "" }}{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " auto" }}</span></template>
           </UiRow>
         </template>
       </div>
@@ -417,7 +417,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
       <div v-if="variant === 'linked'" class="readouts" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
         <UiRow v-if="view.pixel_format" label="Pixel Format"><template #value><span :class="{ differs: differs('pixel_format') }">{{ differs("pixel_format") ? "≠ " : "" }}{{ view.pixel_format }}</span></template></UiRow>
         <UiRow v-for="c in available" :key="c.key" :label="c.label">
-          <template #value><span :class="{ differs: differs(c.key, modeKey(c.key)) }">{{ differs(c.key, modeKey(c.key)) ? "≠ " : "" }}{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</span></template>
+          <template #value><span :class="{ differs: differs(c.key, modeKey(c.key)) }">{{ differs(c.key, modeKey(c.key)) ? "≠ " : "" }}{{ c.readout() }}{{ c.manual() ? "" : " auto" }}</span></template>
         </UiRow>
       </div>
 
@@ -454,7 +454,9 @@ const triggerReadout = computed<TriggerReadout>(() => {
 .hidden { visibility: hidden; }
 
 .linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-label); }
-.unify { grid-column: span 2; display: flex; align-items: center; gap: var(--sp-4); }
+// Beside the first setting in every state, whether the settings and the question are there or not.
+.trigger { grid-area: 1 / 2; }
+.unify { grid-area: 1 / 3; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-4); }
 
 .trigger {
   display: flex;
