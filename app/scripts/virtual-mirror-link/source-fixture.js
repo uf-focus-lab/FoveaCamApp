@@ -481,6 +481,7 @@ window.foveaBridge = new Proxy({
   },
   openAppWindow: openScene,
   openConfigWindow: () => openScene('config'),
+  openRecording: () => openScene('viewer'),
   openProfilerWindow: () => openScene('profiler'),
   openTeleCanvasWindow: () => openScene('telecanvas'),
   openConnectorWindow: () => openScene('connector'),
