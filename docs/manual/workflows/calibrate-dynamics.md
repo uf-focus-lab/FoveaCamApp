@@ -267,9 +267,9 @@ the fitted values struck through in red. In the Fit table a value at the
 edge of its search (**⇥**, such as Q 100) is amber: a limit of the search,
 not a measurement. A delay at zero reads **—**: not measured.
 
-**Mirror records** shows one row per eye, controller f₀ against what a save
-leaves; expand it for the full table, Controller · Measured · Saved as, per
-axis, with a mark beside each axis:
+**Mirror records** is the full table, Controller · Measured · Saved as, per
+axis; fold it to one row per eye, controller f₀ against what a save leaves
+(a low window opens folded). A mark stands beside each axis:
 
 - **✓ consistent**: the stored f₀ lies inside a measured interval no wider
   than ±2%. The stored axis is kept.

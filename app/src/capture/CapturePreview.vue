@@ -121,6 +121,8 @@ const image_entries = computed(() =>
       );
     }),
 );
+/** The usual shot: the wide picture and its two foveas. */
+const trio = computed(() => image_entries.value.length === 3 && image_entries.value.some(({ title }) => title === "center"));
 // ── END DATA-SOURCE SEAM ───────────────────────────────────────────────────
 
 const data_ready = computed(() => Object.keys(session.telemetry.capture_meta).length > 0);
@@ -195,9 +197,11 @@ function save(directory: string, sequence: string, img_format: string) {
       </template>
     </SaveControls>
     <div class="content">
-      <PreviewImage v-for="tile of image_entries" :key="tile.key" :name="tile.title" :image="tile.image" :meta="tile.meta" />
-      <!-- What was held without a picture. -->
-      <PreviewMeta v-for="[name, meta] of meta_entries" :key="name" class="data" :name="name" :meta="meta" />
+      <div class="tiles" :class="{ trio }">
+        <PreviewImage v-for="tile of image_entries" :key="tile.key" :class="{ large: trio && tile.title === 'center' }" :name="tile.title" :image="tile.image" :meta="tile.meta" />
+        <!-- What was held without a picture. -->
+        <PreviewMeta v-for="[name, meta] of meta_entries" :key="name" class="data" :name="name" :meta="meta" />
+      </div>
     </div>
   </div>
 </template>
@@ -229,14 +233,25 @@ function save(directory: string, sequence: string, img_format: string) {
 .content {
   flex: 1;
   min-block-size: 0;
-  padding: var(--sp-8);
+  margin: var(--sp-8);
+  overflow-x: hidden;
+  overflow-y: auto;
+  container-type: size;
+}
+.tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(max(min(var(--w-slider), 100%), (100% - 2 * var(--sp-8)) / 3), 1fr));
   gap: var(--sp-8);
   align-content: start;
   align-items: start;
-  overflow-x: hidden;
-  overflow-y: auto;
+}
+// The wide picture as high as the window, the two foveas over each other beside it: each is larger than in a row of three.
+@container (max-aspect-ratio: 9 / 4) {
+  .trio {
+    --around: calc(var(--h-caption) + var(--sp-2) + var(--h-table-row));
+    grid-template-columns: minmax(0, calc((100cqh - var(--around)) * 4 / 3)) minmax(var(--w-picture-min), calc((50cqh - var(--around) - var(--sp-4)) * 4 / 3));
+    :deep(.large) { grid-area: 1 / 1 / span 2 / auto; }
+  }
 }
 .data { grid-column: 1 / -1; }
 </style>

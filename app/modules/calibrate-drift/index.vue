@@ -80,6 +80,7 @@ const FALLBACK_HALF_FIELD_RAD = 0.35;
 /** Pad half extent (°): the wide camera's half field. */
 const padLim = computed(() => (telemetry.field ?? FALLBACK_HALF_FIELD_RAD) * DEG);
 /** Why the pads are off. */
+const servoPercent = computed({ get: () => Math.round(state.servoGain * 100), set: (percent: number) => { state.servoGain = percent / 100; } });
 const padBlock = computed(() => waitingForCameras(telemetry) ?? (telemetry.field ? undefined : NO_FIELD));
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
@@ -114,8 +115,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         <Drift label="Saved R" :drift="telemetry.saved.R" />
                 <SelfCalibrateStrip :session="session" />
         <MarkerSliders>
-          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
-            :min="0.05" :max="1" :neutral="0.5" :step="0.05"
+          <RangeSlider v-model="servoPercent" label="Servo gain" unit="%" :digits="0" editable
+            :min="5" :max="100" :neutral="50" :step="5"
             title="Fraction of the angular marker offset removed per detection" />
         </MarkerSliders>
       </template>

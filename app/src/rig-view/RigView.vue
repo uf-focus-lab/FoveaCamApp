@@ -95,7 +95,7 @@ function focus(part: PartId, event: FocusEvent): void {
     <canvas v-show="!flat" ref="canvas" aria-hidden="true" @pointermove="hover" @pointerleave="hovered = null" @dblclick="scene?.reset()"></canvas>
     <div v-if="flat && size" class="picture" :style="{ top: `${size.free.y}px`, height: `${size.free.height}px` }"><slot name="fallback" /></div>
     <svg class="leaders" aria-hidden="true">
-      <g v-for="{ part, from, to } in leaders" :key="part" :class="{ hot: part === hot }" :style="{ color: tone(part) }">
+      <g v-for="{ part, from, to } in leaders" :key="part" :class="{ hot: part === hot, missing: found[part] === false }" :style="{ color: tone(part) }">
         <line :x1="from.x" :y1="from.y" :x2="to.x" :y2="to.y" />
         <circle v-if="part === 'controller'" :cx="to.x" :cy="to.y" r="3" :class="{ hollow: !found[part] }" />
       </g>
@@ -134,6 +134,7 @@ canvas:active { cursor: grabbing; }
 .leaders line { stroke: currentColor; stroke-width: 1; opacity: 0.6; }
 .leaders circle { fill: currentColor; stroke: currentColor; }
 .leaders circle.hollow { fill: var(--bg-app); }
+.leaders .missing line { opacity: 0.4; stroke-dasharray: 3 3; }
 .leaders .hot line { stroke-width: 2; opacity: 1; }
 /* Four corners: no two cards meet and none leaves the view, whichever way the rig is turned. */
 .card {

@@ -6,7 +6,7 @@ Over a session the rig can develop a small, steady angular offset — the mirror
 
 ## Continuous mode
 
-Unlike extrinsic calibration there is no wizard — the app runs one continuous mode. Three camera previews (**L**, **C**, **R**) show live marker detection with green dots and a **✓ / ✗ Marker** input each. In the background a visual servo continuously aims each mirror at the center-observed marker direction *plus* the currently-saved drift, so you watch the mirrors converge on the corrected target in real time. The rig projects the target markers and a crosshair for you; three sliders in the center column set **Marker size** and **Center marker** plus the live **Servo gain** (the centering servo restarts seamlessly on change — same knob as extrinsic calibration).
+Unlike extrinsic calibration there is no wizard — the app runs one continuous mode. Three camera previews (**L**, **C**, **R**) show live marker detection with green dots and a **✓ / ✗ Marker** input each. In the background a visual servo continuously aims each mirror at the center-observed marker direction *plus* the currently-saved drift, so you watch the mirrors converge on the corrected target in real time. The rig projects the target markers and a crosshair for you; three sliders in the center column set **Marker size** and **Center marker** plus the live **Servo gain** in percent (the centering servo restarts seamlessly on change).
 
 Under the Left and Right previews are the live readouts:
 

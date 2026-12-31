@@ -10,6 +10,7 @@ import { profileMarkTitle } from "@src/components/controller-status";
 import type { Status } from "@src/ui/status";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import OfflineAnalysis from "./OfflineAnalysis.vue";
 import StepRail from "./StepRail.vue";
@@ -265,14 +266,10 @@ function exportDraft() {
 <template>
   <section class="mirror-workbench native-controls ui-controls">
     <nav class="modes" aria-label="Measurement source">
-      <UiButton :pressed="mode === 'live'" @click="mode = 'live'">Live calibration</UiButton>
-      <UiButton :pressed="mode === 'offline'" :disabled="running || !!pending" @click="mode = 'offline'">Recording and demo</UiButton>
-      <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
-        <UiButton :pressed="study === 'response'" :disabled="locked" title="10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz"
-          @click="settings.study = 'response'">Frequency response</UiButton>
-        <UiButton :pressed="study === 'quick'" :disabled="locked" title="10, 40 and 80 Hz"
-          @click="settings.study = 'quick'">Quick</UiButton>
-      </div>
+      <UiSegmented v-model="mode" label="Measurement source" :options="[{ value: 'live', label: 'Live calibration' }, { value: 'offline', label: 'Recording and demo', disabled: running || !!pending }]" />
+      <UiSegmented v-if="mode === 'live'" :model-value="study" label="Calibration study" @update:model-value="settings.study = $event ?? study" :options="[
+        { value: 'response', label: 'Frequency response', disabled: locked, title: '10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz' },
+        { value: 'quick', label: 'Quick', disabled: locked, title: '10, 40 and 80 Hz' }]" />
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
@@ -293,10 +290,8 @@ function exportDraft() {
           title="Nothing to write: the stored records stand · release the rig" @click="control('stop')">Done</UiButton>
         <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
           :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
-        <div class="eyes" role="group" aria-label="Foveas to measure">
-          <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
-            :disabled="locked" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
-        </div>
+        <UiSegmented :model-value="shown.eye ?? 'both'" label="Foveas to measure" @update:model-value="settings.eye = $event ?? 'both'"
+          :options="eyeChoices.map(({ id, label }) => ({ value: id, label, disabled: locked, title: running ? LOCKED : undefined }))" />
         <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: running ? openChoices : 0 }"
           :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
         <div class="actions">
@@ -378,10 +373,9 @@ function exportDraft() {
 <style scoped>
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
-.modes, .studies, .eyes, .actions { display: flex; align-items: center; gap: var(--sp-6); }
+.modes, .actions { display: flex; align-items: center; gap: var(--sp-6); }
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
-.studies { margin-left: var(--sp-8); border-left: 1px solid var(--border-strong); padding-left: var(--sp-12); }
-.modes { font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-12); border-bottom: 1px solid var(--border-strong); }
+.modes { gap: var(--sp-12); font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-12); border-bottom: 1px solid var(--border-strong); }
 .live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-6); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
@@ -391,7 +385,6 @@ function exportDraft() {
 .switches { display: flex; gap: var(--sp-8); }
 .field { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; color: var(--text-muted); }
 .amount { inline-size: var(--ui-number-width); }
-.eyes { gap: var(--sp-4); }
 .actions { flex: none; margin-inline-start: auto; }
 .command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font: var(--fs-label) var(--font-mono);
   font-variant-numeric: tabular-nums; }
@@ -407,6 +400,7 @@ function exportDraft() {
 .message.error { color: var(--danger-text); }
 .primary { min-width: var(--w-select); }
 .export { flex: none; }
+footer > :first-child { flex: 1; min-inline-size: 0; }
 .primary .count { margin-left: var(--sp-4); font-weight: 600; }
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
@@ -418,7 +412,7 @@ function exportDraft() {
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: var(--sp-12);
   overflow: auto; }
 .split > * { min-height: 0; }
-.records { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-6);
+footer { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-6);
   border-top: 1px solid var(--border-strong); }
 @media (max-width: 1000px) {
   /* The rows run on into each other; what only a run shows comes last. */

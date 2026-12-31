@@ -372,10 +372,10 @@ circle.active { stroke: var(--warn); stroke-width: 2; stroke-opacity: 1; }
 .readout input { min-width: var(--w-short); flex: 1; accent-color: var(--accent-bright); }
 .readout output { text-align: right; min-width: 7ch; }
 .readout output:nth-last-child(2) { min-width: 18ch; }
-.controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-8); min-height: calc(5 * var(--h-control) + 3 * var(--h-table-row) + var(--sp-8)); align-content: start; }
-.controls label { display: grid; gap: var(--sp-2); justify-items: start; color: var(--text-muted); }
-.controls label > * { width: 100%; color: var(--text-strong); }
-.controls .reverse > * { width: auto; }
+.controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-8); align-content: start; }
+.controls label { display: grid; grid-template-columns: var(--w-label) minmax(0, 1fr); align-items: center; font-size: var(--fs-label); color: var(--text-muted); }
+.controls label > * { min-width: 0; color: var(--text-strong); }
+.controls .reverse > * { justify-self: end; }
 .reference { grid-column: 1 / -1; border-top: 1px solid var(--border-strong); padding-top: var(--sp-8); }
 /* The page less the bar of modes, the toolbar and the gaps around them. */
 .analysis { min-width: 0; min-height: calc(var(--page-height) - 2 * var(--h-control) - 2 * var(--sp-6) - 4 * var(--sp-8) - 2px); display: grid; grid-template-rows: auto repeat(3, 1fr) var(--h-control);

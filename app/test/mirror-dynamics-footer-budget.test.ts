@@ -29,8 +29,11 @@ describe("Mirror Dynamics records footer", () => {
     const table = 12 + CH + 2 * axis;
     const row = px("MirrorRecords.vue", ".slot", "min-width") + "Provisional…".length * CH + 16 + 14 + 4 * CH + 4 * px("MirrorRecords.vue", ".save-row", "gap");
     const section = control + table + row + 2 * px("MirrorRecords.vue", ".records", "gap");
-    const footer = section + px("index.vue", ".records", "gap") + control;
+    const footer = section + px("index.vue", "footer", "gap") + control;
     expect(footer).toBeLessThanOrEqual(window - livePadding);
+    // The full table: twelve values of at most five characters, two marks and the same choice slot, with the save row stacked beside it.
+    const full = 12 * (5 * CH + 12) + 2 * (CH + 12) + 12 + gap + px("MirrorRecords.vue", ".choice-slot", "inline-size") + 12;
+    expect(footer - table - row + full + px("MirrorRecords.vue", ".slot", "min-width")).toBeLessThanOrEqual(window - livePadding);
     expect(footer - row - px("MirrorRecords.vue", ".records", "gap")).toBeLessThanOrEqual(800 - livePadding);
   });
 });

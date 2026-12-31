@@ -16,8 +16,7 @@ import { calibrateIntrinsic, MIN_SOLVE_SAMPLES } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
-import NavBack from "@src/components/NavBack.vue";
-import CameraRole from "@src/components/CameraRole.vue";
+import Badge from "@src/components/Badge.vue";
 import NoCameras from "@src/components/NoCameras.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
@@ -28,6 +27,8 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
 import UiRow from "@src/ui/UiRow.vue";
+import UiSegmented from "@src/ui/UiSegmented.vue";
+import { ROLE, THEME, type Role } from "@lib/camera-config";
 import type { Status } from "@src/ui/status";
 import { formatDateTime } from "@lib/format";
 import "@src/ui/native-controls.css";
@@ -69,6 +70,18 @@ const activeView = computed(() =>
   state.activeSerial ? telemetry.views[state.activeSerial] : null,
 );
 
+let opened = false;
+const roleOf = (role: string | undefined) => role as Role | undefined;
+const nameOf = ({ info: { vendor, model } }: { info: { vendor: string; model: string } }) => `${vendor} ${model}`;
+const open = (serial: string) => session.call("select", { serial });
+const METHODS = [{ value: "CHECKER", label: "Checker", title: "Calibrate with a checkerboard" }, { value: "MARKER", label: "Marker", title: "Calibrate with a marker board" }] as const;
+// The wide camera comes first: the other calibrations rest on it.
+watch(views, (list) => {
+  const first = list.find(({ role }) => role === "C") ?? list[0];
+  if (first && !opened && !state.activeSerial) void open(first.info.serial);
+  opened ||= !!first;
+}, { immediate: true });
+
 watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh", undefined); }, { immediate: true });
 onUnmounted(() => {
   if (state.activeSerial) void session.call("deselect", undefined, { expected: ["not_ready"] }); // closing the app does it too
@@ -109,41 +122,11 @@ const pendingWrites = usePendingWrites();
 
 <template>
   <NoCameras v-if="!state.activeSerial && !views.length" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
-  <div v-else-if="!state.activeSerial" class="items ui-controls native-controls">
-    <header class="head">
-      <span>Camera</span><span class="calibrate">Calibrate</span>
-      <UiButton class="refresh" variant="quiet" icon="refresh" title="Look for cameras again" aria-label="Look for cameras again" @click="session.call('refresh', undefined)" />
-    </header>
-    <section v-for="v in views" :key="v.info.serial" class="camera" :aria-label="`Camera ${v.info.serial}`">
-      <div class="who" :title="`${v.info.vendor} ${v.info.model} · serial ${v.info.serial}`">
-        <span>{{ v.info.serial }}</span>
-        <CameraRole v-if="v.role" :role="(v.role as any)" />
-      </div>
-      <dl class="facts">
-        <div class="rms" :class="rmsOf(v).state" :title="rmsOf(v).title"><dt>RMS</dt><dd>{{ v.rms == null ? "—" : `${v.rms.toFixed(3)} px` }}<StateGlyph :state="rmsOf(v).state" :title="rmsOf(v).title" :size="12" /></dd></div>
-        <div class="fov"><dt>FOV</dt><dd>{{ fovText(v) }}</dd></div>
-        <div title="Calibrated at"><dd>{{ formatDateTime(v.calibrated_at) }}</dd></div>
-      </dl>
-      <UiButton class="method" title="Calibrate with a checkerboard" @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))">Checker</UiButton>
-      <UiButton class="method" title="Calibrate with a marker board" @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))">Marker</UiButton>
-      <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
-      <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
-        title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
-        @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
-    </section>
-  </div>
-
   <div v-else class="view ui-controls native-controls">
-    <NavBack @back="session.call('deselect', undefined)">
-      <span>{{ activeView?.info.vendor }} {{ activeView?.info.model }}</span>
-      <CameraRole v-if="activeView?.role" :role="(activeView.role as any)" />
-    </NavBack>
     <div class="picture">
-      <!-- Title required: FrameView hides the whole title bar (fullscreen +
-           project icons) on a null title, leaving no projection affordance. -->
       <StreamView
         class="stream"
-        title="Preview"
+        :title="activeView ? nameOf(activeView) : 'Preview'"
         :feed="preview"
         :footnote="`Detector @ ${telemetry.detectRate.toFixed(1)} Hz`"
       >
@@ -160,7 +143,26 @@ const pendingWrites = usePendingWrites();
       </StreamView>
     </div>
     <div class="side">
+      <UiPanel title="Cameras" line>
+        <template #head>
+          <UiButton class="refresh" variant="quiet" icon="refresh" title="Look for cameras again" aria-label="Look for cameras again" @click="session.call('refresh', undefined)" />
+        </template>
+        <section v-for="v in views" :key="v.info.serial" class="camera" :class="{ active: v.info.serial === state.activeSerial }" :aria-label="`Camera ${v.info.serial}`">
+          <button type="button" class="pick" :aria-pressed="v.info.serial === state.activeSerial" :title="`${nameOf(v)} · serial ${v.info.serial}`"
+            @click="v.info.serial === state.activeSerial || open(v.info.serial)">
+            <Badge :color="v.role && THEME[roleOf(v.role)!]" :title="v.role ? ROLE[roleOf(v.role)!] : 'No role'">{{ v.role ?? "–" }}</Badge>
+            <span>{{ v.info.serial }}</span>
+            <span class="rms" :class="rmsOf(v).state" :title="rmsOf(v).title"><small>RMS</small>{{ v.rms == null ? "—" : `${v.rms.toFixed(3)} px` }}<StateGlyph :state="rmsOf(v).state" :title="rmsOf(v).title" :size="12" /></span>
+            <span class="facts"><span title="Field of view">{{ fovText(v) }}</span><span :title="`Calibrated at ${formatDateTime(v.calibrated_at)}`">{{ formatDateTime(v.calibrated_at).split(" ")[0] }}</span></span>
+          </button>
+          <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
+          <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
+            title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
+            @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
+        </section>
+      </UiPanel>
       <UiPanel line>
+        <UiRow label="Target"><UiSegmented v-model="state.method" label="Calibration target" :options="METHODS" /></UiRow>
         <template v-if="state.method === 'CHECKER'">
           <UiRow label="Pattern" title="Corners across and down">
             <UiNumberField v-model="pattern_w" label="Pattern width, corners" :min="2" :max="999" :step="1" :digits="0" />
@@ -183,8 +185,6 @@ const pendingWrites = usePendingWrites();
             <span>1 / {{ state.scale }}</span>
           </RangeSlider>
         </template>
-        <UiRow label="Calibrated"><template #value>{{ formatDateTime(activeView?.calibrated_at) }}</template></UiRow>
-        <UiRow label="FOV"><template #value>{{ fovText(activeView) }}</template></UiRow>
         <UiRow label="Last RMS" title="Error of the last solve"><template #value>{{ telemetry.lastRms != null ? `${telemetry.lastRms.toFixed(3)} px` : "—" }}</template></UiRow>
       </UiPanel>
       <UiPanel class="samples" :title="`Samples ${telemetry.recordCount}`">
@@ -213,30 +213,26 @@ const pendingWrites = usePendingWrites();
 <style scoped>
 .hidden { visibility: hidden; }
 
-.items { inline-size: fit-content; max-inline-size: 100%; box-sizing: border-box; margin-inline: auto; padding: var(--sp-8); font-variant-numeric: tabular-nums; }
-.head, .camera { display: grid; grid-template-columns: minmax(0, 1fr) var(--w-label) var(--w-label) var(--h-control); gap: 0 var(--sp-4); align-items: center; }
-.head { color: var(--text-muted); font-size: var(--fs-label); }
-.calibrate { grid-column: 2 / span 2; text-align: center; }
-.camera { padding-block: var(--sp-4); border-block-start: 1px solid var(--border); }
-.who { display: flex; align-items: center; gap: var(--sp-8); block-size: var(--h-row); }
-.facts { grid-row: 2; display: flex; gap: var(--sp-12); margin: 0; block-size: var(--h-row); padding-inline-end: var(--sp-12); white-space: nowrap; }
-.facts > div { display: flex; align-items: center; gap: var(--sp-6); inline-size: 16ch; }
-.facts > .fov { inline-size: 24ch; }
-.facts dt { color: var(--text-muted); font-size: var(--fs-label); }
-.facts dd { display: flex; align-items: center; gap: var(--sp-4); margin: 0; }
-.rms.warning dd { color: var(--warn); }
-.camera > :not(.who, .facts) { grid-row: 1 / span 2; }
+.refresh { margin-inline-start: auto; }
+.camera { display: flex; align-items: center; padding-inline-end: var(--sp-2); border-inline-start: 2px solid transparent; }
+.camera:hover { background: var(--tint-1); }
+.camera.active { border-color: var(--text-strong); background: var(--tint-2); }
+.pick { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 0 var(--sp-6); padding: var(--sp-2) var(--sp-6);
+  border: 0; background: none; color: inherit; font: inherit; text-align: start; font-variant-numeric: tabular-nums; cursor: pointer; }
+.pick:focus-visible { outline: 1px solid var(--accent-bright); }
+.rms { justify-self: end; display: flex; align-items: center; gap: var(--sp-4); }
+.rms small { color: var(--text-muted); font-size: var(--fs-label); }
+.rms.warning { color: var(--warn); }
+.facts { grid-column: 1 / -1; display: flex; justify-content: space-between; color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-row); white-space: nowrap; }
 
-/* The picture, as large as fits, and beside it the settings and the samples. */
+/* The picture, as large as fits, and beside it the cameras, the settings and the samples. */
 .view {
-  --bar: calc(var(--h-control) + 2 * var(--sp-4) + 1px); /* the back bar stands over the page */
   box-sizing: border-box;
   display: grid;
-  --stream: calc((var(--page-height) - var(--bar) - 2 * var(--sp-8) - 2 * var(--h-caption)) * 4 / 3);
+  --stream: calc((var(--page-height) - 2 * var(--sp-8) - 2 * var(--h-caption)) * 4 / 3);
   /* The side takes what the picture leaves. */
   grid-template-columns: minmax(0, calc(var(--stream) + 2 * var(--sp-8))) minmax(calc(var(--w-slider) + 2 * var(--sp-8)), 1fr);
   block-size: var(--page-height);
-  padding-block-start: var(--bar);
 }
 .picture { display: grid; place-items: start center; padding-inline: var(--sp-8); padding-block-start: var(--sp-8); }
 .stream {
@@ -244,7 +240,7 @@ const pendingWrites = usePendingWrites();
   min-inline-size: var(--w-picture-min);
   aspect-ratio: 4 / 3;
 }
-.side { --row-max: none; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
+.side { --row-max: none; --w-slider: 100%; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
 .samples { flex: 1; min-block-size: 0; }
 .records {
   flex: 1;
