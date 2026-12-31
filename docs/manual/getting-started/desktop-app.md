@@ -16,7 +16,7 @@ The Welcome window has two panes.
 
 Along the bottom is the status row:
 
-- A status dot and text. The text reads **connected — N cameras** (green dot) when cameras are found, or **no cameras** when none are detected. (There is no longer an "orchestrator down" state — the launcher does not depend on the working engine, which only exists while an app is open.)
+- A status dot and text. The text reads **connected — N cameras** (green dot) when cameras are found, or **no cameras** when none are detected. When a part of the rig is missing, a warning sign takes the place of the dot, and the text counts the cameras of the rig and names the gap: `2/3 · R`, or `3/3 · controller`. (There is no longer an "orchestrator down" state — the launcher does not depend on the working engine, which only exists while an app is open.)
 - Beside it, the serial of each connected camera that has no role of its own yet (set it in [Manage Cameras](./manage-cameras.md)).
 - When the connected cameras form a complete L / C / R triple that has a **nickname** set (in [Settings → Device config](../workflows/settings.md#nickname)), that nickname is shown at the right — a quick confirmation of which bench you're on. It updates live if you edit the nickname while Welcome is open.
 
@@ -25,6 +25,8 @@ Along the bottom is the status row:
 - **Applications** — the main working apps.
 - **Calibration** — the four calibration routines.
 - **Utilities** — **Manage Cameras** and **Settings**. (The performance **Profiler** opens from inside a running app — see its button in the [title bar](#title-bar) — because it binds to that app's live session.)
+
+An app that needs a missing part is dimmed, and pointing at it names the part; it still opens.
 
 Click any button to open that app in its own window. The Welcome window reappears automatically whenever you close the working app window and no other app is open.
 

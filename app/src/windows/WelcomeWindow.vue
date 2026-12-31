@@ -16,10 +16,14 @@ You may find the full license in project root directory.
 import { computed, ref, shallowRef, watch } from "vue";
 import { welcomeStatus } from "@lib/orchestrator/probe";
 import { rigCards } from "@lib/rig-cards";
+import { gapOf, lacking, missingParts } from "@lib/rig-needs";
+import type { AppId } from "@lib/windows";
 import { rigCameras } from "@lib/rig-status";
 import { useProbeCameras } from "../composables/useProbeCameras";
 import { useMainCopy } from "../composables/useMainCopy";
 import RigView from "../rig-view/RigView.vue";
+import StateGlyph from "../components/StateGlyph.vue";
+import UiCameraMark from "../ui/UiCameraMark.vue";
 import Store from "@lib/store";
 import { connectedTripleHash } from "@lib/calibration-data";
 import { resolveNickname } from "@lib/calibration-records";
@@ -50,9 +54,12 @@ const cameras = computed(() => probed.value ?? []);
 const probing = computed(() => probed.value !== null);
 
 const status = computed(() => welcomeStatus(cameras.value, probing.value));
-const connected = computed(() => probing.value && cameras.value.length > 0);
 const rig = useMainCopy(window.foveaBridge.onRigStatus, window.foveaBridge.getRigStatus);
 const cards = computed(() => rigCards(probed.value, rig.value));
+const missing = computed(() => missingParts(cards.value));
+const gap = computed(() => (cameras.value.length ? gapOf(missing.value) : null));
+const lack = computed<Record<string, string | null>>(() => Object.fromEntries(
+  launchableApps.map(({ id }) => [id, lacking(id as AppId, missing.value, probed.value && cameras.value.length)])));
 /** Connected, but no part of the rig until Manage Cameras gives them a role of their own. */
 const unassigned = computed(() => rigCameras(cameras.value).others);
 
@@ -110,8 +117,9 @@ function openConfig() {
         <template #fallback><img src="/FoveaCam Duo Mini.png" /></template>
       </RigView>
       <div class="status-row">
-        <span class="dot" :class="{ ok: connected }"></span>
-        <span>{{ status }}</span>
+        <span class="lamp"><StateGlyph v-if="gap" state="warning" :title="gap.title" /><span v-else class="dot" :class="{ ok: cameras.length, waiting: !probing }"></span></span>
+        <span v-if="gap" class="gap" :title="gap.title">{{ gap.found }} · <UiCameraMark v-for="role in gap.cameras" :key="role" :role="role" /><span v-if="gap.controller">controller</span></span>
+        <span v-else>{{ status }}</span>
         <span v-for="c in unassigned" :key="c.serial" class="unassigned" :title="`${c.vendor} ${c.model} · role ${c.role ?? 'not set'}`">
           <Icon :icon="faCameraAlt" /> {{ c.serial }}
         </span>
@@ -124,6 +132,8 @@ function openConfig() {
         <button
           v-for="a in applications"
           :key="a.id"
+          :class="{ lacking: lack[a.id] }"
+          :title="lack[a.id] ?? undefined"
           :style="{ '--color': a.dev ? '#f6f' : 'var(--accent-bright)' }"
           @click="open(a.id)"
         >
@@ -135,6 +145,8 @@ function openConfig() {
         <button
           v-for="a in calibration"
           :key="a.id"
+          :class="{ lacking: lack[a.id] }"
+          :title="lack[a.id] ?? undefined"
           style="--color: var(--warn)"
           @click="open(a.id)"
         >
@@ -146,6 +158,8 @@ function openConfig() {
         <button
           v-for="a in utilities"
           :key="a.id"
+          :class="{ lacking: lack[a.id] }"
+          :title="lack[a.id] ?? undefined"
           style="--color: var(--warn)"
           @click="open(a.id)"
         >
@@ -192,6 +206,8 @@ function openConfig() {
     border-top: 1px solid var(--border);
     font-size: var(--fs-label);
 
+    .lamp { display: grid; place-items: center; inline-size: 14px; block-size: var(--h-table-row); }
+    .gap { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--warn); font-variant-numeric: tabular-nums; }
     .dot {
       width: 8px;
       height: 8px;
@@ -199,6 +215,9 @@ function openConfig() {
       background: var(--danger);
       &.ok {
         background: var(--ok);
+      }
+      &.waiting {
+        background: var(--text-faint);
       }
     }
     .unassigned { font-variant-numeric: tabular-nums; }
@@ -235,8 +254,9 @@ function openConfig() {
     filter: saturate(0.6);
     cursor: pointer;
   }
+  button.lacking { opacity: .5; }
   button > :deep(svg) { inline-size: 16px; }
-  button:is(:hover, :focus-visible) { filter: none; border-color: var(--color); background: var(--tint-1); outline: none; }
+  button:is(:hover, :focus-visible) { filter: none; opacity: 1; border-color: var(--color); background: var(--tint-1); outline: none; }
   button:active { background: var(--tint-2); }
 
   .footnote {
