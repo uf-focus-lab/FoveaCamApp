@@ -6,11 +6,11 @@ defineProps<{ label: string; drift: Point2d | null }>();
 </script>
 
 <template>
-  <UiRow :label="label" aligned>
+  <UiRow :label="label">
     <template #value><span class="axis">X {{ formatAngle(drift?.x) }}</span><span class="axis">Y {{ formatAngle(drift?.y) }}</span></template>
   </UiRow>
 </template>
 
 <style scoped>
-.axis { display: inline-block; min-inline-size: 11ch; text-align: end; }
+.axis { display: inline-block; inline-size: 11ch; }
 </style>

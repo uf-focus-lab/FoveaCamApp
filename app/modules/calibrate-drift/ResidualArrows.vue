@@ -29,9 +29,9 @@ const outliers = computed(() => props.residuals.filter(r => !r.inlier));
 <style scoped>
 .residuals { pointer-events: none; fill: none; stroke-linecap: round; }
 .residuals > * { vector-effect: non-scaling-stroke; }
-.before { stroke: var(--text-dim); stroke-width: 1px; opacity: .8; }
+.before { stroke: var(--text-strong); stroke-width: 1px; opacity: .8; }
 .after { stroke-width: 2.5px; }
-.residuals > .bar { stroke: var(--text-bright); stroke-width: 1.5px; }
-.residuals > text { font-family: var(--font-mono); fill: var(--text-bright); stroke: var(--bg-canvas); stroke-width: 3px; paint-order: stroke; }
+.residuals > .bar { stroke: var(--text); stroke-width: 1.5px; }
+.residuals > text { font-family: var(--font-mono); fill: var(--text); stroke: var(--bg-canvas); stroke-width: 3px; paint-order: stroke; }
 .outlier { stroke: var(--danger-text); stroke-width: 1px; }
 </style>

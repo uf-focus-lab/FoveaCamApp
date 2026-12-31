@@ -69,7 +69,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
       <SequenceMap class="map" :box="box" :points="points" :cols="grid.cols" :rows="grid.rows" />
       <div class="line controls">
         <!-- One button for both, so that the keyboard focus stays on it. -->
-        <UiButton class="run" :class="{ active: running }" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
+        <UiButton class="run" :variant="running ? 'running' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
           :title="running ? 'Stop and keep what was measured' : blocked ?? 'Measure the drift from the scene, without markers'"
           @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
         <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
@@ -112,11 +112,10 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .parameters { display: grid; min-inline-size: 0; }
 .line { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; }
 .run { inline-size: var(--w-label); padding-inline: var(--sp-6); justify-content: start; }
-.run.active { border-color: var(--text); }
 .range { flex: 0 1 var(--w-number); min-inline-size: 0; }
 .status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; font-variant-numeric: tabular-nums; }
 .progress { inline-size: 7ch; }
-.count { inline-size: 5ch; text-align: end; color: var(--text-dim); }
+.count { inline-size: 5ch; text-align: end; color: var(--text-muted); }
 .words { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
 .status.ok .words { color: var(--ok); }
 .status.warning .words { color: var(--warn); }
@@ -126,13 +125,13 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .parameter { display: grid; grid-template-columns: 8ch minmax(0, 1fr) 6ch 5ch 4ch 12px; align-items: center; gap: var(--sp-6); }
 .label { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
 .number { text-align: end; font-variant-ligatures: none; }
-.dim { color: var(--text-dim); }
+.dim { color: var(--text-muted); }
 .lane { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; overflow: hidden; }
-.kept { color: var(--text-dim); text-decoration: line-through; }
+.kept { color: var(--text-muted); text-decoration: line-through; }
 .bar { display: block; flex: 1; min-inline-size: 0; block-size: 10px; }
 .bar > * { fill: none; vector-effect: non-scaling-stroke; }
 .axis { stroke: var(--tint-4); }
-.saved { stroke: var(--text-dim); stroke-dasharray: 2 2; }
+.saved { stroke: var(--text-strong); stroke-dasharray: 2 2; }
 .sigma { opacity: .35; }
 .sigma.ok { fill: var(--ok); }
 .sigma.warning { fill: var(--warn); }

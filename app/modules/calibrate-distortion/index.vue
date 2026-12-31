@@ -9,6 +9,7 @@ You may find the full license in project root directory.
   point-at-marker loop, live per-fovea homography previews).
 -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
 import { computed, ref } from "vue";
@@ -124,7 +125,7 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
       <div class="homographies">
         <template v-for="role in (['L', 'R'] as const)" :key="role">
           <figure v-if="telemetry.projection[role]" :title="`${ROLE[role]} homography`">
-            <figcaption :style="{ color: THEME[role] }">{{ role }}</figcaption>
+            <figcaption><UiCameraMark :role="role" /></figcaption>
             <div class="matrix"><span v-for="(value, i) in telemetry.projection[role]!.H" :key="i">{{ signed(value) }}</span></div>
           </figure>
         </template>
@@ -183,7 +184,7 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
 .settings { --w-number: var(--w-select); } /* "1000.0 mm" */
 .homographies { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-12); inline-size: 100%; margin-block-start: var(--sp-4); }
 figure { margin: 0; }
-figcaption { block-size: var(--h-row); font-size: var(--fs-label); line-height: var(--h-row); font-weight: 600; }
+figcaption { block-size: var(--h-row); }
 .matrix { display: grid; grid-template-columns: repeat(3, 8ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
-.axis { display: inline-block; min-inline-size: 12ch; text-align: end; }
+.axis { display: inline-block; inline-size: 12ch; }
 </style>

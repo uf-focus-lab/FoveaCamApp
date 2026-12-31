@@ -104,7 +104,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         </div>
       </template>
       <template v-else>
-        <div class="actions">
+        <div class="action-row">
           <UiButton :disabled="!updatable.L" :title="noMarker('L', telemetry.detection) ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
           <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
@@ -113,7 +113,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
-                <SelfCalibrateStrip :session="session" />
+        <SelfCalibrateStrip :session="session" />
         <MarkerSliders>
           <RangeSlider v-model="servoPercent" label="Servo gain" unit="%" :digits="0" editable
             :min="5" :max="100" :neutral="50" :step="5"
@@ -131,8 +131,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 </template>
 
 <style scoped>
-.stage { --under: calc(3 * var(--h-control) + 3 * var(--sp-2)); }
+.stage { --under: calc(var(--h-control) + 2 * var(--h-row) + var(--sp-2)); }
 .pad { align-self: center; inline-size: max(var(--w-picture-min), var(--pad)); }
-.actions { display: grid; position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: var(--sp-4); }
 .pending { position: absolute; inset: 0 var(--sp-4) 0 auto; }
 </style>
