@@ -10,8 +10,9 @@ const unavailable = computed(() => sessionDown.value ? "Orchestrator stopped" : 
 const isRecording = computed(
   () => current_recording.value?.active.value ?? false,
 );
-const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
-const tooltip = computed(() => isRecording.value && !sessionDown.value ? actionLabel.value : unavailable.value || actionLabel.value);
+const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Record");
+const tooltip = computed(() => isRecording.value && !sessionDown.value ? "Stop recording (Cmd/Ctrl-R)"
+  : unavailable.value || "Record video: choose where, then Start · Cmd/Ctrl-R starts at once");
 const streams = computed(() => current_recording.value?.streams);
 /** The table of the streams: a preview under the pointer, or kept open by the time's button until the recording ends. */
 const hover = ref(false);

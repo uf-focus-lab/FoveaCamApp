@@ -23,7 +23,7 @@ it("names its action in an app that records", async () => {
   current.value = { active: ref(false), streams: new Map() } as never;
   const html = await render();
   expect(html).not.toContain("disabled");
-  expect(html).toContain('title="Recording settings"');
+  expect(html).toContain('title="Record video: ');
 });
 
 it("tells how long a recording runs until ten hours in five characters", () => {

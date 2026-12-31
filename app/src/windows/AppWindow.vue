@@ -74,7 +74,7 @@ const page = ref<HTMLElement | null>(null);
 guardDeadSession(page, sessionDown);
 watch(sessionDown, (down) => { if (down) overlay.value = null; });
 const noCapture = computed(() => sessionDown.value ? "Orchestrator stopped" : current_capture.value ? current_capture.value.unavailable : "Capture is not available in this app");
-const captureTooltip = computed(() => noCapture.value || "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)");
+const captureTooltip = computed(() => noCapture.value || "Capture stills and open them to save (Cmd/Ctrl-S); save at once (Cmd/Ctrl-Shift-S)");
 
 // Spin-up progress overlay: observe the hosted session's
 // status generically. While the session reports an in-flight
