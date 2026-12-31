@@ -57,7 +57,7 @@ const refusal = computed(() => refusedFor(props.refused));
         <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b v-if="validFraction === null">—</b><b v-else>{{ validText(validFraction) }}<StateGlyph v-if="short" class="short-mark" state="warning" :size="12" :title="short" /></b></span>
         <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
         <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
-        <span v-if="ring" class="rate" title="The camera takes one frame every two orbits · exposure 1 orbit">Camera <b>{{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps</b></span>
+        <span v-if="ring" class="rate" title="The camera takes one frame every two orbits · exposure 1 orbit">Rate <b>{{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps</b></span>
         <span v-else-if="zigzag" class="rate" :title="cadenceWarning ?? undefined">Frame period <b>{{ (rasterTiming(state).periodUs / 1000).toFixed(3) }} ms</b>
           <StateGlyph class="cadence" :class="{ hidden: !cadenceWarning }" state="warning" :size="12" :title="cadenceWarning ?? undefined" /></span>
       </div>
