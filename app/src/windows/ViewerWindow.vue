@@ -2608,7 +2608,6 @@ function onPanelResizeUp(): void {
       border-top: 1px solid var(--tint-1);
       color: var(--text-faint);
       font-size: var(--fs-label);
-      text-transform: uppercase;
       letter-spacing: 0.05em;
     }
     .row {

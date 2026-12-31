@@ -686,7 +686,7 @@ watch(activeTab, (t) => {
   flex-direction: column;
   overflow: hidden;
   /* profiler panel is intentionally darker than app chrome (its own sub-theme) */
-  background: #0b0b0d;
+  background: var(--bg-chrome);
   color: var(--text-strong);
   font-family: var(--font-mono);
   box-sizing: border-box;
@@ -734,7 +734,6 @@ watch(activeTab, (t) => {
     min-width: 0;
     h2 {
       font-size: var(--fs-label);
-      text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--text-muted);
       margin: 0 0 var(--sp-6);
@@ -850,7 +849,6 @@ watch(activeTab, (t) => {
       font-size: var(--fs-label);
       font-weight: 700;
       letter-spacing: 0.03em;
-      text-transform: uppercase;
       color: var(--warn);
     }
     .banner-detail {
