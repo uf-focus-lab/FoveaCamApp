@@ -41,7 +41,8 @@ const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, 
   ladder: [key: string];
   /** What the save slot shows and what blocks its Save: the window's primary mirrors it. */
   slot: [state: RecordsSlot] }>();
-const expanded = ref(false);
+/** Every field, where the window has the height for it. */
+const expanded = ref((globalThis.innerHeight ?? 0) >= 700);
 
 const choices = computed(() => props.choices);
 const choose = (eye: LiveEye, axis: "x" | "y", choice: AxisChoice) => emit("choose", eye, axis, choice);
@@ -107,7 +108,7 @@ function cell(record: Record2 | null, axis: "x" | "y", f: Field, was: Record2 | 
 
 /** Whether `saved` describes this result's save. */
 const savedHere = computed(() => !!props.saved && !!props.result);
-const rows = computed(() => LIVE_EYES.flatMap(eye => {
+const everyRow = computed(() => LIVE_EYES.map(eye => {
   const records = props.result?.records[eye];
   const controller = records ? records.stored : props.stored?.[eye] ?? null;
   const measured = records?.measured ?? null;
@@ -116,8 +117,7 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
   // Before an answer, Verify flies the fit on a conflicting axis: the row shows that, not the stored value Save would keep.
   const flies = records?.measured && records.axes && !savedHere.value
     ? recordToVerify(records.stored && asRecord(records.stored), asRecord(records.measured), records.axes, choices.value[eye]) as unknown as Record2 : null;
-  if (!controller && !measured && !savedAs) return [];
-  return [{ eye, provisional: !!records?.provisional, axes: LIVE_AXES.map(axis => {
+  return { eye, known: !!controller || !!measured || !!savedAs, provisional: !!records?.provisional, axes: LIVE_AXES.map(axis => {
     const comparison = records?.measured ? records.axes?.[axis] ?? null : null;
     const unchanged = !!savedAs && sameAxis(savedAs, controller, axis);
     const choice = choices.value[eye]?.[axis] ?? null;
@@ -155,8 +155,9 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
         measured: fields.map(f => failed ? null : cell(measured, axis, f, null, gap(f))),
         saved: fields.map(f => cell(shown, axis, f, controller, writes ? gap(f) : null,
           controller ? "kept as stored" : f.key === "resonanceHz" || f.key === "q" ? "the nominal mirror's" : null)) } };
-  }) }];
+  }) };
 }));
+const rows = computed(() => everyRow.value.filter(({ known }) => known));
 const hasRecords = computed(() => props.result?.status !== "rejected" && LIVE_EYES.some(eye => props.result?.records[eye]?.measured));
 const changes = computed(() => LIVE_EYES.some(eye => written(eye)));
 const SIM = "Simulated run · not saved";
@@ -245,7 +246,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
           <template v-for="c in COLUMNS" :key="c.kind"><th v-for="f in fields" :key="f.key" :title="f.title" :class="{ start: f.key === 'resonanceHz' }">{{ f.label }}</th></template>
           <th /></tr>
       </thead>
-      <tbody v-for="row in rows" :key="row.eye">
+      <tbody v-for="row in everyRow" :key="row.eye">
         <tr v-for="(a, i) in row.axes" :key="a.axis" :class="{ first: i === 0, faded: a.noEvidence }">
           <th v-if="i === 0" :rowspan="2" :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
           <th class="axis">{{ a.axis.toUpperCase() }}</th>
@@ -300,6 +301,9 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
 table { border-collapse: collapse; }
 th, td { padding: 0 var(--sp-6); line-height: var(--h-table-row); text-align: right; white-space: nowrap; }
 thead th, .axis, .mark { color: var(--text-muted); font-weight: normal; }
+.full { flex: 1; inline-size: 100%; }
+@media (min-height: 700px) { .full :is(th, td) { line-height: var(--h-row); } }
+@media (min-height: 900px) { .full :is(th, td) { padding-block: var(--sp-4); line-height: var(--h-control); } }
 tr.first > * { border-top: 1px solid var(--border); }
 .group { text-align: left; border-bottom: 1px solid var(--border); }
 .start { border-left: 1px solid var(--border); }
