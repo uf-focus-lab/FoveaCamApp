@@ -8,6 +8,7 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import ResidualReadout from "@modules/mirror-link/ResidualReadout.vue";
 import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
+import { EXPOSURE_DIGITS, EXPOSURE_STEP_MS, msBounds, msOf, usOf } from "./exposure-ms";
 import { normalizeScanPhase, SCAN_HZ_RANGE, SCAN_PHASE_RANGE } from "@modules/mirror-link/scan";
 import { DEFAULT_SCAN_PROFILE } from "@modules/mirror-link/contract";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ, type TourHop } from "./contract";
@@ -66,6 +67,10 @@ function setFrequency(hz: number) {
   if (!p) return;
   if (target.value.autoSelected) target.value.frequencyOverride = hz !== defaultHz.value;
   p.scan_hz = hz;
+}
+
+function setExposure(us: number) {
+  if (target.value.program.kind === "object") target.value.program.exposureUs = us;
 }
 
 function setAmplitude(amplitude: number) {
@@ -138,9 +143,9 @@ function setWindow(i: number, percent: number) {
     <UiSegmented v-if="!rolling" wide class="program" :options="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram" />
     <ResidualReadout v-if="rolling" class="flown" spread :residual="hop?.residual" :settling="settling" :amplitude="target.program.kind !== 'object'" />
-    <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
-      :min="10" :max="100000" :digits="0"
-      :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />
+    <VisitSlider v-if="!rolling && target.program.kind === 'object'" :model-value="msOf(target.program.exposureUs)" label="Exposure"
+      v-bind="{ ...msBounds({ min: 10, max: 100_000 }), ...refused('exposureUs') }" :digits="EXPOSURE_DIGITS"
+      :step="EXPOSURE_STEP_MS" :neutral="2" unit="ms" @update:model-value="setExposure(usOf($event))" />
     <template v-else-if="scan && profile && effective">
       <div class="sweep">
         <div class="stack">

@@ -25,6 +25,7 @@ import { mirrors } from "./mirror-paths";
 import { tourRates } from "./tour-rates";
 import { steadyFields } from "@src/composables/steady";
 import { useFreshExposures } from "./fresh-exposures";
+import { EXPOSURE_DIGITS, EXPOSURE_STEP_MS, msBounds, msOf, usOf } from "./exposure-ms";
 import { assignment, isAutoMono, toggleEye, transferEye } from "./target-assignment";
 
 const props = defineProps<{
@@ -177,9 +178,8 @@ function toggleLink() {
         <div class="settings">
           <VisitSlider caption="Exposure" :empty="!definition" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
             :title="program?.kind !== 'object' ? 'Set by the scan window' : linked ? 'Both eyes share one exposure' : eye + ' exposure'"
-            :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
-            :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
-            :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
+            :model-value="msOf(exposure(eye))" v-bind="msBounds({ min: program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0, max: Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse) })"
+            :digits="EXPOSURE_DIGITS" :step="EXPOSURE_STEP_MS" unit="ms" @update:model-value="setExposure(eye, usOf($event))" />
           <div class="gain">
             <VisitSlider caption="Gain" :empty="!definition" :label="eye + ' gain'"
               title="Every target uses the lowest active physical gain for this eye. The remaining gain is applied to the preview."
