@@ -50,6 +50,7 @@
 
     /* ---- Lanes of a UiRow ------------------------------------------------ */
     --w-label: 80px;     /* 12 characters */
+    --w-label-long: 112px; /* a group with a label of up to 17 characters takes it as its --w-label */
     --w-select: 100px;   /* who sets the value */
     --w-choice: 112px;
     --w-number: 64px;

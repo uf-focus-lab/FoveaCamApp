@@ -1401,7 +1401,7 @@ const statusR = computed(() => ringStatus("R"));
 .dof-value { display: inline-block; min-inline-size: 11ch; text-align: end; font-variant-numeric: tabular-nums; }
 
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
-.display-eye { display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
+.display-eye { --w-label: var(--w-label-long); display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
 h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
 .display-eye:first-child { grid-column: 1; }
 .display-eye:nth-child(2) { grid-column: 3; }

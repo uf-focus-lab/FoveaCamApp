@@ -24,8 +24,8 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
   block-size: var(--h-control);
 }
 .ui-row--readout:not(.ui-row--aligned) { block-size: var(--readout-row, var(--h-row)); }
-/* In a column of controls its digits end where those inside a slider do. */
-.ui-row--aligned { padding-inline-end: var(--sp-6); }
+/* Its digits stand in one column, which ends with the control lane of the rows beside it. */
+.ui-row--aligned { max-inline-size: calc(var(--w-label) + var(--sp-4) + var(--w-choice)); padding-inline-end: var(--sp-6); }
 .ui-row--aligned .ui-row-value { margin-inline-start: auto; }
 .ui-row-label {
   flex: none;
