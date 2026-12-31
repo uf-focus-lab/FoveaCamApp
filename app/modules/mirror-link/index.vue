@@ -74,10 +74,12 @@ import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
+import ScanShape from "./ScanShape.vue";
+import { CHECKER_PSF_ASPECT } from "./CheckerIntensityPanel.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import { residualTitle } from "./residual";
 import { failedCameras, flightTitle, scanRows, shortWindows } from "./scan-status";
-import { scanMaxHz } from "./scan-controls";
+import { SCAN_PATTERNS, scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
@@ -100,12 +102,7 @@ const geometry = steadyFields(() => telemetry);
 const eyes = ["L", "R"] as const;
 type Eye = typeof eyes[number];
 let lastScanEye: Eye = "L";
-const patterns = [
-  { value: "ellipse", label: "Ring" },
-  { value: "zigzag", label: "Snake", title: "Rows across the target; no decoder reads it" },
-  { value: "sawtooth", label: "Sawtooth" },
-] as const;
-const patternLabel = (mode: ScanMode) => patterns.find(option => option.value === mode)?.label ?? "Scan";
+const patternLabel = (mode: ScanMode) => SCAN_PATTERNS.find(option => option.value === mode)?.label ?? "Scan";
 const voltRange = useMirrorVoltRange();
 
 // The L/R views bind the session's scan pipes (alternating difference or
@@ -170,8 +167,10 @@ const vergencePanel = ref<HTMLElement | null>(null);
 const vergencePanelHeight = ref(0);
 const vergenceOpen = ref(false);
 const vergenceSettingsButton = ref<InstanceType<typeof UiButton> | null>(null);
-/** What the drawer and the vergence settings over it take from the page. */
-const taken = computed(() => drawer_height.value + (vergenceOpen.value ? vergencePanelHeight.value : 0));
+/** The place of the vergence settings in an open drawer, where they stand for its other page. */
+const vergencePage = ref<HTMLElement | null>(null);
+/** What the drawer, or the vergence settings alone, take from the page. */
+const taken = computed(() => drawer_height.value + (vergenceOpen.value && !vergencePage.value ? vergencePanelHeight.value : 0));
 const vergencePanelSize = new ResizeObserver(() => { vergencePanelHeight.value = vergencePanel.value?.offsetHeight ?? 0; });
 watch(vergencePanel, (panel) => { vergencePanelSize.disconnect(); if (panel) vergencePanelSize.observe(panel); });
 onUnmounted(() => vergencePanelSize.disconnect());
@@ -246,7 +245,7 @@ const frameHover = ref<Record<Eye, CheckerPoint | null>>({ L: null, R: null });
 watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
-const checkerPsfVisible = computed(() => drawer_height.value > 0 && eyes.some(side => decoderKind(side) === "checker"));
+const checkerPsfVisible = computed(() => drawer_height.value > 0 && !vergenceOpen.value && eyes.some(side => decoderKind(side) === "checker"));
 watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
   if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
@@ -1005,9 +1004,9 @@ const statusR = computed(() => ringStatus("R"));
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
-            <span class="status-text">Vergence: {{ vergenceStatus.text }}</span>
+            <span class="status-text">{{ vergenceStatus.text }}</span>
             <StateGlyph :class="{ hidden: !isMarked(vergenceStatus.tone) }" :state="vergenceStatus.tone === 'fault' ? 'fault' : 'warning'" :title="vergenceStatus.title" />
-            <StateGlyph :class="{ hidden: !repeating }" :state="REPEATING.state" :icon="REPEATING.icon" :title="REPEATING.title" />
+            <StateGlyph class="repeating" :class="{ hidden: !repeating }" :state="REPEATING.state" :icon="REPEATING.icon" :title="REPEATING.title" />
           </div>
         </div>
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
@@ -1017,19 +1016,34 @@ const statusR = computed(() => ringStatus("R"));
               <span>{{ gain.name }}</span>
               <span>{{ gain.readout }}</span>
             </RangeSlider>
-            <UiRow label="Invert brightness" :title="waiting">
-              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!!waiting" :title="waiting ?? `${side} invert brightness`"
-                @update:model-value="patchDisplay(side, { output_invert: $event })" />
-            </UiRow>
-            <UiRow label="Rectify" :title="rectifyTitle(side)">
-              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :disabled="!telemetry.ready" :title="rectifyTitle(side)"
-                @update:model-value="patchDisplay(side, { rectify: $event })" />
-            </UiRow>
+            <div class="display-toggles">
+              <UiRow inline label="Invert" :title="waiting ?? `${side} invert brightness`">
+                <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!!waiting" :title="waiting ?? `${side} invert brightness`"
+                  @update:model-value="patchDisplay(side, { output_invert: $event })" />
+              </UiRow>
+              <UiRow inline label="Rectify" :title="rectifyTitle(side)">
+                <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :disabled="!telemetry.ready" :title="rectifyTitle(side)"
+                  @update:model-value="patchDisplay(side, { rectify: $event })" />
+              </UiRow>
+            </div>
           </div>
           <div class="display-divider" :title="waiting">
             <UiButton class="join-profiles" :pressed="state.display_synced" :icon="state.display_synced ? 'link' : 'unlink'"
               :title="waiting ?? (state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye')"
               aria-label="Link gain and display controls" :disabled="!telemetry.ready" @click="toggleDisplaySync" />
+          </div>
+        </div>
+        <div class="scan-controls ui-controls native-controls" aria-label="Scan controls">
+          <ScanShape v-for="side in eyes" :key="side" class="scan-eye" :eye="side" :state="profiles[side]" :waiting="waiting"
+            :refused="geometry.scan_refused[side]"
+            :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
+            :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
+            :max-hz="scanControlLimit(side)" :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'"
+            @patch="patchScanProfile(side, $event)" @reset-amplitude="resetZigzagAmplitude(side, $event)" />
+          <div class="display-divider" :title="waiting">
+            <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
+              :title="waiting ?? (state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye')"
+              aria-label="Link scan controls" :disabled="!telemetry.ready" @click="toggleScanSync" />
           </div>
         </div>
       </div>
@@ -1065,188 +1079,189 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </div>
   <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
-    <div class="drawer-fill control-grid ui-controls native-controls">
-      <UiPanel v-if="!hasZigzag('L')" class="decoder-column" title="L Decoder" aria-label="L decoder">
-        <template #head>
-          <UiSegmented class="actions" allow-empty label="L decoder" :options="decoderOptions"
-            :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
-        </template>
-        <UiRow v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse'"
-          label="Signal" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
-          <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
-            label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
-        </UiRow>
-        <UiRow v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode === 'ellipse'"
-          label="Ring View" :title="RING_VIEW_TITLE">
-          <UiSegmented :model-value="decoderViewL" :options="RING_VIEW_OPTIONS" label="L ring view"
-            @update:model-value="$event && (decoderViewL = $event)" />
-        </UiRow>
-        <DecoderView v-if="decoderKind('L') === 'pixels'"
-          :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
-          v-model:show-sample-grid="sampleGridL" :sample-grid-label="eyeMode('L') !== 'ellipse' ? 'Left sample grid' : undefined"
-          :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
-          @hover="matrixHover.L = $event"
-          @inspect="(cell, event) => inspectDecoder('L', cell, event)" />
-        <RingHistogram v-if="decoderKind('L') === 'pixels' && decoderViewL !== 'off' && eyeMode('L') === 'ellipse'" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
-        <DecoderPsfPanel v-if="decoderKind('L') === 'checker'" :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
-          :empty-reason="checkerReason('L')" />
-        <CheckerCaptureControls v-if="decoderKind('L') === 'checker'" eye="L" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
-          :model-value="checkerCounts.L.value" :armed="state.checker_capture.L.armed"
-          :progress="telemetry.checker_collecting.L"
-          @update:model-value="checkerCounts.L.value = $event"
-          @update:armed="patchCheckerCapture('L', { armed: $event })" />
-      </UiPanel>
-      <UiPanel class="pattern-section" aria-label="Scan controls">
-        <div class="scan-profiles">
-          <div v-for="side in eyes" :key="side" class="scan-profile" :class="{ snake: hasZigzag(side) }">
-            <UiRow :label="side === 'L' ? 'Left' : 'Right'">
-              <UiSegmented :label="`${side} scan pattern`" :options="patterns"
-                :model-value="profiles[side].scan_mode"
-                @update:model-value="$event && patchScanProfile(side, { scan_mode: $event })" />
-            </UiRow>
-            <ScanPatternPane :waiting="waiting" :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
+    <div class="drawer-fill drawer-page">
+      <div v-show="vergenceOpen" ref="vergencePage" />
+      <div v-show="!vergenceOpen" class="control-grid">
+        <UiPanel v-if="!hasZigzag('L')" class="decoder-column" aria-label="L decoder">
+          <UiRow inline label="L decoder">
+            <UiSegmented allow-empty label="L decoder" :options="decoderOptions"
+              :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
+          </UiRow>
+          <template v-if="decoderKind('L') === 'pixels'">
+            <UiSegmented v-if="state.scan_profiles.L.scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
+              :model-value="decoderViewL" :options="RING_VIEW_OPTIONS" label="L ring view"
+              @update:model-value="$event && (decoderViewL = $event)" />
+            <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+              <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
+                label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
+              <UiButton icon="grid" aria-label="Left sample grid" title="Left sample grid" :pressed="sampleGridL" @click="sampleGridL = !sampleGridL" />
+            </div>
+            <RingHistogram v-if="decoderViewL !== 'off' && eyeMode('L') === 'ellipse'" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
+            <DecoderView v-else class="decoder-view" fill
+              :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
+              :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
+              @hover="matrixHover.L = $event"
+              @inspect="(cell, event) => inspectDecoder('L', cell, event)" />
+          </template>
+          <div v-if="decoderKind('L') === 'checker'" class="decoder-view">
+            <div class="checker">
+              <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+                <DecoderPsfPanel :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
+                  :empty-reason="checkerReason('L')" />
+              </div>
+              <CheckerCaptureControls eye="L" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
+                :model-value="checkerCounts.L.value" :armed="state.checker_capture.L.armed"
+                :progress="telemetry.checker_collecting.L"
+                @update:model-value="checkerCounts.L.value = $event"
+                @update:armed="patchCheckerCapture('L', { armed: $event })" />
+            </div>
+          </div>
+        </UiPanel>
+        <UiPanel class="pattern-section" aria-label="Scan timing">
+          <div class="scan-profiles">
+            <ScanPatternPane v-for="side in eyes" :key="side" class="scan-profile" :class="{ snake: hasZigzag(side) }"
+              :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
               :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
-              :refused="geometry.scan_refused[side]"
-              :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
-              :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
-              :max-hz="scanControlLimit(side)"
-              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)"
-              @reset-amplitude="resetZigzagAmplitude(side, $event)" />
+              :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
+              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
           </div>
-          <div class="scan-divider" :title="waiting">
-            <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
-              :title="waiting ?? (state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye')"
-              aria-label="Link scan controls" :disabled="!telemetry.ready" @click="toggleScanSync" />
+        </UiPanel>
+        <UiPanel v-if="!hasZigzag('R')" class="decoder-column" aria-label="R decoder">
+          <UiRow inline label="R decoder">
+            <UiSegmented allow-empty label="R decoder" :options="decoderOptions"
+              :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
+          </UiRow>
+          <template v-if="decoderKind('R') === 'pixels'">
+            <UiSegmented v-if="state.scan_profiles.R.scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
+              :model-value="decoderViewR" :options="RING_VIEW_OPTIONS" label="R ring view"
+              @update:model-value="$event && (decoderViewR = $event)" />
+            <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+              <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
+                label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
+              <UiButton icon="grid" aria-label="Right sample grid" title="Right sample grid" :pressed="sampleGridR" @click="sampleGridR = !sampleGridR" />
+            </div>
+            <RingHistogram v-if="decoderViewR !== 'off' && eyeMode('R') === 'ellipse'" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
+            <DecoderView v-else class="decoder-view" fill
+              :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
+              :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
+              @hover="matrixHover.R = $event"
+              @inspect="(cell, event) => inspectDecoder('R', cell, event)" />
+          </template>
+          <div v-if="decoderKind('R') === 'checker'" class="decoder-view">
+            <div class="checker">
+              <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+                <DecoderPsfPanel :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
+                  :empty-reason="checkerReason('R')" />
+              </div>
+              <CheckerCaptureControls eye="R" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
+                :model-value="checkerCounts.R.value" :armed="state.checker_capture.R.armed"
+                :progress="telemetry.checker_collecting.R"
+                @update:model-value="checkerCounts.R.value = $event"
+                @update:armed="patchCheckerCapture('R', { armed: $event })" />
+            </div>
           </div>
-        </div>
-      </UiPanel>
-      <UiPanel v-if="!hasZigzag('R')" class="decoder-column" title="R Decoder" aria-label="R decoder">
-        <template #head>
-          <UiSegmented class="actions" allow-empty label="R decoder" :options="decoderOptions"
-            :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
-        </template>
-        <UiRow v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse'"
-          label="Signal" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
-          <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
-            label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
-        </UiRow>
-        <UiRow v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode === 'ellipse'"
-          label="Ring View" :title="RING_VIEW_TITLE">
-          <UiSegmented :model-value="decoderViewR" :options="RING_VIEW_OPTIONS" label="R ring view"
-            @update:model-value="$event && (decoderViewR = $event)" />
-        </UiRow>
-        <DecoderView v-if="decoderKind('R') === 'pixels'"
-          :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
-          v-model:show-sample-grid="sampleGridR" :sample-grid-label="eyeMode('R') !== 'ellipse' ? 'Right sample grid' : undefined"
-          :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
-          @hover="matrixHover.R = $event"
-          @inspect="(cell, event) => inspectDecoder('R', cell, event)" />
-        <RingHistogram v-if="decoderKind('R') === 'pixels' && decoderViewR !== 'off' && eyeMode('R') === 'ellipse'" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
-        <DecoderPsfPanel v-if="decoderKind('R') === 'checker'" :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
-          :empty-reason="checkerReason('R')" />
-        <CheckerCaptureControls v-if="decoderKind('R') === 'checker'" eye="R" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
-          :model-value="checkerCounts.R.value" :armed="state.checker_capture.R.armed"
-          :progress="telemetry.checker_collecting.R"
-          @update:model-value="checkerCounts.R.value = $event"
-          @update:armed="patchCheckerCapture('R', { armed: $event })" />
-      </UiPanel>
+        </UiPanel>
+      </div>
     </div>
   </Drawer>
-  <section v-if="vergenceOpen" ref="vergencePanel" class="vergence-panel ui-controls native-controls" aria-label="Auto Vergence settings"
-    :class="{ alone: !drawer_height }" :style="{ insetBlockEnd: drawer_height + 'px' }">
-    <UiPanel title="Alignment">
-      <div class="dofs" @pointerdown="holdDof">
+  <Teleport :to="vergencePage" :disabled="!vergencePage">
+    <section v-if="vergenceOpen" ref="vergencePanel" class="vergence-panel ui-controls native-controls" aria-label="Auto Vergence settings"
+      :class="{ band: !vergencePage }">
+      <UiPanel title="Alignment">
+        <div class="dofs" @pointerdown="holdDof">
+          <RangeSlider
+            v-model="verge" tick-marks="both" aria-label="Verge Distance"
+            :title="dofTitle('Convergence depth · far end is ∞')"
+            :min="vergeLimit"
+            :max="0"
+            :neutral="0"
+            :step="0.01"
+            :color="dofSliderColor"
+          >
+            <span>Verge Distance</span>
+            <span>
+              <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
+              <span class="dof-value">{{ distance !== Infinity ? `${(distance / 1000).toFixed(4)}m` : "∞" }}</span>
+            </span>
+          </RangeSlider>
+          <RangeSlider
+            v-model="shift" tick-marks="both" aria-label="Vertical Shift"
+            :title="dofTitle('Raises the left eye, lowers the right')"
+            :min="SHIFT_RANGE_DEG.min"
+            :max="SHIFT_RANGE_DEG.max"
+            :neutral="0"
+            :step="0.01"
+            :color="dofSliderColor"
+          >
+            <span>Vertical Shift</span>
+            <span>
+              <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
+              <span class="dof-value">{{ plusSign(shift.toFixed(2)) }}&deg;</span>
+            </span>
+          </RangeSlider>
+        </div>
+      </UiPanel>
+      <UiPanel title="Auto Vergence">
         <RangeSlider
-          v-model="verge" tick-marks="both" aria-label="Verge Distance"
-          :title="dofTitle('Convergence depth · far end is ∞')"
-          :min="vergeLimit"
-          :max="0"
-          :neutral="0"
-          :step="0.01"
-          :color="dofSliderColor"
+          v-model="state.auto_vergence_timeout_s" tick-marks="both"
+          title="Maximum time for Auto Vergence started by releasing a target drag. Applies to the next release; the current deadline stays fixed. The mirrors hold their final alignment when time expires. The Auto Vergence button runs continuously until stopped."
+          aria-label="Auto Vergence Timeout"
+          :aria-valuetext="`${state.auto_vergence_timeout_s.toFixed(1)} seconds`"
+          :min="AUTO_VERGENCE_TIMEOUT_RANGE.min"
+          :max="AUTO_VERGENCE_TIMEOUT_RANGE.max"
+          :neutral="DEFAULT_AUTO_VERGENCE_TIMEOUT_S"
+          :step="0.1"
         >
-          <span>Verge Distance</span>
-          <span>
-            <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
-            <span class="dof-value">{{ distance !== Infinity ? `${(distance / 1000).toFixed(4)}m` : "∞" }}</span>
-          </span>
+          <span>Timeout</span>
+          <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
+        </RangeSlider>
+      </UiPanel>
+      <UiPanel class="gains" title="Gains" hint="How fast each quantity closes its error">
+        <template #head>
+          <UiButton class="actions" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
+          <UiButton class="close" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
+        </template>
+        <RangeSlider
+          v-for="g in GAINS"
+          :key="g.key"
+          :model-value="state.tuning[g.key]"
+          @update:model-value="setTuning(g.key, $event)"
+          tick-marks="major" :aria-label="`${g.label} gain`"
+          :title="g.title"
+          :min="g.range[0]"
+          :max="g.range[1]"
+          :neutral="DEFAULT_VERGENCE_TUNING[g.key]"
+          :step="g.step"
+        >
+          <span>{{ g.label }}</span>
+          <span>{{ state.tuning[g.key].toFixed(2) }}</span>
         </RangeSlider>
         <RangeSlider
-          v-model="shift" tick-marks="both" aria-label="Vertical Shift"
-          :title="dofTitle('Raises the left eye, lowers the right')"
-          :min="SHIFT_RANGE_DEG.min"
-          :max="SHIFT_RANGE_DEG.max"
-          :neutral="0"
+          v-model="minScore" tick-marks="both" aria-label="Min Match Score"
+          title="Minimum match confidence the loop will steer on — below it the mirrors hold."
+          :min="0"
+          :max="1"
+          :neutral="DEFAULT_VERGENCE_TUNING.min_score"
           :step="0.01"
-          :color="dofSliderColor"
         >
-          <span>Vertical Shift</span>
-          <span>
-            <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
-            <span class="dof-value">{{ plusSign(shift.toFixed(2)) }}&deg;</span>
-          </span>
+          <span>Min Match Score</span>
+          <span>{{ minScore.toFixed(2) }}</span>
         </RangeSlider>
-      </div>
-    </UiPanel>
-    <UiPanel title="Auto Vergence">
-      <RangeSlider
-        v-model="state.auto_vergence_timeout_s" tick-marks="both"
-        title="Maximum time for Auto Vergence started by releasing a target drag. Applies to the next release; the current deadline stays fixed. The mirrors hold their final alignment when time expires. The Auto Vergence button runs continuously until stopped."
-        aria-label="Auto Vergence Timeout"
-        :aria-valuetext="`${state.auto_vergence_timeout_s.toFixed(1)} seconds`"
-        :min="AUTO_VERGENCE_TIMEOUT_RANGE.min"
-        :max="AUTO_VERGENCE_TIMEOUT_RANGE.max"
-        :neutral="DEFAULT_AUTO_VERGENCE_TIMEOUT_S"
-        :step="0.1"
-      >
-        <span>Timeout</span>
-        <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
-      </RangeSlider>
-    </UiPanel>
-    <UiPanel class="gains" title="Gains" hint="How fast each quantity closes its error">
-      <template #head>
-        <UiButton class="actions" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
-        <UiButton class="close" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
-      </template>
-      <RangeSlider
-        v-for="g in GAINS"
-        :key="g.key"
-        :model-value="state.tuning[g.key]"
-        @update:model-value="setTuning(g.key, $event)"
-        tick-marks="major" :aria-label="`${g.label} gain`"
-        :title="g.title"
-        :min="g.range[0]"
-        :max="g.range[1]"
-        :neutral="DEFAULT_VERGENCE_TUNING[g.key]"
-        :step="g.step"
-      >
-        <span>{{ g.label }}</span>
-        <span>{{ state.tuning[g.key].toFixed(2) }}</span>
-      </RangeSlider>
-      <RangeSlider
-        v-model="minScore" tick-marks="both" aria-label="Min Match Score"
-        title="Minimum match confidence the loop will steer on — below it the mirrors hold."
-        :min="0"
-        :max="1"
-        :neutral="DEFAULT_VERGENCE_TUNING.min_score"
-        :step="0.01"
-      >
-        <span>Min Match Score</span>
-        <span>{{ minScore.toFixed(2) }}</span>
-      </RangeSlider>
-    </UiPanel>
-  </section>
+      </UiPanel>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped lang="scss">
 // Three columns: a picture above, and below it an eye's pad or, in the middle, the actions.
 .mirror-workspace {
-  // The actions over two status lines; the name of an eye, its two gains and two toggles.
-  --controls: calc(var(--h-control) + 2 * var(--h-table-row) + 2 * var(--sp-4) + var(--h-table-row) + 4 * (var(--sp-2) + var(--h-control)));
+  // The actions over two status lines; the name of an eye, its two gains and its toggles; the four rows of its scan.
+  --controls: calc(3 * var(--h-table-row) + 8 * var(--h-control) + 6 * var(--sp-2) + 2 * var(--sp-4) + var(--sp-8));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
   --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
-  --pad: min(var(--tile), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
+  // The pads leave two sliders room between them.
+  --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 3 * var(--sp-8), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
   --wide: max(var(--tile), var(--w-slider) + var(--w-slider-min));
   --gutter: max(var(--sp-8), min((var(--wide) + var(--pad) + 2 * var(--sp-8) - 2 * var(--tile)) / 2, (100vw - 2 * var(--sp-8) - 3 * var(--tile)) / 2));
@@ -1294,7 +1309,7 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 // Each action over its own status, which keeps two lines so that live text moves nothing.
-.scan-row, .display-controls {
+.scan-row, .display-controls, .scan-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--h-control) minmax(0, 1fr);
   gap: var(--sp-4);
@@ -1315,6 +1330,7 @@ const statusR = computed(() => ringStatus("R"));
     gap: var(--sp-4);
     // First, where no change of the text moves it.
     > .state-glyph { order: -1; }
+    > .repeating { order: 1; margin-inline-start: auto; }
     .hidden { visibility: hidden; }
   }
   // Two lines, then a second column; the failure title belongs to its camera alone.
@@ -1403,49 +1419,57 @@ const statusR = computed(() => ringStatus("R"));
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
 .display-eye { display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
 h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
-.display-eye:first-child { grid-column: 1; }
-.display-eye:nth-child(2) { grid-column: 3; }
-.display-divider, .scan-divider { grid-column: 2; grid-row: 1; position: relative; display: grid; justify-items: center; }
-.display-divider { align-items: center; }
-.display-divider::before, .scan-divider::before { content: ""; position: absolute; inset-block: 0; border-inline-start: 1px dashed var(--border); }
+.display-toggles { display: flex; justify-content: space-between; gap: var(--sp-4); > * { flex: none; } }
+.scan-controls { margin-block-start: var(--sp-4); }
+:is(.display-eye, .scan-eye):first-child { grid-column: 1; }
+:is(.display-eye, .scan-eye):nth-child(2) { grid-column: 3; }
+.display-divider { grid-column: 2; grid-row: 1; position: relative; display: grid; place-items: center; }
+.display-divider::before { content: ""; position: absolute; inset-block: 0; border-inline-start: 1px dashed var(--border); }
 .join-profiles { z-index: 1; }
 
-// The drawer: a decoder an eye, and the scans between them.
-.control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
-.decoder-column { flex: 0 0 216px; }
-.pattern-section { flex: 1 1 0; }
-.scan-profiles { display: flex; gap: var(--sp-4); }
-.scan-profile {
-  flex: 1 1 0;
-  display: grid;
-  align-content: start;
-  gap: var(--sp-4);
-  min-inline-size: 0;
-  // Room for two sliders beside the scope.
-  &.snake { flex-basis: min(var(--w-side) + var(--w-slider), 56%); flex-grow: .4; }
+// The drawer: a decoder an eye, and the scans between them. One height whatever the waveform, the
+// decoder and the page: what its fullest part needs, and more of a window that has it to spare.
+.drawer-page {
+  block-size: calc(clamp(5 * var(--h-control) + var(--sp-12), 41vh - 8 * var(--h-control), 9 * var(--h-control)) + 2 * var(--sp-8));
+  > * { block-size: 100%; }
 }
-.scan-profile:first-child { order: -1; }
-.scan-profile:nth-child(2) { order: 1; }
-.scan-divider { flex: none; }
-.actions { margin-inline-start: auto; }
-@media (max-width: 1000px) {
-  .control-grid { flex-wrap: wrap; }
-  .pattern-section { flex-basis: 100%; order: -1; }
-  .decoder-column { flex: 1; }
+.control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
+.decoder-column { flex: 0 0 224px; }
+.signal-row { display: flex; justify-content: space-between; }
+.decoder-view { flex: 1; min-block-size: 0; }
+.checker {
+  display: flex;
+  gap: var(--sp-8);
+  block-size: 100%;
+  .psf { flex: none; block-size: 100%; max-inline-size: calc(100% - 14ch); }
+  > :last-child { flex: 1; align-content: start; }
+  @media (min-height: 900px) {
+    flex-direction: column;
+    gap: var(--sp-4);
+    .psf { flex: 1; block-size: auto; min-block-size: 0; max-inline-size: 100%; align-self: center; }
+    > :last-child { flex: none; }
+  }
+}
+.pattern-section { flex: 1 1 0; }
+.scan-profiles { flex: 1; display: flex; min-block-size: 0; gap: var(--sp-8); }
+.scan-profile {
+  flex: 1 1 auto;
+  & + & { border-inline-start: 1px dashed var(--border); padding-inline-start: var(--sp-8); }
 }
 
 .dofs { display: grid; gap: var(--sp-2); }
-// A band over the drawer: the page gives it its height, so that it covers nothing.
+// The other page of the drawer; while that is closed a band, which the page gives its height.
 .vergence-panel {
-  position: fixed;
-  inset: auto 0 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
-  // Under it, the handle of a closed drawer.
-  &.alone::after { content: ""; grid-column: 1 / -1; block-size: var(--h-caption); }
-  border-block-start: 1px solid var(--border);
-  background: var(--bg-chrome);
-  > * { padding-block: var(--sp-6); }
+  &.band {
+    position: fixed;
+    inset: auto 0 0;
+    border-block-start: 1px solid var(--border);
+    background: var(--bg-chrome);
+    // Under it, the handle of a closed drawer.
+    &::after { content: ""; grid-column: 1 / -1; block-size: var(--h-caption); }
+  }
   > * + * { border-inline-start: 1px solid var(--border); }
   > .gains {
     display: grid;

@@ -1,8 +1,24 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { rasterTiming } from './raster-timing';
-import type { ScanProfile } from './contract';
+import { refusedTitle } from '@lib/motion-status';
+import type { ScanProfile, ScanRefusal } from './contract';
 import { normalizeScanHz, SCAN_HZ_DIGITS, SCAN_HZ_RANGE, sweepUs, ZIGZAG_MAX_BATCHES } from './scan';
 import type { ScopePatch } from './scope-interaction';
+
+export const SCAN_PATTERNS = [
+  { value: 'ellipse', label: 'Ring' },
+  { value: 'zigzag', label: 'Snake', title: 'Rows across the target; no decoder reads it' },
+  { value: 'sawtooth', label: 'Sawtooth' },
+] as const;
+
+/** Tooltip of a planner refusal, or only of one that names this key. */
+export const refusedFor = (refused?: ScanRefusal | null, key?: string): string | null =>
+  refused && (!key || refused.keys.includes(key)) ? refusedTitle(refused.fault, refused.detail) : null;
+/** What a refused control carries, else its own tooltip. */
+export function refusedAttrs(refused: ScanRefusal | null | undefined, key: string, title?: string) {
+  const refusal = refusedFor(refused, key);
+  return refusal ? { class: 'ui-refused', title: refusal, 'aria-invalid': true } : { title };
+}
 
 const FALLBACK_SCAN_MAX_HZ = 100;
 const HZ_SCALE = 10 ** SCAN_HZ_DIGITS;
