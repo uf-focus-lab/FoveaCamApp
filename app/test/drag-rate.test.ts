@@ -12,7 +12,7 @@ let frames: Map<number, () => void>;
 function node(tag: string): Node {
   const self: Node = {
     tag, children: [], parent: null, props: {}, isConnected: true, clientWidth: 100, ownerDocument: { activeElement: null },
-    getBoundingClientRect: () => box, contains: () => true, focus() {}, blur() {},
+    getBoundingClientRect: () => box, contains: () => true, matches: () => true, focus() {}, blur() {},
     setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false,
   };
   return markRaw(self);
