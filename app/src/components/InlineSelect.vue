@@ -35,6 +35,7 @@ function open(e: MouseEvent) {
 <style scoped lang="scss">
 .inline-select {
   display: inline-flex;
+  min-inline-size: 0; // its widest option gives way to the marks beside it
   align-items: center;
   cursor: pointer;
   padding: 0 var(--sp-4);
@@ -70,6 +71,7 @@ function open(e: MouseEvent) {
     text-align: left;
     // Sized to the selected option's text so it reads as inline text.
     width: auto;
+    min-inline-size: 0;
   }
 }
 </style>

@@ -19,7 +19,7 @@ const shown = computed(() => captionValues(values.value));
 
 <style scoped>
 .camera-readout {
-  flex: 0 1000000 auto;
+  flex: 0 1000000000000 auto;
   min-inline-size: 0;
   block-size: var(--h-caption);
   overflow: hidden;
@@ -36,10 +36,12 @@ const shown = computed(() => captionValues(values.value));
   line-height: var(--h-caption);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
+  pointer-events: none;
 }
 /* Holds the first line, so that a value wider than the room wraps out of sight. */
 .camera-readout::before { content: ""; block-size: var(--h-caption); }
-.camera-readout > span { flex: none; }
+/* Pressed on its text only, not on the room beside it. */
+.camera-readout > span { flex: none; pointer-events: auto; }
 .camera-readout > span + span::before { content: "·"; margin-inline: var(--sp-4); }
 .camera-readout:hover { color: var(--text); }
 </style>

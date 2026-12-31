@@ -267,7 +267,7 @@ async function snapshotDisplayedFrame(): Promise<PreviewCaptureFrame | null> {
   return frame?.channels === 4 ? snapshotPreviewFrame(frame) : null;
 }
 
-defineExpose({ snapshotDisplayedFrame });
+defineExpose({ snapshotDisplayedFrame, openMenu: () => openMenu() });
 
 const style = computed<StyleValue>(() => {
   const ret: StyleValue = {
@@ -465,16 +465,17 @@ function mouseEdge(point: FramePointer | null) {
     gap: var(--sp-4);
     white-space: nowrap;
 
-    // Gives way to the status beside it.
+    // What gives way, each only once the one before it is gone: the values in force (CameraReadout), Fullscreen,
+    // the name, the status beside it.
     .title-text {
-      flex: 0 1000 auto;
+      flex: 0 1 auto;
       min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
     .title-slot {
-      flex: 1 1 auto;
+      flex: 1 .001 auto;
       display: flex;
       align-items: center;
       min-width: 0;
@@ -507,6 +508,18 @@ function mouseEdge(point: FramePointer | null) {
       }
       &.project:active {
         cursor: grabbing;
+      }
+      // Leaves whole, as the values do: in less than its own width the icon wraps out of sight.
+      &.fullscreen {
+        flex: 0 1000000 auto;
+        min-inline-size: 0;
+        overflow: hidden;
+        display: flex;
+        flex-wrap: wrap;
+        place-content: start center;
+        align-items: center;
+        &::before { content: ""; block-size: 100%; }
+        svg { flex: none; }
       }
     }
   }
