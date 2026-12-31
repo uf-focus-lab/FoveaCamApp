@@ -41,7 +41,7 @@ const refusal = computed(() => refusedFor(props.refused));
       <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
     </div>
     <div class="flight-row" :class="{ refused: refusal, resting }">
-      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b>{{ validFraction === null ? "—" : validText(validFraction) }}<small v-if="short"> of {{ VALID_TARGET }}%</small><StateGlyph v-if="refusal || short" class="short-mark" :state="refusal ? 'fault' : 'warning'" :size="12" :title="refusal ?? short ?? undefined" /></b></span>
+      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b>{{ validFraction === null ? "—" : short ? `${parseInt(validText(validFraction))}/${VALID_TARGET}%` : validText(validFraction) }}<StateGlyph v-if="refusal || short" class="short-mark" :state="refusal ? 'fault' : 'warning'" :size="12" :title="refusal ?? short ?? undefined" /></b></span>
       <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
       <span v-if="ring" class="rate" title="The camera takes one frame every two orbits · exposure 1 orbit">Rate <b>{{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps</b></span>
       <span v-else-if="zigzag" class="rate" :title="cadenceWarning ?? undefined">Frame period <b>{{ (rasterTiming(state).periodUs / 1000).toFixed(3) }} ms</b>
@@ -73,6 +73,5 @@ const refusal = computed(() => refusedFor(props.refused));
 .ui-refused b, .settling b { color: inherit; }
 .short b { color: var(--warn); }
 .short-mark { margin-inline-start: var(--sp-4); vertical-align: -2px; }
-.short small { color: var(--text-muted); font-size: inherit; }
 .hidden { visibility: hidden; }
 </style>
