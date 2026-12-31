@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAngle, formatDepth, formatGain, formatRate, formatVolts } from "@lib/format";
+import { formatAngle, formatDateTime, formatDepth, formatGain, formatRate, formatVolts } from "@lib/format";
 import { medianMean, medianUpper } from "@lib/util/math";
 
 describe("format", () => {
@@ -7,6 +7,11 @@ describe("format", () => {
     expect(formatVolts(23)).toBe("23.0 V");
     expect(formatVolts(-1.26)).toBe("-1.3 V");
     expect(formatVolts(-0.04)).toBe("0.0 V");
+  });
+
+  it("dates sort as they read, in local time", () => {
+    expect(formatDateTime(new Date(2026, 10, 21, 7, 5).getTime())).toBe("2026-11-21 07:05");
+    expect([formatDateTime(null), formatDateTime("unknown")]).toEqual(["—", "unknown"]);
   });
 
   it("angles take radians and show two decimals of a degree", () => {

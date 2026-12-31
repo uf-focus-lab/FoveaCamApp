@@ -74,11 +74,11 @@ export const CAMERA_CONTROLS: readonly CameraControl[] = [
   {
     key: "frame_rate",
     label: "Frame Rate",
-    units: "FPS",
+    units: "Hz",
     availableKey: "frame_rate_available",
     rangeKey: "frame_rate_range",
     enableKey: "frame_rate_enable",
-    format: (v) => `${v.toFixed(2)} FPS`,
+    format: (v) => `${v.toFixed(2)} Hz`,
   },
   {
     key: "exposure",
