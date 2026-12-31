@@ -15,6 +15,8 @@ const expanded = ref(true);
 const bodyId = useId();
 const settingsId = useId();
 const manualDisabled = computed(() => !props.target.enabled || !!props.target.autoVergence);
+const manualReason = computed(() => !props.target.enabled ? "Enable the target to set its distance"
+  : props.target.autoVergence ? "Auto vergence sets the distance" : undefined);
 const autoBlocked = computed(() => {
   if (!props.target.enabled) return "Enable the target to use auto vergence";
   if (props.target.program.kind !== "object" && props.target.eyes !== "stereo")
@@ -51,11 +53,12 @@ function setParameter(key: keyof VergenceSettings, value: number) {
         <span>Distance</span>
         <label class="distance">
           <span aria-hidden="true">∞</span>
-          <UiToggle label="Infinite distance" :model-value="target.distanceMm === null" :disabled="manualDisabled"
+          <UiToggle label="Infinite distance" :title="manualReason ?? 'Infinite distance'" :model-value="target.distanceMm === null" :disabled="manualDisabled"
             @update:model-value="target.distanceMm = $event ? null : FINITE_DISTANCE_MM" />
         </label>
         <UiNumberField :class="{ hidden: target.distanceMm === null }" :model-value="target.distanceMm ?? FINITE_DISTANCE_MM" label="Distance"
           :min="1" :max="1000000" :digits="0" :step="100" unit="mm" :disabled="manualDisabled || target.distanceMm === null"
+          :title="manualReason"
           @update:model-value="target.distanceMm = $event" />
       </div>
     </div>

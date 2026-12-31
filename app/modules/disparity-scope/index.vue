@@ -384,9 +384,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       <template #head>
         <UiButton class="actions" variant="quiet" icon="reset" :title="paramsClaim ?? 'Reset to defaults'" aria-label="Reset the parameters" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)" />
       </template>
-      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.scale']">
+      <ClaimBadge slider v-slot="{ claimed, reason }" :session :paths="['tuning.scale']">
         <RangeSlider
-          v-model="scale_ratio" :disabled="claimed"
+          v-model="scale_ratio" :disabled="claimed" :title="reason"
           :min="0"
           :max="1"
           :neutral="DEFAULT_TUNING.scale"
@@ -396,20 +396,20 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
         </RangeSlider>
       </ClaimBadge>
-      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.min_score']">
-        <RangeSlider v-model="min_score" :disabled="claimed" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
+      <ClaimBadge slider v-slot="{ claimed, reason }" :session :paths="['tuning.min_score']">
+        <RangeSlider v-model="min_score" :disabled="claimed" :title="reason" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
           <span>Min Score</span>
           <span>{{ min_score.toFixed(2) }}</span>
         </RangeSlider>
       </ClaimBadge>
-      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.timeout']">
+      <ClaimBadge slider v-slot="{ claimed, reason }" :session :paths="['tuning.timeout']">
         <RangeSlider
           v-model="timeout_ratio" :disabled="claimed"
           :min="0"
           :max="1"
           :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
           :step="0.01"
-          title="How long the loop converges after the last activity · far left: no corrections · far right: no limit"
+          :title="reason ?? 'How long the loop converges after the last activity · far left: no corrections · far right: no limit'"
         >
           <span>Timeout</span>
           <span>
@@ -423,14 +423,14 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           </span>
         </RangeSlider>
       </ClaimBadge>
-      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_x']">
-        <RangeSlider v-model="expand_x" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
+      <ClaimBadge slider v-slot="{ claimed, reason }" :session :paths="['tuning.expand_x']">
+        <RangeSlider v-model="expand_x" :disabled="claimed" :title="reason" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
           <span>Expand X</span>
           <span>{{ (expand_x * 100).toFixed(1) }}%</span>
         </RangeSlider>
       </ClaimBadge>
-      <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_y']">
-        <RangeSlider v-model="expand_y" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
+      <ClaimBadge slider v-slot="{ claimed, reason }" :session :paths="['tuning.expand_y']">
+        <RangeSlider v-model="expand_y" :disabled="claimed" :title="reason" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
           <span>Expand Y</span>
           <span>{{ (expand_y * 100).toFixed(1) }}%</span>
         </RangeSlider>
@@ -480,12 +480,12 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       <template #head>
         <UiButton class="actions" variant="quiet" icon="reset" :title="gainsClaim ?? 'Reset to defaults'" aria-label="Reset the gains" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))" />
       </template>
-      <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed }" :session :paths="[`tuning.${g.key}`]">
+      <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed, reason }" :session :paths="[`tuning.${g.key}`]">
         <RangeSlider
           :disabled="claimed"
           :model-value="gains[g.key].value"
           @update:model-value="gains[g.key].value = $event"
-          :title="g.title"
+          :title="reason ?? g.title"
           :min="g.range[0]"
           :max="g.range[1]"
           :neutral="DEFAULT_TUNING[g.key]"

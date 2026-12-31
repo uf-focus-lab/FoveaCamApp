@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
   Around every control of claimable state: while a peer controls one of its paths, the slot's
-  `claimed` disables the control, and a badge names the peer and takes over.
+  `claimed` disables the control, `reason` tells why, and a badge names the peer and takes over.
   spec: docs/spec/orchestration/orchestrator-protocol.md#claims -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
@@ -36,7 +36,7 @@ onBeforeUnmount(() => clearTimeout(timer));
 
 <template>
   <div ref="root" class="claimable" :class="{ slider, freed, held: claim }">
-    <slot :claimed="!!claim"></slot>
+    <slot :claimed="!!claim" :reason="claim?.title"></slot>
     <button v-if="claim" type="button" class="badge" :title="`${claim.title} · click to take over`" :aria-label="`${claim.title}. Take over`"
       @click.prevent.stop="takeOver">
       <Icon :icon="faRobot" />

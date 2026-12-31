@@ -426,7 +426,7 @@ async function reseed() {
       <UiPageBar class="config-title">
         <strong class="text-heading"><span class="word">Target </span><b :style="{ '--tint': rows[selected]?.color }">#{{ rows[selected]?.number ?? "–" }}</b></strong>
         <span v-if="current?.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
-        <fieldset class="assignment-controls" :disabled="!current">
+        <fieldset class="assignment-controls" :disabled="!current" :title="current ? undefined : 'Choose a target first'">
           <UiSegmented wide label="Fovea assignment" :options="assignmentOptions" :model-value="current ? assignment(current) : null"
             @update:model-value="selectAssignment" />
           <label class="assignment-auto" title="Let the tour choose the fovea for this target">

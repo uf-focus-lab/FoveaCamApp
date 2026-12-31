@@ -23,6 +23,7 @@ import UiTextField from "@src/ui/UiTextField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import { titleWhileCut } from "@src/ui/cut-title";
 import "@src/ui/native-controls.css";
 import { computed, onMounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
@@ -694,7 +695,7 @@ onMounted(() => {
             <div v-for="{ row, record } in recordRows" :key="row.id" class="entry ui-small">
               <UiToggle :model-value="selectedIds.has(row.id)" label="Select for aggregation" @update:model-value="toggleSelect(row.id)" />
               <span class="kind" :class="row.kind">{{ row.kind }}</span>
-              <span class="name" :title="contentText(row)">{{ contentText(row) }}</span>
+              <span class="name" @pointerenter="titleWhileCut">{{ contentText(row) }}</span>
               <UiCameraMark v-if="row.role && row.role in ROLE" class="role" :role="row.role as Role" /><span v-else class="role" />
               <span class="dim tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : undefined">{{ row.aggregated ? "aggregate" : row.label }}</span>
               <span class="dim time" title="Date of the calibration">{{ row.localeTime }}</span>

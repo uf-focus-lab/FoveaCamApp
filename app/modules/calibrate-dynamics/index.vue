@@ -14,6 +14,7 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
+import { titleWhileCut } from "@src/ui/cut-title";
 import OfflineAnalysis from "./OfflineAnalysis.vue";
 import StepRail from "./StepRail.vue";
 import AimPicture from "./AimPicture.vue";
@@ -308,7 +309,7 @@ function exportDraft() {
       <UiSegmented v-if="mode === 'live'" :model-value="study" label="Calibration study" @update:model-value="settings.study = $event ?? study" :options="[
         { value: 'response', label: 'Frequency response', disabled: locked, title: '10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz' },
         { value: 'quick', label: 'Quick', disabled: locked, title: '10, 40 and 80 Hz' }]" />
-      <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
+      <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" @pointerenter="titleWhileCut">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <span class="text-label">Profile</span><ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
