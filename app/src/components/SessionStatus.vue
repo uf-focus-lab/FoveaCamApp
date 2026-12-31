@@ -5,7 +5,6 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
 import { computed, effectScope, ref, shallowRef, useTemplateRef, watch } from "vue";
-import ElementSize from "@lib/element-size";
 import { reopenSession, useSessionStatus } from "@lib/orchestrator/client";
 import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
@@ -17,8 +16,13 @@ const error = computed(() => status.value?.error ?? null);
 const closed = ref(false);
 /** Less room than this between the title and the icons, and the reason stands in a row under the bar. */
 const REASON_PX = 240;
-const slot = new ElementSize(useTemplateRef<HTMLElement>("slot"));
-const below = computed(() => slot.width > 0 && slot.width < REASON_PX);
+const below = ref(false);
+watch(useTemplateRef<HTMLElement>("slot"), (slot, _, onCleanup) => {
+  if (!slot) return;
+  const observer = new ResizeObserver(([entry]) => { below.value = entry!.contentRect.width < REASON_PX; });
+  observer.observe(slot);
+  onCleanup(() => observer.disconnect());
+});
 watch(error, () => { closed.value = false; });
 
 watch(
