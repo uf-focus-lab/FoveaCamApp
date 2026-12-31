@@ -276,7 +276,7 @@ function exportDraft() {
       <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
-        <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
+        <span class="text-label">Profile</span><ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
     </UiPageBar>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
@@ -375,7 +375,7 @@ function exportDraft() {
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
 .actions { display: flex; align-items: center; gap: var(--sp-6); }
-.profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
+.profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); margin-left: auto; }
 .live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }

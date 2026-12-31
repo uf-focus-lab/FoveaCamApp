@@ -728,7 +728,7 @@ watch(activeTab, (t) => {
     }
   }
 
-  .stack { display: grid; gap: var(--sp-8); align-content: start; }
+  .stack { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(36ch, 100%), 1fr)); gap: var(--sp-8) var(--sp-12); align-content: start; }
   .whole { grid-column: 1 / -1; }
 
   section {

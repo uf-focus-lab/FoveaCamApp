@@ -213,14 +213,16 @@ template-match debugger, a separate window that rides alongside this app and
 closes with it. Press it again to toggle it off.
 
 It stacks three column-aligned views, so a feature at one horizontal position in
-the top strip shows its match score at the same position in the two heatmaps:
+the top strip shows its match score at the same position in the two heatmaps (a
+strip less wide than 2.2 times its height stands large at the left instead, with
+the two heatmaps beside it):
 
 - **Template Match Guide Strip** — the wide guide strip with overlay rectangles
   marking the center template (orange), the left match (cyan), and the right
   match (greenyellow).
-- **Left Match (Red = Match, Blue = Mismatch)** — the correlation heatmap of the
+- **Left Match (red = match)** — the correlation heatmap of the
   strip against the left fovea needle.
-- **Right Match (Red = Match, Blue = Mismatch)** — the same for the right fovea.
+- **Right Match (red = match)** — the same for the right fovea.
 
 Use it to see *why* the loop is or isn't converging: strong, well-aligned red
 peaks in both heatmaps mean a confident match; weak or scattered scores explain a
