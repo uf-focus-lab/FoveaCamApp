@@ -386,7 +386,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
   </UiPanel>
 
   <section v-else class="camera ui-controls native-controls">
-    <StreamView class="stream" :title="view?.description ?? 'Camera'" :name="view?.role && ROLE[view.role]" :feed="framePayload" width="100%" theme="white">
+    <StreamView class="stream" :title="view?.description ?? 'Camera'" :name="view?.role && ROLE[view.role]" :feed="framePayload" :values="false" width="100%" theme="white">
       <template #lead>
         <UiCameraMark boxed :role="view?.role" />
       </template>

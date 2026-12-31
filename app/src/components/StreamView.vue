@@ -36,6 +36,11 @@ const props = defineProps({
     type: String,
     default: undefined,
   },
+  /** The caption shows the exposure and gain in force; not where the page has them beside the picture. */
+  values: {
+    type: Boolean,
+    default: true,
+  },
   footnote: {
     type: String,
     required: false,
@@ -169,6 +174,7 @@ if (props.projectable) publishTile(tile, () => projection.value);
     :stages="stages"
     :stalled="feed ? stallSeconds : null"
     :info="info"
+    :values="values"
     :info-hints="HINTS"
     :title="title"
     :name="name"

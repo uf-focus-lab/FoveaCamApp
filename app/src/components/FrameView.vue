@@ -73,6 +73,11 @@ const props = defineProps({
     default: true,
   },
   /** Lines of the tile's menu, by name; `false`: a tile without a menu. */
+  /** The caption shows the exposure and gain in force; not where the page has them beside the picture. */
+  values: {
+    type: Boolean,
+    default: true,
+  },
   info: {
     type: NoCheck<false | Record<string, string>>(),
     default: () => ({}),
@@ -368,7 +373,7 @@ function mouseEdge(point: FramePointer | null) {
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
-      <component :is="cameraReadout" v-if="cameraReadout && serial && info !== false" class="values" :serial="serial"
+      <component :is="cameraReadout" v-if="cameraReadout && values && serial && info !== false" class="values" :serial="serial"
         @click.stop="openMenu($event.currentTarget as HTMLElement)" />
       <span class="trouble" :class="{ on: trouble }" :title="trouble?.title">
         <Icon :icon="faTriangleExclamation" /> {{ trouble?.text }}
