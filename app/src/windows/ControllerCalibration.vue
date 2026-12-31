@@ -117,7 +117,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
           :disabled="!!refreshBlock" :pending="busy === 'Refresh'" @click="refresh" />
         <ConfirmPopover icon="reset" action="Restore from host copy" danger :disabled="!!actionBlock"
           :disabled-reason="actionBlock" @confirm="restore" />
-        <ConfirmPopover icon="discard" action="Format store" danger :disabled="!!actionBlock"
+        <ConfirmPopover icon="trash" action="Format store" danger :disabled="!!actionBlock"
           :disabled-reason="actionBlock" @confirm="format" />
       </span>
     </template>

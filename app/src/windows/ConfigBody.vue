@@ -760,7 +760,8 @@ onMounted(() => {
 <style scoped>
 .config-root { display: flex; flex-direction: column; block-size: 100%; }
 .tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
-.columns .column .field { flex: none; inline-size: var(--w-slider-min); }
+/* Every field ends where its row does. */
+.columns .column .field { flex: 1; inline-size: auto; }
 .choices { --w-label: var(--w-slider-min); }
 .overrides { --w-label: var(--w-choice); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
 /* At the size it opens at, the choices stand in two columns over the TeleCanvas read-outs. */
@@ -774,10 +775,10 @@ onMounted(() => {
   .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-block-size: 100%; }
   .column + .column { border-inline-start: 1px solid var(--border); }
 }
-.anaglyph { display: flex; gap: var(--sp-4); }
-.anaglyph .swatch { overflow: hidden; padding: 0; }
-.swatch :deep(.button-label) { display: flex; }
-.swatch :deep(.button-label > span) { inline-size: var(--h-control); line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; }
+.anaglyph { flex: 1; display: flex; gap: var(--sp-4); }
+.anaglyph .swatch { flex: 1; overflow: hidden; padding: 0; }
+.swatch :deep(.button-label) { flex: 1; display: flex; }
+.swatch :deep(.button-label > span) { flex: 1; line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; }
 .swatch :deep(.button-label > .bright) { color: var(--bg-chrome); }
 .swatch.selected { outline: 2px solid var(--accent-bright); }
 .triple { flex: 0 1 42ch; }

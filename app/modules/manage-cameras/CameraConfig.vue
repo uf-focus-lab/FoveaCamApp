@@ -422,8 +422,8 @@ const triggerReadout = computed<TriggerReadout>(() => {
 
       <template v-else>
         <UiRow v-if="view.pixel_format_options?.length" label="Pixel Format">
-          <template #mark><StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" /></template>
           <UiSelect v-bind="format" @update:model-value="changePixelFormat($event!)" />
+          <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
         </UiRow>
         <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
         <UiButton class="reset-config" variant="danger"
