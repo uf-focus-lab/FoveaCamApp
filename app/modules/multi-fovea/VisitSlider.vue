@@ -9,12 +9,13 @@ const value = defineModel<number>({ required: true });
 const props = defineProps<{
   label: string; caption?: string; min: number; max: number; digits: number; step: number;
   unit?: string; disabled?: boolean; neutral?: number;
+  /** Nothing to show: its place stays. */ empty?: boolean;
 }>();
 /** A value outside the range is shown as it is, and marked. */
-const outside = computed(() => value.value < props.min || value.value > props.max);
+const outside = computed(() => !props.empty && (value.value < props.min || value.value > props.max));
 const range = computed(() => [`${props.min.toFixed(props.digits)}–${props.max.toFixed(props.digits)}`, props.unit].filter(Boolean).join(" "));
 const entry = computed<SliderEntry>(() => ({
-  readout: [value.value.toFixed(props.digits), props.unit].filter(Boolean).join(" "),
+  readout: props.empty ? "–" : [value.value.toFixed(props.digits), props.unit].filter(Boolean).join(" "),
   value: value.value,
   units: props.unit ?? props.label,
   trackUnits: true,
@@ -26,7 +27,7 @@ const entry = computed<SliderEntry>(() => ({
 <template>
   <div class="metric" :class="{ outside }">
     <RangeSlider :model-value="Math.min(Math.max(value, min), max)" @update:model-value="value = $event" :aria-label="label" :label="caption ?? label" :min="min" :max="max" :neutral="neutral"
-      :step="step" :max-fraction-digits="digits" :disabled="disabled" :entry="entry" tick-marks="major" />
+      :step="step" :max-fraction-digits="digits" :disabled="disabled || empty" :entry="entry" tick-marks="major" />
     <StateGlyph v-if="outside" class="mark" state="warning" :size="12" :title="`Outside ${range}`" />
   </div>
 </template>
