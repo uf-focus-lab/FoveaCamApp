@@ -783,6 +783,8 @@ onMounted(() => {
 .swatch :deep(.button-label > .bright) { color: var(--bg-chrome); }
 .swatch.selected { outline: 2px solid var(--accent-bright); }
 .triple { flex: 0 1 42ch; }
+/* Red once the row, or the buttons of a title, are pointed at. */
+.entry:not(:hover, :focus-within), :not(.entry) > .acts:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .acts { flex: none; display: flex; gap: var(--sp-2); margin-inline-start: auto; }
 .dim { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
 h4 { margin-block-start: var(--sp-4); }

@@ -215,6 +215,7 @@ const pendingWrites = usePendingWrites();
 
 .refresh { margin-inline-start: auto; }
 .camera { display: flex; align-items: center; border-inline-start: 2px solid transparent; }
+.camera:not(.active, :hover, :focus-within) { --ui-danger: var(--text-muted); }
 .camera:hover { background: var(--tint-1); }
 .camera.active { border-color: var(--text-strong); background: var(--tint-2); }
 .pick { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 0 var(--sp-6); padding: var(--sp-2) var(--sp-6);
