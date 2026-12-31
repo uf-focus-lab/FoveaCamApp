@@ -4,18 +4,18 @@ Intrinsic calibration teaches one camera what its own lens does to the image —
 
 **Prerequisites:** A connected camera (see [Manage Cameras](../getting-started/manage-cameras.md)). A printed checkerboard or ArUco/AprilTag marker, or a [calibrated TeleCanvas display](../getting-started/README.md#calibration-targets). No prior calibration is required — this is where calibration begins.
 
-## The camera picker
+## Cameras and target
 
-The app opens on a list of the connected cameras. Each row shows the camera's serial and its role badge (Left / Center / Right) if one is assigned; hover over it for the vendor and model. The second line shows **RMS** (the reprojection error of the stored solve: **✓** below 1 px, **⚠** from there on), **FOV** and the date of the calibration, or dashes when the camera is not calibrated.
+The app opens with the live picture of the Center camera (or the first one connected) and the panel beside it. **Cameras** lists every connected camera with its role badge (L / C / R) and serial; hover over it for the vendor and model. A row also shows **RMS** (the reprojection error of the stored solve: **✓** below 1 px, **⚠** from there on), the field of view and the date of the calibration, or dashes when the camera is not calibrated. Click a row to calibrate that camera.
 
-Each row has three buttons: **Checker**, **Marker**, and the bin. Pick **Checker** for a printed checkerboard or **Marker** for ArUco/AprilTag targets; both open the same live calibration view in the matching mode.
+**Target** switches between **Checker**, for a printed or projected checkerboard, and **Marker**, for ArUco/AprilTag targets.
 
 The bin clears that camera's stored calibration and is disabled when there is nothing to clear. It asks first, because it is more destructive than the Settings *Discard* (which only moves an orphaned record to the trash): the click opens **Delete permanently**, and only that removes it. If the intrinsic record isn't shared with any other camera, this is a permanent hard delete.
 
 ### To calibrate a camera with a checkerboard
 
-1. In the picker, click **Checker** on the camera you want.
-2. The live view opens. A raw preview fills the left panel; the footnote reads **Detector @ N Hz**, telling you the detector is running and how fast it sees frames.
+1. Click the camera you want under **Cameras** and set **Target** to **Checker**.
+2. The raw preview fills the left of the window; the footnote reads **Detector @ N Hz**, telling you the detector is running and how fast it sees frames.
 3. Set the board geometry under **Pattern**: type the number of inner corners across in the first field and down in the second. **Corners** shows how many are detected now. This count must match `W × H` before a capture is meaningful.
 4. Use the **Square** slider to size the checkerboard the app projects onto the rig's display, if you are calibrating against the projected board rather than a printed one. This only scales the projected squares; it does not change the corner-count math.
 5. When the board is fully detected, green dots overlay every corner on the preview. Move the board to a new angle or distance and watch the dots track it.
@@ -26,7 +26,7 @@ The bin clears that camera's stored calibration and is disabled when there is no
 
 ### To calibrate a camera with markers
 
-1. In the picker, click **Marker**.
+1. Set **Target** to **Marker**.
 2. Choose the marker family under **Dictionary** (for example `4X4_50`) to match the printed markers you are using.
 3. Use the **Downscale** slider (**1 / N**) to trade detection speed against resolution — a higher downscale finds markers faster on large frames.
 4. Detected markers overlay as green dots. As with checker mode, click **Capture** for each pose (disabled until a detection exists), collect a varied set, then click **Calibrate**.
@@ -37,7 +37,7 @@ The **Samples** panel shows every sample as a thumbnail of the actual grayscale 
 
 ### Reading the RMS quality number
 
-**RMS** (root-mean-square reprojection error, in pixels) is the app's quality readout. It appears three ways: as **Last RMS** in the live view right after a solve, as **RMS** on the camera's row in the picker, and it is stored with the calibration. A low RMS (well under a pixel is typical for a good solve) means the lens model fits the samples tightly. A high RMS means bad or too-few samples — remove any blurry or mis-detected records and capture more varied poses, then calibrate again.
+**RMS** (root-mean-square reprojection error, in pixels) is the app's quality readout. It appears three ways: as **Last RMS** in the panel right after a solve, as **RMS** on the camera's row under **Cameras**, and it is stored with the calibration. A low RMS (well under a pixel is typical for a good solve) means the lens model fits the samples tightly. A high RMS means bad or too-few samples — remove any blurry or mis-detected records and capture more varied poses, then calibrate again.
 
 ## Capturing a single still
 
