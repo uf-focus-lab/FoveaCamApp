@@ -78,7 +78,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
         <StateGlyph v-if="invalid" class="bad" state="fault" title="Not an address" :size="12" />
       </template>
       <template v-else>
-        <span class="label" :title="target.mode === 'page' ? 'Paste this address into the TeleCanvas page' : 'Open this address on the display'">{{ target.mode === "page" ? "Address for the page" : "Address to open" }}</span>
+        <span class="label" :title="target.mode === 'page' ? 'Paste this address into the TeleCanvas page' : 'Open this address on the display'">Address</span>
         <UiNumberField v-if="target.mode === 'host'" class="port" :model-value="target.port" label="Port" :min="1" :max="65535" :step="1" :digits="0"
           @update:model-value="emit('choose', { port: $event })" />
         <StateGlyph v-if="onlyHere" state="warning" title="Only pages on this Mac can connect; the plug in the title bar opens it to the LAN" :size="12" />
@@ -113,8 +113,8 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 
 <style scoped>
 .canvas-readout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); container-type: inline-size; max-inline-size: 88ch; }
-.line { display: flex; align-items: center; gap: var(--sp-8); block-size: var(--h-control); white-space: nowrap; }
-.label { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
+.line { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
+.label { flex: none; inline-size: var(--w-label); overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--fs-label); }
 .cell, .code, .url { font: var(--fs-body)/var(--h-caption) var(--ui-mono); font-variant-numeric: tabular-nums; }
 .cells { flex: none; display: flex; gap: var(--sp-8); inline-size: calc(var(--w-slider) + var(--w-select)); }
 .cell { text-align: end; }
@@ -132,10 +132,8 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 .code.fault, .url.fault { color: var(--danger-text); }
 .act { flex: none; display: flex; justify-content: end; inline-size: calc(2 * var(--h-control)); }
 .address { position: relative; }
-.address .label:has(+ .server) { flex-shrink: 0; min-inline-size: max-content; }
 .server { inline-size: 42ch; min-inline-size: 20ch; }
 .address .bad { position: absolute; inset-inline-end: var(--sp-8); }
-.compact .label { flex: 0 0 7ch; }
 .compact .code { flex: 1; }
 .plug { inline-size: var(--ui-control-height); padding: 0; }
 .port { flex: none; inline-size: var(--w-label); }
@@ -145,8 +143,6 @@ span.url { user-select: text; }
 .off { color: var(--text-faint); }
 @container (max-width: 640px) {
   .cells { inline-size: 26ch; }
-  .line { gap: var(--sp-4); }
-  .label { font-size: var(--fs-body); }
   .density, .method { display: none; }
   .compact .cells { inline-size: var(--w-slider-min); gap: var(--sp-4); }
   .compact .cell, .compact .code, .compact .panel-size { font-size: var(--fs-label); }
