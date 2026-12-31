@@ -890,6 +890,13 @@ function tilePicture(tile: Tile): TilePicture | null {
   joinedTiles.set(pair.base, joined);
   return joined;
 }
+/** Width over height of the picture the tile shows. */
+function tileRatio(tile: Tile): number {
+  const picture = tilePicture(tile);
+  if (!picture) return 4 / 3;
+  const [height, width] = picture.mat.shape, beside = picture.stages.mix?.mode === "beside";
+  return width! * (beside ? 2 : 1) / height!;
+}
 function tileKey(tile: Tile): string {
   return tile.kind === "single" ? tile.channel : `pair:${tile.pair.base}`;
 }
@@ -1673,7 +1680,7 @@ function toggleCollapse(): void {
   else collapseTimeline();
 }
 const previewFlex = computed(() =>
-  timelineCollapsed.value ? "1 1 auto" : `1 0 ${(split.value * 100).toFixed(2)}%`,
+  timelineCollapsed.value ? "1 1 auto" : `10000 0 ${(split.value * 100).toFixed(2)}%`,
 );
 
 // --- tile divider resize -----------------------------------------
@@ -1822,7 +1829,7 @@ function onPanelResizeUp(): void {
     <div v-else-if="!file" class="notice">Opening {{ basename }}…</div>
     <template v-else>
       <!-- ===== PREVIEW AREA: tile strip + optional property panel ===== -->
-      <div ref="previewAreaEl" class="preview-area" :style="{ flex: previewFlex }">
+      <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits }" :style="{ flex: previewFlex }">
         <section class="preview">
           <header class="preview-head">
             <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
@@ -1905,15 +1912,15 @@ function onPanelResizeUp(): void {
                   @dblclick.stop
                 />
               </div>
-              <div class="tile-body">
+              <div class="tile-body" :style="{ '--ratio': tileRatio(slot.tile) }">
                 <FrameView
                   v-if="tilePicture(slot.tile)"
                   v-bind="tilePicture(slot.tile)!"
                   :info="false"
-                  :flush="groupedVisits"
+                  flush
                   :fullscreen="!groupedVisits"
                   width="100%"
-                  :height="groupedVisits ? '100%' : 'calc(100% - 1.6em)'"
+                  height="100%"
                   :theme="slotColor(slot)"
                   :projection="{
                     source: { kind: 'viewer', recording: basename, tileKey: tileKeyOf(slot.tile) },
@@ -2305,6 +2312,11 @@ function onPanelResizeUp(): void {
   flex-direction: row;
   min-height: 0;
   border-bottom: 1px solid var(--tint-2);
+  // No higher than its pictures; the tracks get the rest.
+  &.fitted { max-block-size: max-content; }
+  &.fitted .tile-body { flex: 0 1 auto; order: 2; aspect-ratio: var(--ratio); }
+  // The icons of the picture stand over it.
+  &.fitted .tile::before { content: ""; flex: none; order: 1; block-size: var(--h-caption); }
 }
 
 // ---- preview panel ----
@@ -2681,9 +2693,8 @@ function onPanelResizeUp(): void {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* No taller than its tracks: the pictures get the rest. */
-  flex: 10000 1 0;
-  max-block-size: max-content;
+  /* As high as its tracks, and what the pictures leave. */
+  flex: 1 1 auto;
   background: var(--bg-chrome);
 
   .tracks {

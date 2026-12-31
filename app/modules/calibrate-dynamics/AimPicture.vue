@@ -141,10 +141,11 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
     mat: stepFrame(props.session, "aim" + id) };
 }));
+const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?.shape ?? [3, 4]; return w! / h!; });
 </script>
 
 <template>
-  <section class="aim" :class="[`n${views.length}`, { frozen }]" aria-label="Aim" :title="frozen ? 'The last picture before the controller cut the mirrors' : undefined">
+  <section class="aim" :style="{ '--ratio': ratio }" :class="[`n${views.length}`, { frozen }]" aria-label="Aim" :title="frozen ? 'The last picture before the controller cut the mirrors' : undefined">
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
@@ -191,13 +192,15 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 
 <style scoped>
 .frozen > figure { opacity: .45; }
-.aim { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
+/* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
+.aim { --beside: calc(var(--h-caption) + 2 * var(--sp-6) + 2 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+  display: grid; justify-content: start; align-content: start; gap: var(--sp-12); }
 figure + figure { position: relative; }
 figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
-.n1 { grid-template-columns: minmax(0, 1fr); }
-.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--sp-6); }
+.n1 { grid-template-columns: minmax(0, var(--picture)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
+.n3 { grid-template-columns: repeat(3, minmax(0, var(--picture))); }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */
 .readouts { display: flex; gap: var(--sp-8); margin-left: auto; min-width: 0; overflow: hidden; }
@@ -207,8 +210,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .pose { flex: 0 1 auto; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
 .readout { flex: none; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.frame { height: 100% !important; min-height: 0; margin: 0 !important; }
-.frame > :deep(.centered) { margin-top: 0; }
+.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; }
 .reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 5 5; }
 .reach.small path { stroke-dasharray: 3 3; }
 /* R's dashes fall in L's gaps: coinciding outlines show both colours. */

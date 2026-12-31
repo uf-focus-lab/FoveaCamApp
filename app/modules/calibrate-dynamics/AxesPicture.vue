@@ -51,10 +51,11 @@ const panels = computed(() => props.eyes.map(eye => {
   const labels = rest ? { x: x && labelAt(rest, x, y), y: y && labelAt(rest, y, x) } : { x: null, y: null };
   return { eye, view, drawn: { rest, x, y, expected, box, outside, labels }, mat: stepFrame(props.session, "axes" + eye) };
 }));
+const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat?.shape ?? [3, 4]; return w! / h!; });
 </script>
 
 <template>
-  <section class="axes" :class="`n${eyes.length}`" aria-label="Axes and range">
+  <section class="axes" :style="{ '--ratio': ratio }" :class="`n${eyes.length}`" aria-label="Axes and range">
     <figure v-for="p in panels" :key="p.eye" :class="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
@@ -93,12 +94,14 @@ const panels = computed(() => props.eyes.map(eye => {
 </template>
 
 <style scoped>
-.axes { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
+/* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
+.axes { --beside: calc(var(--h-caption) + 2 * var(--sp-6) + var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+  display: grid; justify-content: start; align-content: start; gap: var(--sp-12); }
 figure + figure { position: relative; }
 figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
-.n1 { grid-template-columns: minmax(0, 1fr); }
-.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--sp-6); }
+.n1 { grid-template-columns: minmax(0, var(--picture)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 .readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
@@ -107,7 +110,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .angle { min-width: 8ch; }
 .fits { min-width: 9ch; color: var(--warn); }
 .hidden { visibility: hidden; }
-.frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
+.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }

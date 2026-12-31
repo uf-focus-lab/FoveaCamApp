@@ -411,7 +411,7 @@ function exportDraft() {
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
-.stage { flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin-inline: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
+.stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin-inline: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
 .scan-column { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-8); min-height: 0; overflow: hidden; }

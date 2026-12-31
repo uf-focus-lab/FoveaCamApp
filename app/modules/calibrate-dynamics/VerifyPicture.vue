@@ -83,10 +83,11 @@ const pairedTitle = (view: VerifyView | null) => view?.paired
   ? `${view.paired.diffPct > 0 ? "Wider" : "Narrower"} than with the stored records, flown rate by rate in turn: ${pairedText(view.paired)}`
   : "Wider than before, beyond both spreads' scatter";
 const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before: the controller's records" : "Before: uncompensated");
+const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat?.shape ?? [3, 4]; return w! / h!; });
 </script>
 
 <template>
-  <section class="verify" :class="`n${eyes.length}`" aria-label="Verify">
+  <section class="verify" :style="{ '--ratio': ratio }" :class="`n${eyes.length}`" aria-label="Verify">
     <figure v-for="p in panels" :key="p.eye" :class="p.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
@@ -147,13 +148,15 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
 </template>
 
 <style scoped>
-.verify { display: grid; gap: var(--sp-12); height: 100%; min-height: 0; }
+/* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
+.verify { --beside: calc(var(--h-caption) + 3 * var(--sp-6) + 3 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+  display: grid; justify-content: start; align-content: start; gap: var(--sp-12); }
 figure + figure { position: relative; }
 figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
 .hidden { visibility: hidden; }
-.n1 { grid-template-columns: minmax(0, 1fr); }
-.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: var(--sp-6); }
+.n1 { grid-template-columns: minmax(0, var(--picture)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 /* Two lines always: one per axis, filled or not. */
 .changes { margin: 0; display: grid; grid-auto-rows: var(--h-table-row); min-height: calc(2 * var(--h-table-row)); font-variant-numeric: tabular-nums; color: var(--text-strong); }
 .changes > div { display: flex; gap: var(--sp-8); white-space: nowrap; overflow: hidden; }
@@ -187,7 +190,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .meter .m-after.idle { fill: var(--text-muted); }
 .meter .m-wider { fill: var(--warn); }
 .meter .pass { stroke: var(--text-bright); stroke-width: 1.5px; }
-.frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
+.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
