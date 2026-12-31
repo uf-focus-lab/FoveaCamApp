@@ -30,12 +30,12 @@ const emit = defineEmits<{ hover: [cell: DecoderCellId | null]; inspect: [cell: 
 </script>
 
 <template>
-  <div v-if="kind" class="decoder-picture">
+  <div class="decoder-picture">
     <RingHistogram v-if="kind === 'pixels' && stage" :title="ROLE[eye]" :color="THEME[eye]" :stage="stage" :payload="payload"
       :readout="readout" :scanning="scanning" />
     <DecoderView v-else-if="kind === 'pixels'" fill :readout="readout" :scanning="scanning" :preview-inverted="previewInverted"
       @hover="emit('hover', $event)" @inspect="(cell, event) => emit('inspect', cell, event)" />
-    <div v-else class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+    <div v-else-if="kind" class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
       <DecoderPsfPanel :readout="checker" :hovered="hovered" :request-id="requestId" :empty-reason="emptyReason" />
     </div>
   </div>
