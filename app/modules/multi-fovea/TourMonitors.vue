@@ -181,7 +181,7 @@ function toggleLink() {
             :max="Math.max(gainBounds(eye).min + 0.1, gainBounds(eye).max)"
             :digits="1" :step="0.5" unit="dB" @update:model-value="setGain(eye, { gainDb: $event })" />
           <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!definition || !enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
-            :aria-label="eye + ' auto gain'" title="Adjusts digital gain from this eye’s recent preview. Physical gain uses the camera minimum."
+            :aria-label="eye + ' auto gain'" title="Digital gain from this eye’s recent preview · the camera’s own gain stays at its minimum"
             @click="setGain(eye, { autoGain: !cameraSetting(eye).autoGain })">
             Auto gain
           </UiButton>

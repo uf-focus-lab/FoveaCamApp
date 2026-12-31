@@ -309,7 +309,7 @@ function exportDraft() {
             :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
               : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
           <UiButton variant="running" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
-            :pending="pending === 'stop'" title="Halt, steer to neutral, restore the cameras and release the rig"
+            :pending="pending === 'stop'" title="Stop the mirrors at neutral, restore the cameras, release the rig"
             @click="control('stop')">Stop</UiButton>
         </div>
       </div>

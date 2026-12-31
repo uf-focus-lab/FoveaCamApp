@@ -780,7 +780,7 @@ watch(activeTab, (t) => {
   table.spans {
     table-layout: fixed;
     font-variant-numeric: tabular-nums;
-    th:nth-child(1) { inline-size: 9ch; }
+    th:nth-child(1) { inline-size: 11ch; }
     th:nth-child(2) { inline-size: 30ch; }
     th:nth-child(3) { inline-size: 10ch; }
     .num { text-align: end; }

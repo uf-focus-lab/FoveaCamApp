@@ -26,6 +26,7 @@ const shown = computed(() => captionValues(values.value));
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  text-align: end;
   margin: 0 0 0 calc(-1 * var(--sp-4)); /* its own first line holds the gap, which leaves with it */
   padding: 0;
   border: 0;
@@ -42,6 +43,8 @@ const shown = computed(() => captionValues(values.value));
 .camera-readout::before { content: ""; inline-size: var(--sp-4); block-size: var(--h-caption); }
 /* Pressed on its text only, not on the room beside it. */
 .camera-readout > span { flex: none; pointer-events: auto; }
+/* No change of a value moves what stands beside it. */
+.camera-readout > span:first-of-type { min-inline-size: 8ch; }
 .camera-readout > span + span::before { content: "·"; margin-inline: var(--sp-4); }
 .camera-readout:hover { color: var(--text); }
 </style>

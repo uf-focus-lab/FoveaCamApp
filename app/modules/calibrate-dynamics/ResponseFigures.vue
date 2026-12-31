@@ -111,7 +111,9 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
     <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
       :series="series.map(s => s.phase)" />
     <template v-if="fit">
-      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · shaded: the fitted interval, which a stored ◇ outside conflicts with · violet line: an open conflict's gap, fit to ◇ · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
+      <header><strong title="Resonance per axis
+thick tick: fitted, on its interval · ◇: stored, a conflict outside the shade (violet: the gap)
+dashed: highest measured frequency · ›: interval past the scale · hatched: no evidence">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
     </template>
     <table v-if="fit">

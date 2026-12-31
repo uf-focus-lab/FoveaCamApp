@@ -387,7 +387,7 @@ async function reseed() {
           <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
             :hops="status.hops" :running="running" />
           <UiButton class="labelled" icon="plus" aria-label="Add target" title="Add target" :disabled="!canAdd" @click="add()">Add</UiButton>
-          <UiButton class="labelled" icon="reset" aria-label="Reset targets" title="Restore the default target" @click="reset">Reset</UiButton>
+          <UiButton class="labelled" icon="reset" aria-label="Reset targets" title="Reset to the default target" @click="reset">Reset</UiButton>
         </div>
         <div ref="list" class="targets">
           <div v-for="(row, i) in rows" :key="row.id" class="tile"
@@ -410,8 +410,8 @@ async function reseed() {
               <span v-if="row.enabled && tracks[i]" class="track-status" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
             </button>
             <span v-if="autoSelect && targets[i].autoSelected" class="close managed" title="Automatically selected">Auto</span>
-            <UiButton v-else class="close ui-small" icon="close" variant="quiet" :aria-label="'Remove target ' + row.number"
-              title="Remove target" @click="remove(i)" />
+            <UiButton v-else class="close ui-small" icon="close" variant="quiet" :aria-label="'Delete target ' + row.number"
+              title="Delete target" @click="remove(i)" />
           </div>
         </div>
       </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { titleWhileCut } from "@src/ui/cut-title";
 import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { AgentStatus } from "@lib/agent/types";
@@ -194,7 +195,7 @@ function run(command: string, moves: boolean) {
     </form>
     <RowScroller class="commands" label="Commands">
       <div v-for="group in groups" :key="group.owner" class="group">
-        <span class="owner" :title="group.owner">{{ group.owner }}</span>
+        <span class="owner" @pointerenter="titleWhileCut">{{ group.owner }}</span>
         <span class="list">
           <template v-for="command in group.commands" :key="command.id">
             <span class="command" :class="{ unavailable: !command.available }" :title="command.title">

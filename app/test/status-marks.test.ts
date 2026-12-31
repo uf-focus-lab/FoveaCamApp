@@ -26,7 +26,7 @@ describe("ProfileMark", () => {
   it.each([
     [{ profile: "lifted", grant: "granted" }, "lifted", "Lifted profile"],
     [{ profile: "baseline", grant: "noMirrorRecord" }, "refused", "no valid mirror record"],
-    [{ profile: "baseline", grant: "notRequested" }, "idle", "lifted not requested"],
+    [{ profile: "baseline", grant: "notRequested" }, "idle", "no app asked for Lifted"],
     [null, "idle", "controller disconnected"],
   ] as const)("marks %o as %s", async (grant, state, title) => {
     const html = await render(ProfileMark, { grant });

@@ -275,9 +275,10 @@ describe("the readout", () => {
     expect([...shapes]).toEqual([9]);
   });
 
-  it("reads a code in words and keeps it in the title", () => {
+  it("reads a code in words, and in the title too where the words are others", () => {
     expect(["no_display", "EADDRINUSE", ""].map(codeWords)).toEqual(["no display", "port in use", ""]);
-    expect(codeTitle("no_display", "Needs a display")).toBe("Needs a display\nno_display");
+    expect(codeTitle("no_display", "Needs a display")).toBe("Needs a display");
+    expect(codeTitle("EADDRINUSE", "Taken")).toBe("Taken\nEADDRINUSE");
     expect(codeTitle("", "All well")).toBe("All well");
   });
 });

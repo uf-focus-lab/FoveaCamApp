@@ -2354,7 +2354,7 @@ function onPanelResizeUp(): void {
   .msg { flex: 1; }
 }
 
-.three-d { inline-size: calc(var(--w-number) + var(--w-label)); }
+.bar-group.right .three-d.ui-select { inline-size: calc(var(--w-number) + var(--w-label)); }
 .panel-export { margin-inline-start: auto; align-self: center; }
 
 // ---- preview area (tile strip + optional property panel) ----

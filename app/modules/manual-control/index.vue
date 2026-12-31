@@ -171,16 +171,13 @@ const CAPTURE_OPTIONS: readonly { value: "freerun" | "trigger"; label: string; t
   {
     value: "freerun",
     label: "Free-run",
-    title: "Each camera streams independently at its configured Frame Rate.",
+    title: "Each camera at its own Frame Rate",
   },
   {
     value: "trigger",
     label: "Trigger sync",
     title:
-      "Every capture becomes a true stereo pair at a uniform rate, paced by " +
-      "the fovea pair's exposure budget. The paired rate is usually lower than " +
-      "free-run, and the per-camera Frame Rate setting no longer applies — " +
-      "shorten the pair's exposure to raise it.",
+      "Both foveas exposed together at one rate, which the longer of their exposures sets · the Frame Rate setting does not apply",
   },
 ];
 const REMOTE_OPTIONS = [
@@ -302,7 +299,7 @@ window.addEventListener("keydown", (e) => {
       >
         <template #title>
           <MotionStatusTag :status="haltTag" />
-          <span v-if="telemetry.split.l && !halted" class="split-tag" :style="{ color: THEME.L }">independent</span>
+          <span v-if="telemetry.split.l && !halted" class="split-tag" :style="{ color: THEME.L }" title="This eye is aimed on its own"><span class="word">independent</span></span>
         </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
@@ -327,7 +324,7 @@ window.addEventListener("keydown", (e) => {
     <div class="view">
       <StreamView class="stream" v-bind="center" :theme="THEME.C">
         <template #title>
-          <InlineSelect v-model="state.view" aria-label="View">
+          <InlineSelect v-model="state.view" label="View of the center tile">
             <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
           </InlineSelect>
           <PairMarks :serial="state.serials?.L" :sync="captureStatus" />
@@ -394,7 +391,7 @@ window.addEventListener("keydown", (e) => {
       >
         <template #title>
           <MotionStatusTag :status="haltTag" />
-          <span v-if="telemetry.split.r && !halted" class="split-tag" :style="{ color: THEME.R }">independent</span>
+          <span v-if="telemetry.split.r && !halted" class="split-tag" :style="{ color: THEME.R }" title="This eye is aimed on its own"><span class="word">independent</span></span>
         </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R" :waiting="waitingForCameras(telemetry)">
@@ -527,6 +524,8 @@ window.addEventListener("keydown", (e) => {
 .capture { flex: 1; }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
+.stream :deep(> .title) { container: caption / inline-size; }
+@container caption (width < 345px) { .split-tag .word { display: none; } }
 .remote { inline-size: var(--w-choice); }
 /* As wide as two panels of a drawer. */
 .capture-panel.wide { flex: 2 1 calc(var(--w-slider) + var(--w-slider-min)); max-inline-size: calc(var(--w-slider) + var(--w-slider) + 3 * var(--sp-8)); }

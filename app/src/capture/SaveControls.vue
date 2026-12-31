@@ -62,7 +62,7 @@ function save() {
     <slot name="fault" />
     <span v-if="png16" class="ext" title="16-bit data is saved as PNG">.png</span>
     <UiSegmented v-else v-model="img_format" label="Image format" :options="formats" />
-    <UiButton icon="save" variant="primary" title="Save" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>
+    <UiButton icon="save" variant="primary" :title="`Save to ${save_path}/${sequence}`" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>
     <slot />
     <span class="discard"><ConfirmPopover icon="trash" action="Discard capture" danger :disabled="busy" @confirm="emit('exit')" /></span>
   </UiPageBar>

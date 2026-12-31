@@ -124,6 +124,7 @@ const points = new SetPoints();
   --square: min(var(--tile), var(--free) - var(--controls) - var(--h-caption) - 2 * var(--sp-8) - var(--sp-4));
   display: grid;
   align-content: start;
+  align-items: stretch;
   grid-template: auto var(--controls) / repeat(3, var(--square));
   gap: var(--sp-4) var(--sp-8);
   block-size: var(--free);

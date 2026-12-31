@@ -379,7 +379,7 @@ export function changeRows(apply: RigApply | null, saved: RigSaved | null = null
     ...(["L", "R"] as const).flatMap((eye): ChangeRow[] => {
       const drift = AXES.map(axis => by.get(`${eye}.drift.${axis}`)?.from), size = apply && Math.hypot(drift[0] ?? 0, drift[1] ?? 0);
       return [
-        { ...row([`${eye}.pointing`, `aim ${eye}`, `${EYE_NAMES[eye]} eye: what it misses the pictures the solve did not see by, rms, mrad\nSaved: at the placement nearest 3 m; new: at every placement\nNot saved: it follows from the rest`, MRAD]), ...aim(eye) },
+        { ...row([`${eye}.pointing`, `aim ${eye}`, `${EYE_NAMES[eye]} eye: rms miss on pictures the solve did not see, mrad\nSaved: at the placement nearest 3 m; new: at every placement\nNot saved: it follows from the rest`, MRAD]), ...aim(eye) },
         row([`${eye}.zoom`, `zoom ${eye}`, `${EYE_NAMES[eye]} fovea image over wide image`, { ...NONE, digits: 3 }]),
         { name: `${eye}.drift`, label: `drift ${eye}`, unit: "mrad", ...kept(size === 0 && !by.get(`${eye}.drift.roll`)?.from), from: text(size, MRAD), to: apply ? "0.00" : "—",
           title: [`${EYE_NAMES[eye]} drift returns to zero: the new steering contains it`, apply && AXES.map((axis, i) => `${axis} ${text(drift[i] ?? 0, MRAD)}`).join(" · ") + " mrad"].filter(Boolean).join("\n") },

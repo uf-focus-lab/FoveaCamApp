@@ -603,11 +603,11 @@ onMounted(() => {
       <section v-show="activeTab === 'global'" class="columns">
         <div class="column choices">
           <UiPanel class="files" title="Files" line>
-            <UiRow label="Save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
+            <UiRow label="Save directory" title="Base folder of new captures and recordings · empty: an external drive, else ~/Downloads · red: not writable">
               <UiTextField :model-value="default_save_dir ?? ''" label="Default save directory" :invalid="!saveDirValid"
                 placeholder="auto" @update:model-value="setSaveDir" />
             </UiRow>
-            <UiRow label="Compression" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
+            <UiRow label="Compression" title="For new recordings · zlib is lossless, but may drop frames with three 12-bit cameras at full rate">
               <UiSelect class="field" v-model="record_compression" label="Recording compression" :options="[{ value: 'none', label: 'None (raw)' }, { value: 'zlib', label: 'zlib (lossless)' }]" />
             </UiRow>
           </UiPanel>
@@ -630,17 +630,17 @@ onMounted(() => {
                 </UiButton>
               </div>
             </UiRow>
-            <UiRow label="Auto-close" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
-              <UiToggle :model-value="projection_auto_close ?? true" @update:model-value="projection_auto_close = $event" label="Auto-close empty projections" />
+            <UiRow label="Auto-close" title="Close a projection window about 10 s after its last stream ends · off: it keeps the last pictures">
+              <UiToggle :model-value="projection_auto_close ?? true" @update:model-value="projection_auto_close = $event" label="Auto-close empty projections" title="Close a projection window after its last stream ended" />
             </UiRow>
             <UiRow label="Profiler card" title="Where the pipeline-graph hover card sits. Applies live to an open Profiler.">
               <UiSelect class="field" v-model="profiler_hover_card" label="Profiler hover card" :options="[{ value: 'follow', label: 'Follow cursor' }, { value: 'corner', label: 'Snap to corner' }]" />
             </UiRow>
-            <UiRow label="Scan laps" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
+            <UiRow label="Scan laps" title="Who runs a settled scan · streamed: the app sends every lap · repeated: the controller repeats one">
               <UiSelect class="field" v-model="scan_laps" label="Scan laps" :options="[{ value: 'streamed', label: 'Streamed' }, { value: 'repeated', label: 'Repeated' }]" />
             </UiRow>
-            <UiRow label="Check for updates" title="Asks GitHub for the latest release once a day; sends only the app version. Nothing is downloaded. Applies live.">
-              <UiToggle :model-value="update_check ?? true" @update:model-value="update_check = $event" label="Check for updates" />
+            <UiRow label="Check for updates" title="Ask GitHub once a day for the latest release · sends only the app's version, downloads nothing">
+              <UiToggle :model-value="update_check ?? true" @update:model-value="update_check = $event" label="Check for updates" title="Ask GitHub once a day for the latest release" />
             </UiRow>
           </UiPanel>
         </div>
@@ -664,7 +664,7 @@ onMounted(() => {
               </span>
             </template>
             <div v-if="selectedTripleKey" class="overrides">
-              <UiRow label="Nickname" title="Shown in the rig picker and in Welcome when this rig is connected. Empty falls back to the camera serials. Applies live.">
+              <UiRow label="Nickname" title="The rig's name in the rig picker and in Welcome · empty: the camera serials">
                 <UiTextField :model-value="nicknameOf(selectedTripleKey)" label="Nickname" placeholder="optional" @update:model-value="setNickname(selectedTripleKey!, $event)" />
               </UiRow>
               <UiRow label="Zoom override" title="0 uses the calibration-measured magnification. Drives Disparity Scope's Auto match zoom at the next session start.">
@@ -696,8 +696,8 @@ onMounted(() => {
               <span class="kind" :class="row.kind">{{ row.kind }}</span>
               <span class="name" :title="contentText(row)">{{ contentText(row) }}</span>
               <UiCameraMark v-if="row.role && row.role in ROLE" class="role" :role="row.role as Role" /><span v-else class="role" />
-              <span class="dim tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : row.label">{{ row.aggregated ? "aggregate" : row.label }}</span>
-              <span class="dim time" :title="row.localeTime">{{ row.localeTime }}</span>
+              <span class="dim tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : undefined">{{ row.aggregated ? "aggregate" : row.label }}</span>
+              <span class="dim time" title="Date of the calibration">{{ row.localeTime }}</span>
               <span class="acts">
                 <UiButton icon="eye" variant="quiet" :pressed="overlayOn(record)" :disabled="row.kind !== 'extrinsic'" aria-label="Overlay"
                   :title="row.kind === 'extrinsic' ? 'Toggle live overlay on the calibration view' : 'Overlay is available for extrinsic records only'" @click="toggleOverlay(record)" />

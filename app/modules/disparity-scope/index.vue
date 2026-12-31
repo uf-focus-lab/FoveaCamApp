@@ -186,7 +186,7 @@ const pidRef = (dof: Dof) => useLocalEcho(
 const pidVerge = pidRef("verge");
 const commandedVergence = computed(() => degrees(vergeToVergence(pidVerge.value)));
 const commandedDistance = computed(() => telemetry.commanded_distance === Infinity ? "∞" : `${(telemetry.commanded_distance / 1000).toFixed(3)} m`);
-const vergeTitle = computed(() => `The angle between the mirrors that it commands, and the distance they then meet at · ${pidVerge.value.toFixed(3)}, the square root of baseline over distance (0 is parallel). Vergence under the picture is the angle modelled from where the mirrors are`);
+const vergeTitle = computed(() => `The commanded angle between the mirrors, and where they meet · ${pidVerge.value.toFixed(3)} = √(baseline / distance), 0 is parallel`);
 const pidPanX = pidRef("panX");
 const pidPanY = pidRef("panY");
 const pidVshift = pidRef("v_shift");
@@ -241,16 +241,13 @@ const CAPTURE_OPTIONS: readonly { value: "freerun" | "trigger"; label: string; t
   {
     value: "freerun",
     label: "Free-run",
-    title: "Each camera streams independently at its configured Frame Rate.",
+    title: "Each camera at its own Frame Rate",
   },
   {
     value: "trigger",
     label: "Trigger sync",
     title:
-      "Every measurement becomes a true stereo pair at a uniform rate, paced " +
-      "by the fovea pair's exposure budget. The paired rate is usually lower " +
-      "than free-run, and the per-camera Frame Rate setting no longer " +
-      "applies — shorten the pair's exposure to raise it.",
+      "Both foveas exposed together at one rate, which the longer of their exposures sets · the Frame Rate setting does not apply",
   },
 ];
 const captureMode = computed<"freerun" | "trigger">({
@@ -313,7 +310,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     <div class="view">
       <StreamView class="stream" v-bind="center" :theme="THEME.C">
         <template #title>
-          <InlineSelect v-model="state.view">
+          <InlineSelect v-model="state.view" label="View of the center tile">
             <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
           </InlineSelect>
           <PairMarks :serial="state.serials?.L" :sync="captureStatus" />
@@ -356,8 +353,8 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         </template>
       </StreamView>
       <div class="report">
-        <span class="number" title="Vergence"><span class="name">Vergence</span><span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span></span>
-        <span class="number" title="Depth"><span class="name">Depth</span><span class="value depth">{{ depthText }} <span class="text-unit">m</span></span></span>
+        <span class="number" title="Angle between the mirrors, modelled from where they are"><span class="name">Vergence</span><span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span></span>
+        <span class="number" title="Distance at which the mirrors meet"><span class="name">Depth</span><span class="value depth">{{ depthText }} <span class="text-unit">m</span></span></span>
         <div class="state">
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
@@ -412,7 +409,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           :max="1"
           :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
           :step="0.01"
-          title="Convergence window after the last activity. Hard left disables auto-vergence corrections — a running tracker keeps the foveas following its target; hard right never times out."
+          title="How long the loop converges after the last activity · far left: no corrections · far right: no limit"
         >
           <span>Timeout</span>
           <span>
@@ -444,9 +441,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         label="Zoom Ratio"
         :title="
           state.zoom > 0
-            ? 'Explicit zoom drives both the sliced-view crop and the ' +
-              'template-match magnification (takes priority over ' +
-              'the per-triple override and the measured value)'
+            ? 'Zoom of the sliced view and of the matching, set by hand · 0: the stored or measured value'
             : triple_override !== null
               ? `Auto — using this triple's stored zoom override ` +
                 `(${triple_override.toFixed(2)}x); set a value here to override it`
@@ -503,7 +498,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     </UiPanel>
     <UiPanel
       title="Vergence Angles"
-      hint="Live loop readout — dragging a slider takes over: auto-vergence corrections freeze and the dragged value applies. A running tracker stays on and the foveas keep following it through your manual values. Drag on the view or toggle the tracker off and on to hand control back."
+      hint="The loop&#39;s live values · dragging one holds it, and the tracker goes on · a drag on the view hands it back"
     >
       <template #head>
         <span class="actions">
@@ -516,7 +511,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           />
           <UiButton
             variant="quiet" icon="reset" aria-label="Reset the vergence"
-            title="Zero the loop state — auto re-converges; under a manual hold this zeroes your corrections (a following tracker keeps the aim; otherwise the eyes re-aim at the last target)"
+            title="Reset the loop to zero · it converges again; a value held by hand returns to the target&#39;s aim"
             @click="resetVergence"
           />
         </span>

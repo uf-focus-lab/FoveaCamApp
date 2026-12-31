@@ -40,9 +40,9 @@ export const listenCode = (error: string) => /already in use/.test(error) ? "EAD
   : error.match(/\bE[A-Z]{3,}\b/)?.[0] ?? (/restarting/.test(error) ? "restarting" : "listen_failed");
 
 const WORDS: Record<string, string> = { EADDRINUSE: "port in use" };
-/** A code as it is read; the code itself stands in the title. */
+/** A code as it is read; the code itself stands in the title where the words are others. */
 export const codeWords = (code: string) => WORDS[code] ?? code.replaceAll("_", " ");
-export const codeTitle = (code: string, title: string) => code ? `${title}\n${code}` : title;
+export const codeTitle = (code: string, title: string) => code in WORDS ? `${title}\n${code}` : title;
 
 /** Why no display is connected yet. */
 function connection({ target, connector }: Shown): Reason {

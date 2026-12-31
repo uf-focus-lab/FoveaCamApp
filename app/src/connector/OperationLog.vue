@@ -3,6 +3,7 @@
   spec: docs/spec/application/shared-ui.md#connector
 -->
 <script setup lang="ts">
+import { titleWhileCut } from "@src/ui/cut-title";
 import { computed, nextTick, onMounted, reactive, ref, useTemplateRef, watch } from "vue";
 import { connectorJson } from "@lib/connector/log";
 import type { Operation } from "@lib/connector/types";
@@ -101,9 +102,9 @@ function details(operation: Operation) {
         <div v-for="op in rows" :key="op.seq" v-memo="[op, expanded.has(op.seq), isRunning(op) && now]" class="entry" :class="[operationStatus(op), { sent: op.status === 'sent' }]">
           <button type="button" class="row" :aria-expanded="expanded.has(op.seq)" @click="toggle(op.seq, $event.currentTarget as HTMLElement)">
             <span class="time">{{ clock.format(op.t) }}</span>
-            <span class="who" :title="op.who">{{ op.who }}</span>
+            <span class="who" @pointerenter="titleWhileCut">{{ op.who }}</span>
             <span class="arrow" aria-hidden="true">→</span>
-            <span class="command" :title="op.command">{{ op.command }}</span>
+            <span class="command" @pointerenter="titleWhileCut">{{ op.command }}</span>
             <span v-if="op.error" class="note" :title="op.error.message">{{ op.error.code }}</span>
             <span v-else class="note">{{ brief(isRunning(op) && op.progress !== undefined ? op.progress : op.args) }}</span>
             <span class="duration">{{ duration(op, now) }}</span>

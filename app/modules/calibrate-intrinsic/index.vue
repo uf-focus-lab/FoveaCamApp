@@ -156,8 +156,8 @@ const pendingWrites = usePendingWrites();
             <span class="facts"><span title="Field of view">{{ fovText(v) }}</span><span :title="`Calibrated at ${formatDateTime(v.calibrated_at)}`">{{ formatDateTime(v.calibrated_at).split(" ")[0] }}</span></span>
           </button>
           <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
-          <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
-            title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
+          <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="No calibration to delete"
+            title="Delete this camera's calibration for good · a record shared with other cameras stays for them"
             @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
         </section>
       </UiPanel>

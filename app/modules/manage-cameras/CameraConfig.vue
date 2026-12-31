@@ -262,10 +262,9 @@ const budgetTitle = computed(() => {
   if (!b) return "";
   return (
     `${budgetText.value}\n` +
-    `Trigger pulse covers the slower eye's exposure (${(b.pulseUs / 1000).toFixed(2)} ms). ` +
-    `The minimum interval between triggers (${b.minIntervalMs.toFixed(2)} ms) adds the camera-reported ` +
-    `readout floor and a fixed ${(TRIGGER_FRAME_MARGIN_US / 1000).toFixed(1)} ms overhead margin. ` +
-    `The per-triple settle hold (Settings) adds on top when a tracking app drives the trigger.`
+    `Trigger pulse ${(b.pulseUs / 1000).toFixed(2)} ms: the slower eye's exposure\n` +
+    `Least time between triggers ${b.minIntervalMs.toFixed(2)} ms: with the readout and ${(TRIGGER_FRAME_MARGIN_US / 1000).toFixed(1)} ms of margin\n` +
+    "A tracking app adds the settle hold of the Settings"
   );
 });
 
@@ -334,8 +333,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
         text: "OK · sw+hw trigger",
         tone: "ok",
         title:
-          "Both fovea cameras produced a frame from a software AND a hardware trigger — the trigger input chain is healthy. " +
-          "The strobe-return line (camera Line2) is only proven by a live trigger-sync engage." +
+          "Both foveas gave a frame on a software and on a hardware trigger. The strobe return (camera Line2) shows only in trigger sync." +
           testedAt(r.at),
       }
     : {
@@ -402,7 +400,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
         <UiSelect v-model="role" :label="`Role for camera ${serial}`" :options="ROLE_OPTIONS"
           :title="variant === 'linked'
             ? 'Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair'
-            : 'Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel.'" />
+            : 'Where this camera stands on the rig · a left and a right fovea are edited together as the Fovea Pair'" />
       </UiRow>
 
       <div class="readouts" title="Read-only: set them in the menu of the picture">
@@ -428,7 +426,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
         </UiRow>
         <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
         <span class="reset-config"><ConfirmPopover icon="reset" action="Reset Config" labelled danger
-          title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @confirm="reset" /></span>
+          title="Reset to auto once, clear the role and delete the saved configuration" @confirm="reset" /></span>
       </template>
     </div>
   </section>

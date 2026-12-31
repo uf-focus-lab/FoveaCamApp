@@ -15,7 +15,7 @@ import { refusedTitle } from "@lib/motion-status";
 
 export const GRANT_REASON: Record<ControllerGrant["grant"], string> = {
   granted: "granted",
-  notRequested: "lifted not requested",
+  notRequested: "no app asked for Lifted",
   noMirrorRecord: "no valid mirror record for both mirrors",
   noBind: "cameras not bound in this connection",
   bindMismatch: "a camera does not match the binding",

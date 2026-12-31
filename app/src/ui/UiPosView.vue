@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
 import { pointerObscured } from '../../lib/pointer-obscured';
 import { frameLatest, useLocalEcho } from '../composables/liveInput';
+import { titleWhileCut } from './cut-title';
 import { arrowDelta, clamp, round } from './precision';
 import { beginRelativeDrag, moveRelativeDrag, type Position, type RelativeDrag } from './pos-view-gesture';
 
@@ -329,7 +330,7 @@ function keydown(event: KeyboardEvent) {
       <div v-for="rail in known && !bare ? rails : []" :key="rail.side" class="pos-rail" :class="`pos-rail--${rail.side}`"
         :style="{ '--at': rail.at }" aria-hidden="true">
         <span class="pos-notching" />
-        <span class="pos-reading" :title="`${rail.axis} ${rail.text}`.trim()">
+        <span class="pos-reading" @pointerenter="titleWhileCut">
           <span v-if="rail.axis" class="pos-axis-name">{{ rail.axis }}</span>{{ rail.text }}
         </span>
       </div>
