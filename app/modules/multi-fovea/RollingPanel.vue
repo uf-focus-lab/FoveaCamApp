@@ -10,6 +10,7 @@ import { surface } from "@lib/surface/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import { useOutputOff } from "@src/components/controller-session";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { targetFaultTitle } from "./fault-title";
 import FaultTag from "./FaultTag.vue";
@@ -51,6 +52,7 @@ const targets = defineModel<TargetDefinition[]>({ required: true });
 const { state, telemetry } = props.session;
 const status = steadyFields(() => telemetry.rolling);
 const running = computed(() => status.phase === "running");
+const outputOff = useOutputOff();
 const wideStalled = useStalled(() => running.value, () => surface.framesOf(props.center));
 const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.exposures));
 const cameraFaults = computed(() => streamFaultLines(telemetry.streamFaults).map(f => f.title));
@@ -68,6 +70,12 @@ const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
 const tour = computed(() => tourState({ rolling: status, ready: telemetry.ready, refused: error.value || (telemetry.ready ? "" : props.session.status.error ?? ""), held: held.value,
   cameraFaults: cameraFaults.value, stalls: stalls.value }));
+/** The bar says that no mirror moves, as the pads do; the stalls that follow from it say nothing more. */
+const barMark = computed(() => {
+  const { mark } = tour.value;
+  if (outputOff.value && !recovering.value && mark?.state !== "fault") return outputOff.value;
+  return mark ? { ...mark, text: recovering.value ? "" : markText(mark, status) } : null;
+});
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
 const frameHeight = computed(() => props.center?.shape[0] ?? 0);
 const frame = computed(() => ({ width: frameWidth.value, height: frameHeight.value }));
@@ -372,7 +380,7 @@ async function reseed() {
               @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()">{{ tour.button.icon === "stop" ? "Stop" : "Start" }}</UiButton>
           </span>
           <span class="tour-status">
-            <MotionStatusTag :status="tour.mark ? { ...tour.mark, text: recovering ? '' : markText(tour.mark, status) } : null" />
+            <MotionStatusTag :status="barMark" />
             <span class="recovery" :class="{ hidden: !recovering }">
               <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
                 :disabled="!recovering" @click="revert" />
@@ -443,13 +451,12 @@ async function reseed() {
           <TargetVergence :target="shown" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
           <VisitInspector :model-value="shown" :base-hz="baseHz" rolling :field="region"
-            :refusal="status.faults[shown.id]" :hop="running ? status.hops?.[shown.id] : undefined" :settling="rows[selected]?.pending || rows[selected]?.steering">
+            :refusal="status.faults[shown.id]" :age-ms="track?.ageMs" :hop="running ? status.hops?.[shown.id] : undefined" :settling="rows[selected]?.pending || rows[selected]?.steering">
             <template #tracking>
-              <UiSegmented v-if="shown.location.kind === 'track'" wide label="Tracking kernel"
-                :options="kernels" :model-value="shown.location.kernel ?? 'auto'" @update:model-value="setKernel" />
-              <div v-if="seed" class="info">
-                <span>{{ seed.width }} × {{ seed.height }} px</span>
-                <span v-if="track?.ageMs != null">{{ Math.round(track.ageMs) }} ms</span>
+              <div v-if="seed" class="tracker">
+                <UiSegmented wide label="Tracking kernel"
+                  :options="kernels" :model-value="shown.location.kind === 'track' && shown.location.kernel || 'auto'" @update:model-value="setKernel" />
+                <span title="Tracking patch, px">{{ seed.width }}×{{ seed.height }}</span>
                 <UiButton icon="crosshair" title="Center tracking patch" aria-label="Center tracking patch"
                   :disabled="!region" @click="region && place(centeredBox(region.center, seed, frame))" />
                 <UiButton v-if="running" icon="refresh" :title="reseedTitle" aria-label="Reseed track"
@@ -492,7 +499,7 @@ async function reseed() {
 .gallery { order: -1; margin-right: var(--sp-8); flex: none; }
 .loop-rate { flex: none; margin-left: var(--sp-12); color: var(--text-muted); font-size: var(--fs-label); }
 .rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text); font-size: var(--fs-body); }
-.target-actions, .recovery, .info { display: flex; align-items: center; gap: var(--sp-6); }
+.target-actions, .recovery, .tracker { display: flex; align-items: center; gap: var(--sp-6); }
 .target-actions { height: var(--actions); flex-shrink: 0; }
 .target-actions > * { position: relative; z-index: 1; }
 .auto-order { display: flex; align-items: center; gap: var(--sp-6); white-space: nowrap; color: var(--text-muted); font-size: var(--fs-label); }
@@ -541,9 +548,9 @@ b { color: var(--tint); }
 @container config (width < 380px) { .word { display: none; } }
 .config-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-8); display: flex; flex-direction: column; }
 .config-scroll > :deep(*) { flex: none; }
-.info { color: var(--text-muted); }
-.info > :first-child { margin-right: auto; }
-.details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; gap: var(--sp-4); }
+.tracker { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.tracker > :first-child { flex: 1; }
+.details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
 .warning { color: var(--warn); }
 @container roster (width < 850px) {
   .labelled { padding-inline: 0; width: var(--h-control); flex: none; }

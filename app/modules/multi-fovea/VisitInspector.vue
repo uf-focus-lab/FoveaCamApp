@@ -8,7 +8,8 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import ResidualReadout from "@modules/mirror-link/ResidualReadout.vue";
 import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
-import { SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
+import { normalizeScanPhase, SCAN_HZ_RANGE, SCAN_PHASE_RANGE } from "@modules/mirror-link/scan";
+import { DEFAULT_SCAN_PROFILE } from "@modules/mirror-link/contract";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ, type TourHop } from "./contract";
 import { changeProgram, defaultScanAmp, maxScanAmp, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
@@ -21,6 +22,7 @@ import type { TargetDefinition } from "./planner/targets";
 const target = defineModel<TargetDefinition>({ required: true });
 const props = defineProps<{
   baseHz?: number; rolling?: boolean; field?: RollingField | null; canTrack?: boolean; refusal?: TargetRefusal | null; hop?: TourHop;
+  /** How old the track is now. */ ageMs?: number | null;
   /** The tour does not fly this target's newest edit yet. */ settling?: boolean;
 }>();
 const refusedFor = (key: RefusalKey) => props.refusal?.keys.includes(key) ? targetFaultTitle(props.refusal) : null;
@@ -123,7 +125,7 @@ function setWindow(i: number, percent: number) {
             @update:model-value="target.location.aimOffset[axis] = $event / 1000" />
         </div>
       </div>
-      <div class="row">{{ rolling ? "Age / speed" : "Max age" }}
+      <div class="row"><span v-if="rolling" title="Track age now, ms · its limits beside it">Age <b>{{ ageMs == null ? "—" : Math.round(ageMs) }}</b> / speed</span><template v-else>Max age</template>
         <div class="pair">
           <UiNumberField label="Maximum track age" :model-value="target.location.maxAgeUs / 1000"
             :min="1" :max="limits.maxAgeUs / 1000" :digits="0" :step="5" unit="ms"
@@ -140,42 +142,38 @@ function setWindow(i: number, percent: number) {
       :min="10" :max="100000" :digits="0"
       :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />
     <template v-else-if="scan && profile && effective">
-      <div class="metrics">
-        <div class="frequency">
-          <VisitSlider :model-value="profile.scan_hz" @update:model-value="setFrequency"
-            label="Code rate" :caption="target.autoSelected ? 'Rate' : undefined" :min="rolling ? limits.minHz : SCAN_HZ_RANGE.min"
-            :max="MAX_MULTI_FOVEA_SCAN_HZ" :digits="2" :step="0.1" :neutral="defaultHz" unit="Hz" v-bind="refused('scan_hz')" />
-          <UiButton v-if="target.autoSelected" variant="quiet" icon="reset" :disabled="!target.frequencyOverride"
-            aria-label="Use base code rate" :title="'Use base code rate · ' + defaultHz.toFixed(2) + ' Hz'"
-            @click="setFrequency(defaultHz)" />
+      <div class="sweep">
+        <div class="stack">
+          <div class="frequency">
+            <VisitSlider :model-value="profile.scan_hz" @update:model-value="setFrequency"
+              label="Code rate" :caption="target.autoSelected ? 'Rate' : undefined" :min="rolling ? limits.minHz : SCAN_HZ_RANGE.min"
+              :max="MAX_MULTI_FOVEA_SCAN_HZ" :digits="2" :step="0.1" :neutral="defaultHz" unit="Hz" v-bind="refused('scan_hz')" />
+            <UiButton v-if="target.autoSelected" variant="quiet" icon="reset" :disabled="!target.frequencyOverride"
+              aria-label="Use base code rate" :title="'Use base code rate · ' + defaultHz.toFixed(2) + ' Hz'"
+              @click="setFrequency(defaultHz)" />
+          </div>
+          <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
+            label="Amplitude" :min="0.01" :max="maxAmp" :title="amplitudeTitle"
+            :digits="2" :step="rolling ? 0.01 : 0.1"
+            :neutral="defaultAmp" unit="°" v-bind="refused('scan_amp')" />
         </div>
-        <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
-          label="Amplitude" :min="0.01" :max="maxAmp" :title="amplitudeTitle"
-          :digits="2" :step="rolling ? 0.01 : 0.1"
-          :neutral="defaultAmp" unit="°" v-bind="refused('scan_amp')" />
+        <ScanDial v-if="!target.autoSelected" :model-value="profile.scan_axis_deg" :mode="profile.scan_mode" :inverted="profile.scan_invert"
+          :refusal="refusedFor('scan_axis_deg')" @update:model-value="setAxis" />
+        <span v-else-if="scan.kind === 'strip'" class="axis">Auto axis · {{ profile.scan_axis_deg.toFixed(1) }}°</span>
+      </div>
+      <div class="metrics">
+        <VisitSlider :model-value="normalizeScanPhase(profile.scan_phase)" @update:model-value="profile.scan_phase = normalizeScanPhase($event)" caption="Phase" :label="scan.kind === 'ring' ? 'Orbit phase' : 'Schedule phase'" :title="scan.kind === 'ring' ? 'Orbit phase' : 'Schedule phase'"
+          :min="SCAN_PHASE_RANGE.min" :max="SCAN_PHASE_RANGE.max - 0.001" :digits="3" :step="0.01" :neutral="DEFAULT_SCAN_PROFILE.scan_phase" unit="rad" v-bind="refused('scan_phase')" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"
           :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" v-bind="refused('scan_ratio')" />
-      </div>
-      <div class="row dials">
-        <template v-if="target.autoSelected">
-          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined"
-            :refusal="refusedFor('scan_phase')" />
-          <span v-if="scan.kind === 'strip'" class="axis">Auto axis · {{ profile.scan_axis_deg.toFixed(1) }}°</span>
+        <label v-if="scan.kind === 'strip' && !target.autoSelected">Auto axis <UiToggle label="Auto orientation" :model-value="!!scan.autoAxis"
+          title="Scan perpendicular to the bright strip. Turn the dial to override." @update:model-value="scan.autoAxis = $event" /></label>
+        <template v-if="scan.kind === 'strip'">
+          <VisitSlider v-for="i in [0, 1]" :key="i" :class="{ first: !i }" :model-value="effective.scan_window[i] * 100"
+            :caption="i ? 'End' : 'Start'" :label="i ? 'Window end' : 'Window start'"
+            :min="i ? effective.scan_window[0] * 100 + 0.1 : 0" :max="i ? 100 : effective.scan_window[1] * 100 - 0.1"
+            :digits="1" :step="1" unit="%" v-bind="refused('scan_window')" @update:model-value="setWindow(i, $event)" />
         </template>
-        <template v-else>
-          <ScanDial :model-value="profile.scan_axis_deg" :mode="profile.scan_mode" :inverted="profile.scan_invert"
-            :refusal="refusedFor('scan_axis_deg')" @update:model-value="setAxis" />
-          <label v-if="scan.kind === 'strip'">Auto axis <UiToggle label="Auto orientation" :model-value="!!scan.autoAxis"
-            title="Scan perpendicular to the bright strip. Turn the dial to override." @update:model-value="scan.autoAxis = $event" /></label>
-          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined"
-            :refusal="refusedFor('scan_phase')" />
-        </template>
-      </div>
-      <div v-if="scan.kind === 'strip'" class="metrics">
-        <VisitSlider v-for="i in [0, 1]" :key="i" :model-value="effective.scan_window[i] * 100"
-          :caption="i ? 'End' : 'Start'" :label="i ? 'Window end' : 'Window start'"
-          :min="i ? effective.scan_window[0] * 100 + 0.1 : 0" :max="i ? 100 : effective.scan_window[1] * 100 - 0.1"
-          :digits="1" :step="1" unit="%" v-bind="refused('scan_window')" @update:model-value="setWindow(i, $event)" />
       </div>
     </template>
   </div>
@@ -184,17 +182,20 @@ function setWindow(i: number, percent: number) {
 <style scoped>
 .settings { display: grid; gap: var(--sp-2); }
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-8); }
+/* The dial stands beside two sliders of the same height. */
+.sweep { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-8); }
+.sweep .stack { display: grid; gap: var(--sp-2); }
+.first { grid-column: 1; }
 .frequency { display: flex; gap: var(--sp-4); align-items: center; }
 .frequency .metric { flex: 1; }
 .axis, label, .row, .flown { color: var(--text-muted); font-size: var(--fs-label); }
 label { display: flex; align-items: center; gap: var(--sp-4); justify-content: space-between; white-space: nowrap; }
-.dials { flex-wrap: wrap; }
 .row, .pair { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
 .row { justify-content: space-between; }
 .row > .number { width: var(--w-select); }
 .pair .number { max-width: var(--w-select); flex: 1; }
 .row > .pair:last-child { width: 68%; justify-content: flex-end; }
+b { display: inline-block; min-inline-size: 3ch; color: var(--text); font-weight: var(--fw-text); text-align: end; }
 .infinity { font-size: var(--fs-title); color: var(--text-muted); }
 .program { margin: var(--sp-2) 0; }
-.dials { justify-content: space-between; }
 </style>

@@ -180,17 +180,19 @@ function toggleLink() {
             :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
             :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
             :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
-          <VisitSlider caption="Gain" :empty="!definition" :label="eye + ' gain'"
-            title="Every target uses the lowest active physical gain for this eye. The remaining gain is applied to the preview."
-            :disabled="!enabled || !gains || cameraSetting(eye).autoGain || gainBounds(eye).min >= gainBounds(eye).max"
-            :model-value="cameraSetting(eye).gainDb" :min="gainBounds(eye).min"
-            :max="Math.max(gainBounds(eye).min + 0.1, gainBounds(eye).max)"
-            :digits="1" :step="0.5" unit="dB" @update:model-value="setGain(eye, { gainDb: $event })" />
-          <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!definition || !enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
-            :aria-label="eye + ' auto gain'" title="Digital gain from this eye’s recent preview · the camera’s own gain stays at its minimum"
-            @click="setGain(eye, { autoGain: !cameraSetting(eye).autoGain })">
-            Auto gain
-          </UiButton>
+          <div class="gain">
+            <VisitSlider caption="Gain" :empty="!definition" :label="eye + ' gain'"
+              title="Every target uses the lowest active physical gain for this eye. The remaining gain is applied to the preview."
+              :disabled="!enabled || !gains || cameraSetting(eye).autoGain || gainBounds(eye).min >= gainBounds(eye).max"
+              :model-value="cameraSetting(eye).gainDb" :min="gainBounds(eye).min"
+              :max="Math.max(gainBounds(eye).min + 0.1, gainBounds(eye).max)"
+              :digits="1" :step="0.5" unit="dB" @update:model-value="setGain(eye, { gainDb: $event })" />
+            <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!definition || !enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
+              :aria-label="eye + ' auto gain'" title="Digital gain from this eye’s recent preview · the camera’s own gain stays at its minimum"
+              @click="setGain(eye, { autoGain: !cameraSetting(eye).autoGain })">
+              Auto
+            </UiButton>
+          </div>
         </div>
       </div>
     </div>
@@ -199,24 +201,25 @@ function toggleLink() {
         :title="!definition ? 'No target selected' : !definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'" @update:model-value="toggleLink" />
     </div>
   </section>
-  <TourScope :session="session" :focus="target" :targets="targets" />
-  <section class="rates" aria-label="Tour timing">
-    <span title="Exposures per second of this target">
-      <b class="w4">{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
-    <FaultTag v-if="fault" :fault="fault" />
-    <span v-else title="Longest interval between two exposures of this target">
-      gap <b class="w4">{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
-    <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
-      <b class="w3">{{ rates?.failed ?? 0 }}</b> ✕</span>
-    <span :class="{ warn: rates?.skipped }" :title="'Skipped past the code-boundary deadline · ' + (rates?.skipped ?? 0)">
-      <b class="w3">{{ rates?.skipped ?? 0 }}</b> ⤼</span>
-    <span v-if="health" :class="{ warn: health.underruns || health.restarts }"
-      :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
-        'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
-        'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts,
-        ...Object.entries(health.faults ?? {}).map(([name, n]) => tourFaultTitle(name) + ' · ' + n)].join('\n')">
-      <ProfileMark :grant="grant" /> <b class="w3">{{ health.underruns }}</b> ↯</span>
-  </section>
+  <TourScope :session="session" :focus="target" :targets="targets">
+    <section class="rates" aria-label="Tour timing">
+      <span title="Exposures per second of this target">
+        <b>{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
+      <FaultTag v-if="fault" :fault="fault" />
+      <span v-else title="Longest interval between two exposures of this target">
+        <b>{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms gap</span>
+      <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
+        <b>{{ rates?.failed ?? 0 }}</b> ✕</span>
+      <span :class="{ warn: rates?.skipped }" :title="'Skipped past the code-boundary deadline · ' + (rates?.skipped ?? 0)">
+        <b>{{ rates?.skipped ?? 0 }}</b> ⤼</span>
+      <span v-if="health" :class="{ warn: health.underruns || health.restarts }"
+        :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
+          'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
+          'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts,
+          ...Object.entries(health.faults ?? {}).map(([name, n]) => tourFaultTitle(name) + ' · ' + n)].join('\n')">
+        <b>{{ health.underruns }}</b> ↯ <ProfileMark :grant="grant" /></span>
+    </section>
+  </TourScope>
 </template>
 
 <style scoped>
@@ -233,17 +236,18 @@ function toggleLink() {
 .transfer { position: absolute; top: var(--sp-4); z-index: 1; padding-inline: var(--sp-4); }
 .transfer-icon.points-left { transform: scaleX(-1); }
 .settings { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); }
-.settings > button { justify-self: start; }
-[data-eye="R"] .settings > button { justify-self: end; }
+.gain { display: flex; gap: var(--sp-4); }
+.gain > .metric { flex: 1; }
+.gain > button { flex: none; padding-inline: var(--sp-6); }
 /* In the line between the two columns, at the middle of the rows it links. */
 [data-eye="L"] .settings { margin-inline-end: var(--sp-8); }
 [data-eye="R"] .settings { margin-inline-start: var(--sp-8); }
-.link { position: absolute; inset: auto 0 var(--sp-4); display: grid; place-items: center; block-size: calc(3 * var(--h-control) + 2 * var(--sp-2)); pointer-events: none; }
+.link { position: absolute; inset: auto 0 var(--sp-4); display: grid; place-items: center; block-size: calc(2 * var(--h-control) + var(--sp-2)); pointer-events: none; }
 .link > * { pointer-events: auto; }
-.rates { display: flex; gap: var(--sp-12); align-items: center; min-height: var(--h-control); font-variant-numeric: tabular-nums;
-  border-bottom: 1px solid var(--border); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
-.rates b { display: inline-block; text-align: end; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-text); }
-.rates .w4 { min-inline-size: 4ch; }
-.rates .w3 { min-inline-size: 3ch; }
+/* Beside the pads, a line each. */
+.rates { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; line-height: var(--h-row); font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--text-muted); font: var(--fs-label)/var(--h-row) var(--font-mono); }
+.rates > span { overflow: hidden; }
+.rates b { display: inline-block; min-inline-size: 4ch; text-align: end; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-text); }
 .rates .warn, .rates .warn b { color: var(--warn); }
 </style>
