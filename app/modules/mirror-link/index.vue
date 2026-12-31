@@ -707,9 +707,7 @@ const { "ring-L": stripL, "ring-R": stripR } = useFrames(session, [
   "ring-R",
 ]);
 const RING_VIEW_TITLE =
-  "What the decoder sees, per eye: the polar image of the annulus, the " +
-  "normalized ring with its threshold, or the decoded frame boundaries. " +
-  "Segments enables MirrorLink packet decoding for this eye. All views use the same optical grid.";
+  "What the decoder sees of this eye: the polar image, the ring against its threshold, or the frame boundaries · Segments also decodes packets";
 function rectifyTitle(side: Eye) {
   return waiting.value ?? (state.display_profiles[side].rectify && !state.rectifyPipes[side]
     ? "On, not in effect: no undistortion for this camera · the picture is as taken"
@@ -993,7 +991,7 @@ const statusR = computed(() => ringStatus("R"));
               {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
             </UiButton>
             <UiButton ref="vergenceButton" class="settings-button" icon="sliders"
-              title="Auto vergence settings" aria-label="Auto vergence settings" :pressed="vergenceOpen" />
+              title="Auto vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" />
           </span>
           <div class="scan-status" :class="scanSummary.tone" :title="scanSummary.title">
             <StateGlyph v-if="scanGlyph" :state="scanGlyph" :title="scanSummary.title" />
