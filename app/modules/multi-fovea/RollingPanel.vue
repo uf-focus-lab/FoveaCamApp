@@ -382,16 +382,16 @@ async function reseed() {
               :title="tileMarks[i]?.title"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :feed="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}<StateGlyph :class="{ hidden: !tileMarks[i] }" :state="tileMarks[i]?.state ?? 'warning'"
-                :size="11" :title="tileMarks[i]?.title" /></b>
               <span class="summary">
+                <b>#{{ row.number }}</b>
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_LABEL[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
+                <StateGlyph v-if="tileMarks[i]" :state="tileMarks[i]!.state" :size="11" :title="tileMarks[i]!.title" />
                 <StateGlyph v-if="row.pending" :state="error ? 'fault' : 'pending'" :size="11"
                   :title="error ? 'Not applied · ' + error : 'Updating'" />
-                <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
               </span>
+              <span v-if="row.enabled && tracks[i]" class="track-status" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
             </button>
             <span v-if="autoSelect && targets[i].autoSelected" class="close managed" title="Automatically selected">Auto</span>
             <UiButton v-else class="close ui-small" icon="close" variant="quiet" :aria-label="'Remove target ' + row.number"
@@ -504,14 +504,16 @@ async function reseed() {
 .choose :deep(.thumb) { position: absolute; inset: 0; outline: none; }
 .tile:has(.choose:focus-visible)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
   border: 2px solid var(--ui-accent); border-radius: inherit; }
-.target-id, .summary { position: absolute; left: var(--sp-4); background: #090b0ec9; border-radius: var(--radius); padding: var(--sp-2) var(--sp-4); }
-.target-id { top: var(--sp-4); }
+/* The number and the marks in one chip; a track's state, when it has one, at the foot. */
+.summary, .track-status { position: absolute; left: 0; box-sizing: border-box; max-width: 100%; padding: var(--sp-2) var(--sp-4);
+  background: #090b0ec9; border-radius: var(--radius); color: #edf0f5; font-size: var(--fs-label); white-space: nowrap; }
+.summary { top: 0; display: flex; align-items: center; gap: var(--sp-2); }
+.track-status { bottom: 0; overflow: hidden; text-overflow: ellipsis; }
 b { color: var(--tint); }
-.summary { bottom: var(--sp-4); max-width: calc(100% - 10px); display: flex; align-items: center; gap: var(--sp-4);
-  color: #edf0f5; font-size: var(--fs-label); white-space: nowrap; box-sizing: border-box; }
 .summary > svg { flex: none; height: 13px; width: 13px; color: var(--tint); }
-.summary > span { text-overflow: ellipsis; overflow: hidden; }
-.close { position: absolute; top: var(--sp-4); right: var(--sp-4); background: #090b0ec9; color: #edf0f5; }
+.close { position: absolute; bottom: 0; right: 0; background: #090b0ec9; color: #edf0f5; }
+.close:not(.managed) { opacity: 0; }
+.tile:hover > .close, .close:focus-visible { opacity: 1; }
 .managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
 /* A label, a mode and a slider: at its least width, and at its largest. */
 .config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
@@ -521,7 +523,6 @@ b { color: var(--tint); }
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
 .tour { flex: none; }
 .tour.running { color: var(--ok); }
-.target-id { display: flex; align-items: center; gap: var(--sp-4); }
 /* The mark's name and the recovery share their place. */
 .tour-status { flex: none; display: grid; align-items: center; font-size: var(--fs-label); }
 .tour-status > * { grid-area: 1 / 1; }

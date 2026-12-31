@@ -15,7 +15,7 @@ panel takes 28 % of the width, 344 to 432 px. When the space to its left reaches
 of 4:3, the targets move into a 160 px column next to the settings and
 the camera gains the height of the target row. In narrower layouts the
 targets remain below the frame. A live 4:3 crop fills each card. The target
-number, mode, tracking status and remove button sit over the image.
+number, mode and tracking status sit over the image, and the remove button under the pointer or focus.
 The list scrolls independently of its actions.
 
 ### Automatic targets
