@@ -528,7 +528,7 @@ window.addEventListener("keydown", (e) => {
   --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + var(--h-control) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
 .view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
-.capture { flex: 1; }
+.capture { inline-size: var(--w-choice); }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 .remote { inline-size: var(--w-choice); }
