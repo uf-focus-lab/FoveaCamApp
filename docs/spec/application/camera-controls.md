@@ -64,8 +64,10 @@ A right click opens it at the pointer; the button in the caption opens it from t
 
 - The frame goes on under it. It is drawn outside the tile, so the tile sees the pointer leave and
   steering stops, as under a drawer. While a drag steers, no menu opens.
-- One is open at a time. A press outside or Escape closes it, and that press does nothing else: it
-  neither steers a mirror nor presses a button.
+- One is open at a time. A press outside, with any button, or Escape closes it, and that press does
+  nothing else (`swallowPress`): it steers no mirror, presses no button, resets no slider and opens
+  no other menu.
+- It closes when its camera goes or the session ends.
 - Up and Down go between the rows; Left and Right move a slider.
 - A row ends in **Auto** and **Auto once**, or in the lock while a run holds the value: its height is
   the same in every state. A value the camera lacks has no row.

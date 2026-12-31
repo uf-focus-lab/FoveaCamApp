@@ -9,7 +9,8 @@ import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
 import UiRow from "@src/ui/UiRow.vue";
-import { CAMERA_ROWS, nextStop } from "./tile-menu";
+import { sessionDown } from "./crash-bar";
+import { CAMERA_ROWS, nextStop, swallowPress } from "./tile-menu";
 
 const props = defineProps<{
   at: { x: number; y: number };
@@ -25,6 +26,8 @@ const cameraRows = inject(CAMERA_ROWS, null);
 const body = useTemplateRef<HTMLElement>("body");
 const open = ref(false);
 watch(open, (now) => { if (!now) emit("close"); });
+const shut = () => { open.value = false; };
+watch(sessionDown, (down) => { if (down) shut(); });
 /** Opens once its height is known, or without the rows of a camera that does not answer. */
 const show = () => { open.value = true; };
 const ANSWER_MS = 200;
@@ -41,28 +44,14 @@ function step(event: KeyboardEvent) {
 }
 
 const outside = (event: Event) => !body.value?.contains(event.target as Node) && !(event.target as Element).matches?.(".ui-popover");
-const stop = (event: Event) => {
-  event.preventDefault();
-  event.stopImmediatePropagation();
-};
-/** The press that closes the menu steers no mirror and presses no button. */
-function press(event: MouseEvent) {
-  if (!outside(event)) return;
-  event.stopImmediatePropagation();
-  if (event.type !== "pointerdown" || event.button !== 0) return;
-  addEventListener("click", stop, { capture: true, once: true });
-  addEventListener("pointerup", () => setTimeout(() => removeEventListener("click", stop, true)), { capture: true, once: true });
-}
-addEventListener("pointerdown", press, true);
-addEventListener("mousedown", press, true);
+const letPress = swallowPress(window, outside);
 onBeforeUnmount(() => {
   clearTimeout(late);
-  removeEventListener("pointerdown", press, true);
-  removeEventListener("mousedown", press, true);
+  letPress();
 });
 
 function run(action: { run(): void }) {
-  open.value = false;
+  shut();
   action.run();
 }
 </script>
@@ -76,7 +65,7 @@ function run(action: { run(): void }) {
         <UiRow v-for="(value, name) in info" :key="name" :label="name" :title="hints?.[name]"><template #value>{{ value }}</template></UiRow>
       </section>
       <section>
-        <component :is="cameraRows" v-if="serial && cameraRows" :serial="serial" @ready="show" />
+        <component :is="cameraRows" v-if="serial && cameraRows" :serial="serial" @ready="show" @gone="shut" />
         <slot />
       </section>
       <section v-if="actions.length">

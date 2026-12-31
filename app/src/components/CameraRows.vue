@@ -14,19 +14,21 @@ import { exposureDetents, fromTrack, toTrack } from "./exposure-scale";
 
 const props = defineProps<{ serial: string }>();
 /** Which rows there are is known. */
-const emit = defineEmits<{ ready: [] }>();
+const emit = defineEmits<{ ready: []; /** The camera or the session has gone. */ gone: [] }>();
 const session = useSession(cameras, "cameras");
 
 /** Undefined until the camera has answered. */
 const values = shallowRef<CameraValues | null>();
 let edits = 0;
 async function read() {
-  const before = edits;
+  const before = edits, had = !!values.value;
   try {
     const now = await session.call("cameraValues", { serial: props.serial });
+    if (had && !now) emit("gone");
     if (before === edits) values.value = now; // else older than what an edit answered
   } catch {
     clearInterval(timer); // reported by the session client
+    if (had) emit("gone");
   }
   emit("ready");
 }

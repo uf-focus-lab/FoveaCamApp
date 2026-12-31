@@ -187,6 +187,10 @@ export function pairDivergence(left: PairSideView, right: PairSideView): string[
   return diffs;
 }
 
+/** Differences that are set right with a pair control of the page, which waits for a choice of
+ *  side. Exposure and gain are set per tile, so a difference in them blocks nothing. */
+export const blocksPair = (key: string): boolean => !/^(exposure|gain)(_auto)?$/.test(key);
+
 // ---- Fovea-pair trigger budget ----------------------------------------------
 //
 // AUTHORITY: the cameras' EXPOSURE CONFIG is authoritative and

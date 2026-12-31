@@ -41,7 +41,7 @@ import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { FLICKER_HZ } from "@src/components/exposure-scale";
 import ParameterRow, { type ModeOption, type Parameter } from "./ParameterRow.vue";
-import { CAMERA_CONTROLS, ROLE, THEME, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
+import { blocksPair, CAMERA_CONTROLS, ROLE, THEME, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type {
@@ -179,6 +179,9 @@ const controls: Parameter[] = [frameRate, blackLevel];
 // from exposure (see the trigger budget).
 const available = computed(() => controls.filter((c) => c.available() && (variant !== "pair" || c.key !== "frame_rate")));
 
+/** Set in the menu of the tile. */
+const SHOWN = CAMERA_CONTROLS.filter(({ key }) => key === "exposure" || key === "gain");
+
 const role = field("role");
 const ROLE_OPTIONS = [
   { value: undefined, label: "[ NONE ]" },
@@ -225,6 +228,7 @@ for (const c of CAMERA_CONTROLS) {
   KEY_LABELS[c.key] = c.label;
   if (c.autoKey) KEY_LABELS[c.autoKey] = `${c.label} mode`;
 }
+const locked = computed(() => divergent.value.some(blocksPair));
 const divergentLabels = computed(() =>
   divergent.value.map((k) => KEY_LABELS[k] ?? k).join(", "),
 );
@@ -345,8 +349,8 @@ const triggerReadout = computed<TriggerReadout>(() => {
   <UiPanel v-if="variant === 'pair'" class="ui-controls native-controls" title="Fovea Pair" line>
     <template #head>
       <span class="linked" title="Edits apply to both cameras · a change of role unlinks"><UiIcon name="link" :size="12" />L + R</span>
-      <template v-if="view && !divergent.length">
-        <UiSelect v-if="view.pixel_format_options?.length" v-bind="format" @update:model-value="changePixelFormat($event!)" />
+      <template v-if="view">
+        <UiSelect v-if="!locked && view.pixel_format_options?.length" v-bind="format" @update:model-value="changePixelFormat($event!)" />
         <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
         <div v-if="pair" class="trigger">
           <UiButton
@@ -365,16 +369,15 @@ const triggerReadout = computed<TriggerReadout>(() => {
         </div>
       </template>
     </template>
-    <!-- Divergent pair: explicit unify choice before any linked edit. -->
-    <div v-if="view && divergent.length" class="unify">
-      <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
-      <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
-        @click="unify(pair!.left)">Use Left settings</UiButton>
-      <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
-        @click="unify(pair!.right)">Use Right settings</UiButton>
-    </div>
-    <div v-else-if="view" class="parameters">
-      <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
+    <div v-if="view" class="parameters">
+      <template v-if="!locked"><ParameterRow v-for="c in available" :key="c.key" :parameter="c" /></template>
+      <div v-if="divergent.length" class="unify">
+        <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
+        <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
+          @click="unify(pair!.left)">Use Left settings</UiButton>
+        <UiButton :pending="unifyBusy" title="Copy the right camera's settings onto the left camera"
+          @click="unify(pair!.right)">Use Right settings</UiButton>
+      </div>
     </div>
   </UiPanel>
 
@@ -397,6 +400,14 @@ const triggerReadout = computed<TriggerReadout>(() => {
             ? 'Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair'
             : 'Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel.'" />
       </UiRow>
+
+      <div class="rows" title="Read-only: set them in the menu of the picture">
+        <template v-for="{ key, label, autoKey, availableKey, format } in SHOWN" :key="key">
+          <UiRow v-if="view[availableKey as keyof CameraView]" :label="label" aligned>
+            <template #value>{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " (auto)" }}</template>
+          </UiRow>
+        </template>
+      </div>
 
       <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
       <div v-if="variant === 'linked'" class="rows" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
@@ -435,7 +446,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
 .hidden { visibility: hidden; }
 
 .linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--accent-bright); font-size: var(--fs-label); }
-.unify { display: flex; align-items: center; gap: var(--sp-4); }
+.unify { grid-column: span 2; display: flex; align-items: center; gap: var(--sp-4); }
 
 // Over the last column of cameras.
 .trigger {
