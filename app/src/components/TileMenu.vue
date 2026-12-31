@@ -92,7 +92,7 @@ function run(action: { run(): void }) {
 </template>
 
 <style scoped>
-.tile-menu { --w-slider: 100%; inline-size: calc(clamp(var(--w-slider), var(--tile-width), var(--w-side)) - 2 * var(--sp-8)); font-size: var(--fs-body); }
+.tile-menu { --w-slider: 100%; inline-size: calc(clamp(var(--w-label) + var(--w-slider-min), var(--tile-width), var(--w-side)) - 2 * var(--sp-8)); font-size: var(--fs-body); }
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }
