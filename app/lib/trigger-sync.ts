@@ -14,6 +14,7 @@
 
 import type { PairTriggerBudget } from "@lib/camera-config";
 import type { CameraName } from "core/Controller";
+import { usToNs } from "@lib/util/time";
 
 /** Camera lines selected for a capture. */
 export type FrameCameras = CameraName[];
@@ -166,6 +167,20 @@ export class TriggerSpanSampler {
   }
 }
 
+/** Earliest a new repeating exposure opens after it is requested. */
+export const EXPOSE_LEAD_NS = 10_000_000n;
+/** This many periods in a row without an OK exposure, none of them during an
+ *  edit, blame the cabling: at 50 Hz, longer than the 150 ms the motion stream
+ *  rides out on its own, so only a missing trigger or strobe lasts. */
+export const NO_OK_PERIODS = 10;
+
+/** No OK exposure for {@link NO_OK_PERIODS} periods since `seenNs`, the eye's
+ *  last one or its first record, or since the last edit. */
+export function isSilent(seenNs: bigint | undefined, settledNs: bigint, nowNs: bigint, periodUs: number): boolean {
+  const since = seenNs !== undefined && seenNs < settledNs ? settledNs : seenNs;
+  return since !== undefined && nowNs - since > usToNs(NO_OK_PERIODS * periodUs) + EXPOSE_LEAD_NS;
+}
+
 /** Consecutive identical-reason exposure failures (reject/timeout) before the
  *  passive fault gate trips: long enough to never trip on a transient reject,
  *  short enough to restore free-run before the frozen feed reads as a hang. */
@@ -199,18 +214,19 @@ export class TriggerFaultDetector {
     this.tripped = false;
   }
 
-  /** A reject/timeout carrying `reason`. Returns the reason the FIRST time the
+  /** A reject/timeout carrying `reason`; `silent`: also long since a good exposure
+   *  ({@link isSilent}), without which the streak goes on but does not trip. Returns the reason the FIRST time the
    *  streak reaches the threshold, else null (including every failure past the
    *  trip — the session acts once). */
-  onFailure(reason: string, key = reason): string | null {
-    if (key !== this.key) {
-      this.key = key;
+  onFailure(reason: string, silent = true): string | null {
+    if (reason !== this.key) {
+      this.key = reason;
       this.streak = 1;
       this.tripped = false;
     } else {
       this.streak++;
     }
-    if (!this.tripped && this.streak >= this.threshold) {
+    if (!this.tripped && this.streak >= this.threshold && silent) {
       this.tripped = true;
       return reason;
     }

@@ -4,7 +4,6 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  PAIR_EPS_SPAN,
   PAIR_LINKED_CONTROLS,
   pairDivergence,
   type PairSideView,
@@ -68,12 +67,12 @@ describe("pairDivergence", () => {
     expect(diffs).toEqual([]);
   });
 
-  it("flags a manual value past the span tolerance, tolerates quantization inside it", () => {
-    const span = 100000 - 10; // exposure_range span
-    const inside = side({ exposure: 8000 + span * PAIR_EPS_SPAN * 0.5 });
-    const outside = side({ exposure: 8000 + span * PAIR_EPS_SPAN * 2 });
-    expect(pairDivergence(side(), inside)).toEqual([]);
-    expect(pairDivergence(side(), outside)).toEqual(["exposure"]);
+  it("compares exposure by ratio, however wide the range, and gain in dB", () => {
+    const exposure_range = { min: 4, max: 30e6 };
+    const than = (other: Partial<PairSideView>) => pairDivergence(side({ exposure_range }), side({ exposure_range, ...other }));
+    expect(than({ exposure: 8060, gain: 3.55 })).toEqual([]);
+    expect(than({ exposure: 8200 })).toEqual(["exposure"]);
+    expect(than({ gain: 3.7 })).toEqual(["gain"]);
   });
 
   it("ignores frame-rate differences entirely", () => {

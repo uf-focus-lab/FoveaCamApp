@@ -16,6 +16,8 @@ export type CameraValue = {
   auto: AutoMode | null;
   /** The app whose run holds it now; null while it is free. */
   holder: string | null;
+  /** Why Auto and Auto once cannot be switched on now; null when they can. */
+  autoBlocked: string | null;
   /** The same value of the other fovea camera while the two are synced. */
   other: { role: "L" | "R"; value: number; auto: AutoMode | null } | null;
 };
@@ -23,6 +25,8 @@ export type CameraValue = {
 export type CameraValues = Record<CameraValueKey, CameraValue | null> & {
   /** Whether an edit sets both fovea cameras; null for a camera that is not one of a pair. */
   synced: boolean | null;
+  /** The camera's pixel format; null when it does not tell. */
+  format: string | null;
 };
 
 export const cameras = defineContract({

@@ -55,6 +55,14 @@ describe("reading and writing", () => {
     expect(readCameraValue(camera({ gain_available: false }), "gain", null)).toBeNull();
   });
 
+  it("shows the camera's own exposure while a run times it by the trigger's width", () => {
+    const timed = camera({ exposure_time_available: false });
+    expect(readCameraValue(timed, "exposure", "MirrorLink", { value: 4400, auto: "Off" })).toEqual({ value: 4400, min: 20, max: 30_000, auto: "Off", holder: "MirrorLink" });
+    const none = camera({ exposure_time_available: false, exposure_range: { min: 0, max: 0 } });
+    expect(readCameraValue(none, "exposure", "MirrorLink", { value: 4400 })).toMatchObject({ min: 2200, max: 8800, auto: null });
+    expect(readCameraValue(timed, "exposure", null, { value: 4400 })).toBeNull();
+  });
+
   it("a value leaves auto and stays in range", () => {
     const cam = camera();
     expect(writeCameraValue(cam, "exposure", { value: 1e6 })).toEqual({ exposure_auto: "Off", exposure: 30_000 });

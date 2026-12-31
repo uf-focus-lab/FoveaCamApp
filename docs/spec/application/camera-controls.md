@@ -14,22 +14,33 @@ until asked. It takes no camera lease: it reaches a camera only while the app ho
 
 | Command | Answer |
 |---|---|
-| `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `holder`; null for a value with no row here, and for a camera that is not open |
+| `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `autoBlocked` (why Auto cannot be switched on), `holder`; also `synced` and the pixel `format`; null for a value with no row here, and for a camera that is not open |
 | `setCameraValue({ serial, key, value?, auto? })` | writes the running camera, saves it, answers as above; refused while the app sets the value |
 | `setFoveaSync({ on })` | saves the setting; writes no camera |
 
 Exposure is in µs, gain in dB. A value is clamped to the camera's range and takes the camera out of
 auto. `auto` is the camera's own mode: `Once`, `Continuous`, or `Off`, which alone keeps the value the
 camera found. Edits are saved 300 ms after the last one, and at the end of the session. Unify saves
-pending edits before it copies; Reset Config drops those of its camera. Under trigger sync a saved exposure sets the pulse anew.
+pending edits before it copies; Reset Config drops those of its camera.
+
+### Under trigger sync {#trigger-sync}
+
+While trigger sync is engaged it is the one that changes the exposure of its two cameras (`followExposure`):
+it stops the repeating exposure, writes the cameras, and asks once for exposures with the pulse that fits.
+The command answers two periods later, when the edit has settled, so of a drag only the newest value
+follows. A gain edit, and the save of an exposure, restart nothing: the request is the same. Failures
+while an edit settles are not counted, and none is a wiring fault before ten periods without a good
+exposure since (`isSilent`, MirrorLink's rule too). Auto and Auto once cannot be switched on: the pulse
+is as long as the exposure, so it must be a set one. Auto that was on can be switched off.
 
 ### Both foveas {#sync}
 
 `fovea_sync` in the `config` document, on by default, is one setting for every app. While it is on, an
 edit of either fovea camera (value, Auto, Auto once) sets both in one command; `editedCameras` decides.
 Turning it on writes nothing: the next edit does, and only its own key. Each menu shows its own
-camera's value; a row whose other camera has another one (`differs`) says so with a warning glyph,
-the other value in its tooltip. A value is clamped to the range both cameras have. When auto ends, both
+camera's value; a value that the other camera has differently is named beside the link button with a warning
+glyph, the other value in its tooltip. `controlDifference` decides, for Unify in Manage Cameras too:
+another mode, or by hand an exposure more than 1 % or a gain more than 0.1 dB apart. A value is clamped to the range both cameras have. When auto ends, both
 keep the value that the edited camera found. A row is held while either camera an edit would set is
 held, and both are checked before either is written. If one camera then refuses, the command fails with
 its serial, the other keeps and saves the value, the menu shows what the cameras have, and the glyph's
@@ -45,7 +56,8 @@ Two controls never set the same value. One rule, in `app/orchestrator/camera-set
 - **The app has its own control for it** (`ownCameraValues(serial, keys)`, until its scope ends): the
   menu has no such row. The app may put its own control in the `menu` slot of the tile.
 - **A run overrides it now** (`recordCameraSettings`: the value to put back is recorded): the row
-  stays, disabled, with a lock and the app's name as tooltip.
+  stays, disabled, with a lock and the app's name as tooltip. Where the trigger's width times the exposure,
+  the camera has none: the row shows the recorded one.
 - **Else** the row sets it.
 
 | App | Exposure L, R | Gain L, R | Wide camera |
@@ -62,7 +74,7 @@ an app window provides them (`CAMERA_ROWS`), so a projection or a recording has 
 
 A right click opens it at the pointer; the button in the caption opens it from there. It lists:
 
-1. the tile's `info` lines, with `infoHints` as tooltips;
+1. the tile's `info` lines, with `infoHints` as tooltips, and the camera's pixel format;
 2. Exposure and Gain of the tile's camera (`cameraOf`: the serial in its pipe id), then what the app
    puts in the `menu` slot;
 3. Project to window and Fullscreen, where the tile has them.

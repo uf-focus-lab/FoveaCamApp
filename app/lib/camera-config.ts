@@ -149,9 +149,20 @@ const ZERO_RANGE: Range = { min: 0, max: 0 };
 export const PAIR_LINKED_CONTROLS: readonly CameraControl[] =
   CAMERA_CONTROLS.filter((c) => c.key !== "frame_rate");
 
-/** Value-compare tolerance as a fraction of the control's range span (cameras
+/** Tolerance of a control but exposure and gain, as a fraction of its range span (cameras
  *  quantize writes, so exact equality would flag matched pairs as divergent). */
 export const PAIR_EPS_SPAN = 0.005;
+
+/** How two cameras differ in one control: in who sets it, or in a value that the operator set in
+ *  both. An exposure is compared by ratio (1 %), for its range spans seven decades; gain within 0.1 dB. */
+export function controlDifference(key: string, a: Setting, b: Setting, span = 0): "mode" | "value" | null {
+  const mode = a.auto ?? "Off";
+  if (mode !== (b.auto ?? "Off")) return "mode";
+  if (mode !== "Off") return null;
+  const tolerance = key === "exposure" ? 0.01 * Math.max(a.value, b.value) : key === "gain" ? 0.1 : span * PAIR_EPS_SPAN;
+  return Math.abs(a.value - b.value) > tolerance ? "value" : null;
+}
+type Setting = { value: number; auto?: AutoMode | null };
 
 /** The pair-comparable half of a camera snapshot (structurally satisfied by
  *  the manage-cameras wire `CameraView`). */
@@ -164,7 +175,7 @@ export type PairSideView = CameraControlsView & { pixel_format: string };
  * - `pixel_format` and each auto mode compare exactly;
  * - a control's VALUE counts only when both sides hold it manually (`Off`) —
  *   under an auto mode the camera meters it live, which is not a config
- *   divergence — and only past `PAIR_EPS_SPAN` of the range span;
+ *   divergence — and only past the tolerance of `controlDifference`;
  * - controls unavailable on either side are skipped (nothing to link).
  */
 export function pairDivergence(left: PairSideView, right: PairSideView): string[] {
@@ -174,15 +185,11 @@ export function pairDivergence(left: PairSideView, right: PairSideView): string[
   if (left.pixel_format !== right.pixel_format) diffs.push("pixel_format");
   for (const ctrl of PAIR_LINKED_CONTROLS) {
     if (!l[ctrl.availableKey] || !r[ctrl.availableKey]) continue;
-    if (ctrl.autoKey && l[ctrl.autoKey] !== r[ctrl.autoKey]) {
-      diffs.push(ctrl.autoKey);
-      continue;
-    }
-    if (ctrl.autoKey && l[ctrl.autoKey] !== "Off") continue;
     const spanOf = (range?: Range) => (range ? range.max - range.min : 0);
     const span = Math.max(spanOf(l[ctrl.rangeKey]), spanOf(r[ctrl.rangeKey]));
-    if (Math.abs(l[ctrl.key] - r[ctrl.key]) > span * PAIR_EPS_SPAN)
-      diffs.push(ctrl.key);
+    const setting = (side: Record<string, any>): Setting => ({ value: side[ctrl.key], auto: ctrl.autoKey && side[ctrl.autoKey] });
+    const difference = controlDifference(ctrl.key, setting(l), setting(r), span);
+    if (difference) diffs.push(difference === "mode" ? ctrl.autoKey! : ctrl.key);
   }
   return diffs;
 }

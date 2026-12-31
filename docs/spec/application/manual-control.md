@@ -88,8 +88,8 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
   a fast OFF→ON toggle can't interleave enables with in-flight disables: `armTrigger` L
   then R (revert-on-failure), an epoch guard against disengage-during-await, then one native
   repeating pair exposure on the lease (`cameras: ["L","R"]`, pulse, `afterSettleUs` = the settle
-  time, `everyUs` from `pairTriggerBudget`); stopping it cancels the request. A camera timing
-  change restarts the exposure with a new budget; a reconnected controller disengages and the
+  time, `everyUs` from `pairTriggerBudget`); stopping it cancels the request. An exposure
+  edit goes [through it](./camera-controls.md#trigger-sync), another timing change restarts the exposure; a reconnected controller disengages and the
   retry re-engages on it. A fault that ends the lease's programs (`endsPrograms`) disengages at once, for the
   repeating exposure went with them. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
   the achieved Hz on ≥1 s maturity windows.

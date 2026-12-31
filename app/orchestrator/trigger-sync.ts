@@ -6,6 +6,7 @@ import {
   engageFailureReason,
   firstErrorLine,
   frameRequestFromBudget,
+  isSilent,
   triggerBlockReason,
   triggerFaultBlocked,
   triggerFaultMessage,
@@ -16,6 +17,7 @@ import {
 } from "@lib/trigger-sync";
 import type { CalibratedTriple } from "./calibration.js";
 import { cameraConfigPath } from "./camera.js";
+import { followExposure, type ExposureChange } from "./camera-settings.js";
 import {
   armTrigger,
   disarmTrigger,
@@ -27,8 +29,12 @@ import { stoppedTitle } from "@lib/motion-status";
 import { endsPrograms, plannerStop, type MotionLease } from "./motion-node.js";
 import { guarded, report, span, timeSpan } from "./diagnostics.js";
 import { subscribe } from "./store-hub.js";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const eyes = ["L", "R"] as const;
+/** An edit has settled this many periods after the new pulse is asked for: the frame under way
+ *  and the next one may still have the old exposure. */
+const SETTLE_PERIODS = 2;
 const DETACHED = "controller or camera pair detached";
 
 export type PairExposureRequest = ReturnType<typeof frameRequestFromBudget>;
@@ -38,7 +44,7 @@ interface TriggerSyncOptions {
   controller(): { connected: boolean; enabled: boolean } | null;
   motion(): MotionLease | null;
   /** Starts the session's repeating pair exposure for `request` and returns its
-   *  stop. Called again with a new request when a camera's timing changes. */
+   *  stop. Called again with a new request when a camera's timing changes, once for each edit. */
   expose(request: PairExposureRequest): () => void;
   poseReady(): boolean;
   intent(): boolean;
@@ -106,12 +112,50 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     frames: number;
     rejects: number;
     timeouts: number;
+    generation: number;
+    /** The last good exposure, or the engagement. */
+    seenNs: bigint;
+    /** When the last edit had settled; null during one. */
+    settledNs: bigint | null;
   } | null = null;
   const rate = new TriggerRateWindow();
   const sampler = new TriggerSpanSampler();
   const fault = new TriggerFaultDetector();
   const reported = new Set<string>();
   const queue = createTriggerOpChain(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
+
+  const nowNs = () => BigInt(Math.round(opts.now() * 1e6));
+
+  let changes: Promise<unknown> = Promise.resolve();
+  function inTurn<T>(run: () => Promise<T>): Promise<T> {
+    const done = changes.then(run);
+    changes = done.catch(() => {});
+    return done;
+  }
+
+  /** Writes with no exposure asked for, then asks for exposures with the pulse that fits. Resolves
+   *  once settled, so that of a drag only the newest value follows. */
+  async function retime<T>(write: () => T): Promise<T> {
+    const held = live;
+    if (!held || held.generation !== generation) return write();
+    held.settledNs = null;
+    held.stopExposures();
+    try {
+      return write();
+    } finally {
+      held.budget = budgetFor(held.triple);
+      held.stopExposures = opts.expose(frameRequestFromBudget(held.budget, held.triple.settleTimeUs));
+      await sleep(SETTLE_PERIODS * held.budget.minIntervalMs);
+      held.settledNs = nowNs();
+      if (live === held) fault.reset();
+    }
+  }
+  const change: ExposureChange = (write) => inTurn(() => retime(write));
+
+  /** A saved setting may have changed the timing; an edit through `change` has set the pulse already. */
+  const refresh = () => void inTurn(async () => {
+    if (live && JSON.stringify(budgetFor(live.triple)) !== JSON.stringify(live.budget)) await retime(() => {});
+  }).catch(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
 
   function publishBlocked(reason: string | null): void {
     if (reason === blocked) return;
@@ -194,12 +238,13 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       if (!live) return;
       if (kind === "reject") live.rejects++;
       else live.timeouts++;
+      if (live.settledNs === null) return; // an edit is settling
       if (sampler.shouldLog(kind, reason)) span(`trigger-sync.${kind}`, 0, { reason, exposuresSoFar });
       if (!reported.has(reason)) {
         reported.add(reason);
         report("trigger-sync", reason, "warning");
       }
-      const tripped = fault.onFailure(reason, reason);
+      const tripped = fault.onFailure(reason, isSilent(live.seenNs, live.settledNs, nowNs(), live.budget.minIntervalMs * 1000));
       if (!tripped) return;
       faulted = true;
       report("trigger-sync", triggerFaultMessage(tripped), "error");
@@ -212,6 +257,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         live.frames++;
         rate.onExposure();
         fault.onExposure();
+        live.seenNs = nowNs();
         if (sampler.shouldLog("exposure")) span("trigger-sync.exposure", 0, {
           frameId: record.frameId,
           exposureMs: record.triggerNs !== null && record.releaseNs !== null
@@ -228,20 +274,14 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       } else if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
         failed("reject", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
     });
-    const request = () => frameRequestFromBudget(live?.budget ?? budget, triple.settleTimeUs);
-    const refresh = () => {
-      if (!live) return;
-      live.budget = budgetFor(triple);
-      live.stopExposures();
-      live.stopExposures = opts.expose(request());
-    };
     live = {
       triple, controller, motion, budget,
       stopExposures: () => {},
       frames: 0, rejects: 0, timeouts: 0,
-      unsubs: [onExposure, onFault, ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
+      generation: attempt, seenNs: nowNs(), settledNs: 0n,
+      unsubs: [onExposure, onFault, followExposure(eyes.map(eye => triple.leases[eye].camera.serial), change), ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
     };
-    live.stopExposures = opts.expose(request());
+    live.stopExposures = opts.expose(frameRequestFromBudget(budget, triple.settleTimeUs));
     publishBlocked(null);
     publishTelemetry();
   }

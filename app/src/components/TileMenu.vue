@@ -30,6 +30,11 @@ const shut = () => { open.value = false; };
 watch(inject(PAGE_DEAD, ref(false)), (dead) => { if (dead) shut(); });
 /** Opens once its height is known, or without the rows of a camera that does not answer. */
 const show = () => { open.value = true; };
+const format = ref<string | null>(null);
+function answered(pixels: string | null) {
+  format.value = pixels;
+  show();
+}
 const ANSWER_MS = 200;
 const late = setTimeout(show, props.serial && cameraRows ? ANSWER_MS : 0);
 
@@ -63,9 +68,10 @@ function run(action: { run(): void }) {
         <strong v-if="title">{{ title }}</strong>
         <UiRow v-if="serial" label="Serial"><template #value>{{ serial }}</template></UiRow>
         <UiRow v-for="(value, name) in info" :key="name" :label="name" :title="hints?.[name]"><template #value>{{ value }}</template></UiRow>
+        <UiRow v-if="format" label="Pixel Format"><template #value>{{ format }}</template></UiRow>
       </section>
       <section>
-        <component :is="cameraRows" v-if="serial && cameraRows" :serial="serial" @ready="show" @gone="shut" />
+        <component :is="cameraRows" v-if="serial && cameraRows" :serial="serial" @ready="answered" @gone="shut" />
       </section>
       <section>
         <slot />
@@ -79,7 +85,7 @@ function run(action: { run(): void }) {
 </template>
 
 <style scoped>
-.tile-menu { inline-size: calc(var(--w-side) - 2 * var(--sp-8)); font-size: var(--fs-body); }
+.tile-menu { --w-slider: 100%; inline-size: calc(var(--w-side) - 2 * var(--sp-8)); font-size: var(--fs-body); }
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }

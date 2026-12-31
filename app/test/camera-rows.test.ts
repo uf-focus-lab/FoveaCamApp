@@ -7,8 +7,8 @@ import { all, mount } from "./helpers/render-tree";
 import { serveWindow } from "./helpers/served-window";
 
 const REFUSAL = "Camera r did not take the gain: access-denied";
-const gain = { value: 3, min: 0, max: 47, auto: "Off" as const, holder: null, other: { role: "R" as const, value: 3, auto: "Off" as const } };
-let values: CameraValues = { exposure: null, gain, synced: true };
+const gain = { value: 3, min: 0, max: 47, auto: "Off" as const, holder: null, autoBlocked: null, other: { role: "R" as const, value: 3, auto: "Off" as const } };
+let values: CameraValues = { exposure: null, gain, synced: true, format: "BayerRG12p" };
 const served = defineSession("cameras", cameras, () => ({ commands: {
   cameraValues: () => values,
   setCameraValue: () => {

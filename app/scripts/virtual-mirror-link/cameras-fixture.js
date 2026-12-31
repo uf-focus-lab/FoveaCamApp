@@ -16,7 +16,7 @@ export function installCamerasFixture(ch, { serials, without = {}, holder = () =
   };
   const values = serial => set[serial] ? Object.fromEntries(['exposure', 'gain'].map(key => [key,
     without[role[serial]]?.includes(key) ? null
-      : { ...set[serial][key], holder: key === 'exposure' && role[serial] !== 'C' ? holder() : null, other: other(serial, key) }]).concat([['synced', role[serial] === 'C' ? null : synced]])) : null;
+      : { ...set[serial][key], holder: key === 'exposure' && role[serial] !== 'C' ? holder() : null, autoBlocked: null, other: other(serial, key) }]).concat([['synced', role[serial] === 'C' ? null : synced], ['format', 'BayerRG12p']])) : null;
   ch.handle(topic.command('cameras', 'cameraValues'), ({ serial }) => values(serial));
   ch.handle(topic.command('cameras', 'setCameraValue'), ({ serial, key, value, auto = 'Off' }) => {
     for (const each of role[serial] !== 'C' && synced ? [serials.L, serials.R] : [serial])
