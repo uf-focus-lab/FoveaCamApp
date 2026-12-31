@@ -48,7 +48,7 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
 </template>
 
 <style scoped>
-.scroll { container-type: inline-size; }
+.scroll { container-type: inline-size; max-inline-size: var(--w-table-max); }
 .workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 th, td { padding: 0 var(--sp-8) 0 0; block-size: var(--h-row); text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--border); box-sizing: border-box; }
 th { padding: 0; inline-size: 7.6ch; color: var(--text-muted); font-weight: var(--fw-text); }

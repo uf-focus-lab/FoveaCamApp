@@ -378,9 +378,11 @@ watch(tabContent, (element, _, onCleanup) => {
   observer.observe(element);
   onCleanup(() => observer.disconnect());
 }, { flush: "post" });
-/** A graph that fits in under a third of the page leaves the rest to the pipeline's tables; its height then, or none. */
+/** A graph that fits in under a third of the page leaves the rest to the pipeline's tables; its height then, or none.
+ *  A wide window has them under the next tab, whole; a low one would scroll. */
 const smallGraph = computed(() => {
   const { w, h } = graphSize.value, { w: across, h: down } = page.value;
+  if (wide.value || down < 640) return null;
   return w && down && w <= across && w * h < across * down / 3 && h < down / 2 ? h + 2 * 24 : null;
 });
 const besideGraph = computed(() => shownTab.value === "graph" && smallGraph.value !== null);
@@ -679,6 +681,7 @@ watch(activeTab, (t) => {
     padding: var(--sp-8);
     // The pipeline's table needs the most.
     &.both { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 6fr); column-gap: var(--sp-12); align-items: start; }
+    @media (width >= 1280px) { &.both { grid-template-columns: minmax(0, var(--w-table-max)) minmax(0, var(--w-table-max)); } }
     &.both > .stack:not(.rig):last-child { grid-column: 1 / -1; }
 
     // Graph tab: the graph fills the tab container and never scrolls;
@@ -713,7 +716,7 @@ watch(activeTab, (t) => {
   .rig { container-type: inline-size; }
   .columns { display: grid; gap: var(--sp-8); }
   @container (width >= 625px) { .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .plots { display: grid; grid: auto / auto-flow minmax(0, 1fr); gap: var(--sp-8); }
+  .plots { max-inline-size: var(--w-table-max); display: grid; grid: auto / auto-flow minmax(0, 1fr); gap: var(--sp-8); }
   .line {
     display: flex;
     flex-wrap: wrap;
@@ -792,7 +795,9 @@ watch(activeTab, (t) => {
     }
   }
 
+  // Its last column is text, which takes what there is.
   table.spans {
+    max-inline-size: none;
     table-layout: fixed;
     font-variant-numeric: tabular-nums;
     th:nth-child(1) { inline-size: 11ch; }
@@ -851,6 +856,7 @@ watch(activeTab, (t) => {
 
   table {
     width: 100%;
+    max-inline-size: var(--w-table-max);
     border-collapse: collapse;
     font-size: var(--fs-label);
     th,
