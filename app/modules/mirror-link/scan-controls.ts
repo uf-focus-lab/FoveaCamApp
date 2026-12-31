@@ -17,7 +17,7 @@ export const refusedFor = (refused?: ScanRefusal | null, key?: string): string |
 /** What a refused control carries, else its own tooltip. */
 export function refusedAttrs(refused: ScanRefusal | null | undefined, key: string, title?: string) {
   const refusal = refusedFor(refused, key);
-  return refusal ? { class: 'ui-refused', title: refusal, 'aria-invalid': true } : { title };
+  return refusal ? { class: 'ui-refused', title: title ? `${refusal}\n${title}` : refusal, 'aria-invalid': true } : { title };
 }
 
 const FALLBACK_SCAN_MAX_HZ = 100;

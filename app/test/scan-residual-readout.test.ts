@@ -92,12 +92,12 @@ describe("scan outcome", () => {
     const flying = { valid_fraction: .5, residual: residual(.4, .92) } as ScanTelemetry;
     const html = await outcome({ flying, refused: { fault: "Range", keys: ["scan_amp"] } });
     for (const text of ["50%", "0.4 px", "92%"]) expect(html).toContain(text);
-    expect(html).toMatch(/state-glyph fault refusal"/);
+    expect(html).toMatch(/50%[^/]*state-glyph fault short-mark"/);
   });
 
   it("reads nothing while idle", async () => {
     const html = await outcome({});
-    expect(html.match(/<b[^>]*>—<\/b>/g)).toHaveLength(4);
-    expect(html).toMatch(/state-glyph fault refusal hidden"/);
+    expect(html.match(/<b[^>]*>—/g)).toHaveLength(4);
+    expect(html).not.toContain("short-mark");
   });
 });

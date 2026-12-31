@@ -41,9 +41,9 @@ const timing = computed(() => {
   const state = props.state;
   const maxStride = Math.floor((ZIGZAG_PERIOD_US_RANGE.max - state.zigzag_flyback_blank_us) / state.zigzag_rows);
   return [
-    { key: 'zigzag_row_duration_us', label: 'Row duration', shortLabel: 'Row time', min: 1, max: maxStride - state.zigzag_row_blank_us },
-    { key: 'zigzag_row_blank_us', label: 'Row blank', shortLabel: 'Row blank', min: 0, max: maxStride - state.zigzag_row_duration_us },
-    { key: 'zigzag_flyback_blank_us', label: 'Flyback blank', shortLabel: 'Flyback', min: 0,
+    { key: 'zigzag_row_duration_us', label: 'Row duration', title: 'Time of one row', shortLabel: 'Row time', min: 1, max: maxStride - state.zigzag_row_blank_us },
+    { key: 'zigzag_row_blank_us', label: 'Row blank', title: 'Dark time after a row', shortLabel: 'Row blank', min: 0, max: maxStride - state.zigzag_row_duration_us },
+    { key: 'zigzag_flyback_blank_us', label: 'Flyback blank', title: 'Dark time while the mirror returns', shortLabel: 'Flyback', min: 0,
       max: ZIGZAG_PERIOD_US_RANGE.max - state.zigzag_rows * raster.value.strideUs },
   ] as const;
 });
@@ -52,12 +52,12 @@ const timing = computed(() => {
 <template>
   <div class="controls" :class="{ compact }">
     <div class="parameters">
-      <RangeSlider v-for="{ key, label, shortLabel, min, max } of timing" :key="key" editable tick-marks="both" :label="shortLabel" :aria-label="label" unit="µs"
-        v-bind="refusedAttrs(refused, key, label)"
+      <RangeSlider v-for="{ key, label, title, shortLabel, min, max } of timing" :key="key" editable tick-marks="both" :label="shortLabel" :aria-label="label" unit="µs"
+        v-bind="refusedAttrs(refused, key, title)"
         :model-value="state[key]" :min="min" :max="max"
         :neutral="Math.min(max, Math.max(min, defaults[key]))" :step="100" :digits="0" @update:model-value="emit('patch', { [key]: $event })" />
       <RangeSlider v-if="state.zigzag_batch_rows > 0" editable tick-marks="both" label="Rows / exp" aria-label="Rows per exposure" :unit="`×${raster.batches}`"
-        :title="`Minimum ${minBatchRows} rows per exposure. Snaps to sizes supported by the camera, including the last exposure.`"
+        :title="`Minimum ${minBatchRows} rows per exposure. Only sizes the camera can take.`"
         :model-value="state.zigzag_batch_rows" :min="minBatchRows" :max="state.zigzag_rows"
         :neutral="defaultBatchRows ?? minBatchRows" :step="1" :digits="0" @update:model-value="setBatch" />
     </div>

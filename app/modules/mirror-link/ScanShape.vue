@@ -38,8 +38,8 @@ const frequency = computed({
   },
 });
 const frequencyHint = computed(() => {
-  const meaning = ring.value ? 'Orbits per second. The camera takes one frame every two orbits.' : 'Forward sweeps per second.';
-  return `${meaning} Maximum ${frequencyRange.value.max.toFixed(SCAN_HZ_DIGITS)} Hz. Right-click restores ${frequencyReset.value.toFixed(SCAN_HZ_DIGITS)} Hz.`;
+  const meaning = ring.value ? 'Orbits per second, two to a frame' : 'Forward sweeps per second';
+  return `${meaning} · maximum ${frequencyRange.value.max.toFixed(SCAN_HZ_DIGITS)} Hz · right-click: reset to ${frequencyReset.value.toFixed(SCAN_HZ_DIGITS)} Hz`;
 });
 const ALTERNATING_TITLE = 'Subtract consecutive frames · for emitters that invert every frame';
 
@@ -66,9 +66,9 @@ function setRows(rows: number) {
       <RangeSlider v-for="{ key, label, axis } in axes" :key="key" editable external-reset tick-marks="both" :label="label"
         unit="°" :model-value="state[key]" :min="SCAN_AMP_RANGE.min" :max="zigzagAmplitudeMax?.[axis] ?? SCAN_AMP_RANGE.max"
         :neutral="zigzagAmplitudeDefault?.[axis] ?? DEFAULT_ZIGZAG_PROFILE[key]" :step=".01"
-        v-bind="refused(key, waiting ?? 'Half the scan span in degrees. Right-click restores the field-of-view preset.')"
+        v-bind="refused(key, waiting ?? 'Half the scan span in degrees · right-click: reset to the field of view')"
         :disabled="!!waiting" @update:model-value="emit('patch', { [key]: $event })" @reset="emit('resetAmplitude', axis)" />
-      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" v-bind="refused('zigzag_rows')"
+      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" v-bind="refused('zigzag_rows', 'Rows of one period')"
         :model-value="state.zigzag_rows" :min="ZIGZAG_ROWS_RANGE.min" :max="maxRows"
         :neutral="Math.min(DEFAULT_ZIGZAG_PROFILE.zigzag_rows, maxRows)" :step="1" :max-fraction-digits="0"
         @update:model-value="setRows" />
@@ -79,12 +79,12 @@ function setRows(rows: number) {
         :step="0.1" :max-fraction-digits="SCAN_HZ_DIGITS">
         <span>Freq</span><span class="frequency-value">{{ frequency.toFixed(SCAN_HZ_DIGITS) }} <span class="text-unit">Hz</span></span>
       </RangeSlider>
-      <RangeSlider :model-value="state.scan_amp" tick-marks="both" aria-label="Scan amplitude" v-bind="refused('scan_amp', 'Half the total scan span in degrees. Right-click restores the calibrated default.')"
+      <RangeSlider :model-value="state.scan_amp" tick-marks="both" aria-label="Scan amplitude" v-bind="refused('scan_amp', 'Half the scan span in degrees · right-click: reset to the calibrated span')"
         :min="SCAN_AMP_RANGE.min" :max="amplitudeMax ?? SCAN_AMP_RANGE.max" :neutral="amplitudeDefault ?? .5" :step=".01"
         @update:model-value="emit('patch', { scan_amp: $event })">
         <span>Amp</span><span>{{ state.scan_amp.toFixed(2) }}°</span>
       </RangeSlider>
-      <RangeSlider v-if="ring" :model-value="state.scan_ratio" tick-marks="both" aria-label="Ring axis ratio" v-bind="refused('scan_ratio', 'Minor-to-major radius. Zero is a line.')"
+      <RangeSlider v-if="ring" :model-value="state.scan_ratio" tick-marks="both" aria-label="Ring axis ratio" v-bind="refused('scan_ratio', 'Minor radius over major · 0 is a line')"
         :min="0" :max="1" :neutral="1" :step=".01" :detents="[0]" @update:model-value="emit('patch', { scan_ratio: $event })">
         <span>Ratio</span><span>{{ state.scan_ratio > 0 ? state.scan_ratio.toFixed(2) : 'line' }}</span>
       </RangeSlider>

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { failedCameras, flightTitle, scanMarks, shortWindow } from "@modules/mirror-link/scan-status";
+import { statusView } from "@lib/motion-status";
+import { blockedText, failedCameras, flightTitle, scanMarks, shortWindow } from "@modules/mirror-link/scan-status";
 import { scanResidual } from "@modules/mirror-link/residual";
 import type { ScanTelemetry } from "@modules/mirror-link/contract";
 
@@ -46,5 +47,12 @@ describe("scan status", () => {
   it("names each failed camera with its own error", () => {
     expect(failedCameras({ R: "x", L: "y", C: "z" }).map(({ role }) => role)).toEqual(["L", "C", "R"]);
     expect(failedCameras({ C: "z" })).toEqual([{ role: "C", title: "Center camera failed: z" }]);
+  });
+
+  it("names a refused scan by the quantity, and any other stop as idle", () => {
+    const text = (status: Parameters<typeof statusView>[0]) => blockedText(statusView(status));
+    expect(text({ kind: "refused", fault: "Slew", eye: "L" })).toBe("L refused: slew rate");
+    expect(text({ kind: "refused", fault: "Accel" })).toBe("refused: acceleration");
+    expect(text({ kind: "noFrame", eye: "R" })).toBe("idle — R no frame");
   });
 });

@@ -284,7 +284,7 @@ fixed exposure as long as the first window, and the status line ends in `· time
 The status line turns amber when the cameras stop answering the trigger (no exposure
 has completed for two scan periods), or when the scan cannot run exactly as set. In
 that case its hover starts with *Exposure mismatch —* and names why. It is also amber
-while idle after a refused start or a stopped scan (*idle — refused*, *idle — stopped*).
+while idle after a refused start or a stopped scan (*L refused: slew rate*, *idle — stopped*).
 Hover it while idle to see what the current settings would run, or, while one of those
 messages stands, its reason.
 
@@ -294,7 +294,7 @@ messages stands, its reason.
 | exposures closer than the sensor readout | Two exposures end closer together than the sensor needs to read out a frame. Use more rows per exposure or a lower rate. |
 | Timed exposure clamped to the camera's exposure range | On a timed-fallback camera the window is longer or shorter than the camera can expose. Change the window's length. |
 
-If **Start Scan** is refused, the status line reads *idle — refused* and its hover
+If **Start Scan** is refused, the status line names the eye and the quantity that is too much (*L refused: slew rate*), or what is missing (*idle — no controller*), and its hover
 carries the reason. Possible reasons: no cameras leased, no controller connected, the
 frequency is below the cameras' minimum, a camera rejected the settings (*exposure
 override failed*), or the controller refused the path (its fault is named, and the

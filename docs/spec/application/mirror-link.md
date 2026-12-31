@@ -832,10 +832,10 @@ scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status line: while a scan runs, a mark an eye (`scanMarks`, below), whose `title` holds the pattern,
 the period, every window, the valid share and the `Timed` fallback. A share under 50 %, the target at 1°, is a
 warning, and its `title` names the window. Else `preparing` from Start until the scan runs, `idle` /
-`idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
-planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
+`idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the
+failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
-for a stopped run, §lifecycle) otherwise. While the output is off or a halt stands, the fault glyph and its word come first. A
+for a stopped run, §lifecycle) otherwise; a refused scan reads `L refused: slew rate`, the eye and the quantity (`blockedText`). While the output is off or a halt stands, the fault glyph and its word come first. A
 glyph before the words also shows a start being prepared and a refusal. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;

@@ -81,7 +81,7 @@ import ElementSize from "@lib/element-size";
 import CameraFault from "@src/components/CameraFault.vue";
 import PairMarks from "@src/components/PairMarks.vue";
 import { residualTitle } from "./residual";
-import { failedCameras, flightTitle, scanMarks, shortWindow } from "./scan-status";
+import { blockedText, failedCameras, flightTitle, scanMarks, shortWindow } from "./scan-status";
 import { SCAN_PATTERNS, scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
@@ -506,7 +506,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       return `${side} ${patternLabel(p.scan_mode)} · ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return { text: halted.value ? reason.text : `idle — ${reason.text}`, tone: toneOf(reason), title: `${reason.title} · Start re-checks` };
+      return { text: halted.value ? reason.text : blockedText(reason), tone: toneOf(reason), title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
@@ -712,8 +712,8 @@ const RING_VIEW_TITLE =
   "Segments enables MirrorLink packet decoding for this eye. All views use the same optical grid.";
 function rectifyTitle(side: Eye) {
   return waiting.value ?? (state.display_profiles[side].rectify && !state.rectifyPipes[side]
-    ? "Rectification unavailable for this camera setup."
-    : "Rectify the fovea image using the nominal mirror pose.");
+    ? "On, not in effect: no undistortion for this camera · the picture is as taken"
+    : "Rectify the picture for the mirrors' rest pose");
 }
 
 // Annotations are drawn in FOVEA FRAME px. The stroke scalar is hoisted per eye
@@ -993,7 +993,7 @@ const statusR = computed(() => ringStatus("R"));
               {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
             </UiButton>
             <UiButton ref="vergenceButton" class="settings-button" icon="sliders"
-              title="Auto Vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" />
+              title="Auto vergence settings" aria-label="Auto vergence settings" :pressed="vergenceOpen" />
           </span>
           <div class="scan-status" :class="scanSummary.tone" :title="scanSummary.title">
             <StateGlyph v-if="scanGlyph" :state="scanGlyph" :title="scanSummary.title" />
@@ -1098,7 +1098,7 @@ const statusR = computed(() => ringStatus("R"));
               <UiSegmented v-if="state.scan_profiles[side].scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
                 :model-value="decoderViews[side]" :options="RING_VIEW_OPTIONS" :label="`${side} ring view`"
                 @update:model-value="$event && (decoderViews[side] = $event)" />
-              <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+              <div v-else class="signal-row" title="Adaptive: ridge contrast and area sampling on upright sweeps · Original: the optical fit">
                 <UiSegmented :model-value="state.decoder_eyes[side].algorithm ?? 'adaptive'" :options="algorithmOptions"
                   :label="`${side} signal decoder`" @update:model-value="setAlgorithm(side, $event)" />
                 <UiButton icon="grid" :aria-label="`${ROLE[side]} sample grid`" :title="`${ROLE[side]} sample grid`" :pressed="sampleGrid[side]" @click="sampleGrid[side] = !sampleGrid[side]" />
@@ -1164,7 +1164,7 @@ const statusR = computed(() => ringStatus("R"));
       <UiPanel title="Auto Vergence">
         <RangeSlider
           v-model="state.auto_vergence_timeout_s" tick-marks="both"
-          title="Maximum time for Auto Vergence started by releasing a target drag. Applies to the next release; the current deadline stays fixed. The mirrors hold their final alignment when time expires. The Auto Vergence button runs continuously until stopped."
+          title="How long the loop runs after a dragged target is released, from the next release on; then the mirrors hold · the button runs it without limit"
           aria-label="Auto Vergence Timeout"
           :aria-valuetext="`${state.auto_vergence_timeout_s.toFixed(1)} seconds`"
           :min="AUTO_VERGENCE_TIMEOUT_RANGE.min"
@@ -1197,7 +1197,7 @@ const statusR = computed(() => ringStatus("R"));
         </RangeSlider>
         <RangeSlider
           v-model="minScore" tick-marks="both" aria-label="Min Match Score"
-          title="Minimum match confidence the loop will steer on — below it the mirrors hold."
+          title="Least match confidence the loop follows · below it the mirrors hold"
           :min="0"
           :max="1"
           :neutral="DEFAULT_VERGENCE_TUNING.min_score"

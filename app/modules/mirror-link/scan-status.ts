@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { streamFaultLines, type StreamFaults } from "@lib/orchestrator/stream-faults";
+import type { PlannerFaultName, StatusView } from "@lib/motion-status";
 import type { ScanTelemetry } from "./contract";
 import { VALID_TARGET, windowShort } from "@lib/scan-limit";
 import { residualTitle } from "./residual";
@@ -11,6 +12,13 @@ type Label = (scan: ScanTelemetry) => string;
 const ms = (us: number) => (us / 1000).toFixed(1);
 const windowText = (w: ScanTelemetry["windows"][number]) => `${ms(w.t_offset_us)}…${ms(w.t_offset_us + w.pulse_us)}`;
 const flying = (eyes: Eyes) => (["L", "R"] as const).flatMap(side => eyes[side] ? [{ side, scan: eyes[side] }] : []);
+
+const REFUSED: Record<PlannerFaultName, string> = {
+  Range: "range", Slew: "slew rate", Accel: "acceleration", Shape: "shape", Join: "join", Duration: "duration", Accuracy: "accuracy", Late: "lead time",
+};
+/** Why nothing flies, in the line under Start: a refused scan by the quantity that is too much. */
+export const blockedText = ({ kind, eye, fault, text }: StatusView) =>
+  kind === "refused" ? `${eye ? `${eye} ` : ""}refused${fault ? `: ${REFUSED[fault as PlannerFaultName] ?? fault}` : ""}` : `idle — ${text}`;
 
 /** Whole percent. */
 export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
