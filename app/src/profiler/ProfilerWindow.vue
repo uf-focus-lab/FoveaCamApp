@@ -113,7 +113,7 @@ const serialRows = computed(() => {
     { label: "tx", text: rate(serialRate.txBytesPerSec, serialRate.txPacketsPerSec) },
     { label: "rx", text: rate(serialRate.rxBytesPerSec, serialRate.rxPacketsPerSec) },
     { label: "outq", title: "Output queue (high water)", text: connected && outqSupported ? `${outqBytes} B (${outqHighWater} B)` : "—" },
-    { label: "soft-fail", title: "Writes the serial port could not take whole at once, since the connection opened; the rest was queued and sent in order. Amber while more than 4 KiB waits, or more each second", text: connected ? `${txSoftFail}` : "—", warn: behind.value },
+    { label: "soft-fail", title: "Writes the port took only in part, since the connection opened; the rest followed in order · amber: over 4 KiB waits", text: connected ? `${txSoftFail}` : "—", warn: behind.value },
     { label: "ACK RTT", title: `p50 / p95 / max over ${ackRttMs.count} samples; baseline p50`,
       text: connected && ackRttMs.count ? `${[ackRttMs.p50, ackRttMs.p95, ackRttMs.max].map((ms) => fmt(ms, 2)).join(" / ")} ms (${fmt(ackRttMs.baselineP50, 2)})` : "—" },
   ] as { label: string; title?: string; text: string; warn?: boolean }[];
@@ -306,6 +306,8 @@ async function openSnapshotFolder(): Promise<void> {
   }
 }
 
+const clockTime = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hourCycle: "h23" });
+
 function fmt(v: number, digits = 1): string {
   return Number.isFinite(v) ? v.toFixed(digits) : "-";
 }
@@ -348,21 +350,29 @@ const clockRows = computed(() => {
 // graph-height choices (@lib/local + url-state are for reactive session state;
 // these are plain window prefs), so a fourth `profiler:*` key keeps that idiom.
 const TAB_KEY = "profiler:tab";
-type ProfilerTab = "graph" | "workloads" | "control" | "transport" | "system";
+type ProfilerTab = "graph" | "pipeline" | "rig" | "log";
 const TABS: { value: ProfilerTab; label: string }[] = [
   { value: "graph", label: "Graph" },
-  { value: "workloads", label: "Workloads" },
-  { value: "control", label: "Control" },
-  { value: "transport", label: "Transport" },
-  { value: "system", label: "System" },
+  { value: "pipeline", label: "Pipeline" },
+  { value: "rig", label: "Rig" },
+  { value: "log", label: "Log" },
 ];
 function parseTab(raw: string | null): ProfilerTab {
   return TABS.some((t) => t.value === raw) ? (raw as ProfilerTab) : "graph";
 }
 const activeTab = ref<ProfilerTab>(parseTab(localStorage.getItem(TAB_KEY)));
 const tabContent = ref<HTMLElement | null>(null);
+/** A wide window has the pipeline and the rig side by side under one tab. */
+const wideQuery = window.matchMedia("(width >= 1100px)");
+const wide = ref(wideQuery.matches);
+const readWide = () => { wide.value = wideQuery.matches; };
+wideQuery.addEventListener("change", readWide);
+onUnmounted(() => wideQuery.removeEventListener("change", readWide));
+const tabs = computed(() => wide.value ? TABS.filter(({ value }) => value !== "rig").map((tab) => tab.value === "pipeline" ? { ...tab, label: "Pipeline + Rig" } : tab) : TABS);
+const shownTab = computed({ get: () => wide.value && activeTab.value === "rig" ? "pipeline" : activeTab.value, set: (tab) => { activeTab.value = tab; } });
+const shows = (part: "pipeline" | "rig") => activeTab.value === part || wide.value && shownTab.value === "pipeline";
 watch(activeTab, (t) => {
-  if (t === "system") void readExits();
+  if (t === "log") void readExits();
   localStorage.setItem(TAB_KEY, t);
   // Reset scroll on switch so a tab never opens mid-scroll (Settings precedent).
   tabContent.value?.scrollTo({ top: 0 });
@@ -382,11 +392,11 @@ watch(activeTab, (t) => {
          SnapshotOverlay popup, not inline. -->
     <div class="bar-actions ui-controls native-controls">
       <UiSelect v-model="reportIntervalMs" label="Report rate" :options="REPORT_INTERVAL_OPTIONS.map(({ ms, label }) => ({ value: ms, label }))"
-        title="Report rate — how often perfSnapshot is polled; bounds how often edge stats (incl. max packet interval) are sampled" />
-      <TitleBarButton icon="pin" :state="pinned ? 'active' : 'idle'" :title="pinned ? 'Unpin — stop keeping this window on top' : 'Pin — keep this window on top'" @click="togglePinned" />
-      <TitleBarButton icon="file-export" :state="exporting ? 'pending' : 'idle'" title="Write a perf snapshot JSON to disk"
+        title="Refresh interval · the longest gap between packets is taken over it" />
+      <TitleBarButton icon="pin" :state="pinned ? 'active' : 'idle'" :title="pinned ? 'Stop keeping this window on top' : 'Keep this window on top'" @click="togglePinned" />
+      <TitleBarButton icon="file-export" :state="exporting ? 'pending' : 'idle'" title="Save a snapshot of the numbers as JSON"
         :disabled-reason="sessionEnded ? 'session ended, the orchestrator is gone' : ''" @click="exporting || exportSnapshot()" />
-      <TitleBarButton icon="folder" title="Reveal the perf-snapshots folder in Finder" @click="openSnapshotFolder" />
+      <TitleBarButton icon="folder" title="Reveal the snapshots in Finder" @click="openSnapshotFolder" />
     </div>
   </TitleBar>
   <div class="profiler" :style="{ top: titleBarHeight + 'px' }">
@@ -403,13 +413,13 @@ watch(activeTab, (t) => {
       <span class="banner-detail">{{ endState.detail }}</span>
     </div>
 
-    <UiTabs v-slot="{ value }" v-model="activeTab" label="Profiler sections" :options="TABS">
-      <span v-if="value === 'system' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
+    <UiTabs v-slot="{ value }" v-model="shownTab" label="Profiler sections" :options="tabs">
+      <span v-if="value === 'log' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
     </UiTabs>
 
     <div
       class="tab-content"
-      :class="{ immersive: activeTab === 'graph' }"
+      :class="{ immersive: shownTab === 'graph', both: wide }"
       ref="tabContent"
     >
       <!-- ============ GRAPH (primary — gets the freed vertical space) ====== -->
@@ -419,245 +429,202 @@ watch(activeTab, (t) => {
         </div>
       </section>
 
-      <!-- ============ WORKLOADS ============ -->
-      <section v-show="activeTab === 'workloads'" class="whole">
-        <h2 class="text-heading">Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
-        <WorkloadTable :rows="workloads" />
-      </section>
-
-      <section v-show="activeTab === 'workloads'">
-        <h2 class="text-heading">Event-loop lag</h2>
-        <div class="row">
-          <div class="stat">
-            <label
-              >Orchestrator (mean {{ fmt(sys.telemetry.loopLag.mean) }}ms / max
-              {{ fmt(sys.telemetry.loopLag.max) }}ms)</label
-            >
-            <Sparkline :values="orchLoopLag" color="var(--accent-bright)" />
-          </div>
-          <div class="stat">
-            <label
-              >This window (mean {{ fmt(rendererLoopLag.stats.mean) }}ms / max
-              {{ fmt(rendererLoopLag.stats.max) }}ms)</label
-            >
-            <Sparkline :values="rendLoopLag" color="#fa0" />
-          </div>
-        </div>
-      </section>
-
-      <!-- ============ CONTROL ============ -->
-      <div v-show="activeTab === 'control'" class="stack">
+      <!-- ============ PIPELINE ============ -->
+      <div v-show="shows('pipeline')" class="stack">
         <section>
-          <h2 class="text-heading">Controller</h2>
-          <div class="kv">
-            <label>state</label>
-            <span :class="controllerTone">{{ controllerState }}</span>
-            <label>profile</label>
-            <span class="profile"><ProfileMark :grant="grant" /></span>
-            <label title="Why the mirror drivers were last disabled">last disarm</label>
-            <span v-if="ctrl.telemetry.connected" class="muted" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
-            <span v-else>—</span>
-            <label>firmware</label>
-            <span>{{ ctrl.telemetry.firmware || "—" }}</span>
-            <label>bias</label>
-            <span>{{ ctrl.telemetry.connected ? `${fmt(ctrl.telemetry.bias)} V` : "—" }}</span>
-          </div>
+          <h2 class="text-heading">Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
+          <WorkloadTable :rows="workloads" />
+        </section>
+        <section class="plots" aria-label="Event-loop lag">
+          <Sparkline label="Loop lag, orchestrator" title="Event-loop lag of the orchestrator, last minute" :lines="[{ values: orchLoopLag, color: 'var(--accent-bright)' }]">
+            mean {{ fmt(sys.telemetry.loopLag.mean) }} · max {{ fmt(sys.telemetry.loopLag.max) }} ms
+          </Sparkline>
+          <Sparkline label="this window" title="Event-loop lag of this window, last minute" :lines="[{ values: rendLoopLag, color: '#fa0' }]">
+            mean {{ fmt(rendererLoopLag.stats.mean) }} · max {{ fmt(rendererLoopLag.stats.max) }} ms
+          </Sparkline>
         </section>
         <section>
-          <h2 class="text-heading">Serial</h2>
-          <div class="kv">
-            <template v-for="row in serialRows" :key="row.label">
-              <label :title="row.title">{{ row.label }}</label>
-              <span :class="{ warn: row.warn }">{{ row.text }}</span>
-            </template>
-          </div>
-        </section>
-      </div>
-
-      <section v-show="activeTab === 'control'">
-        <h2 class="text-heading">Motion</h2>
-        <template v-if="motion">
-          <table class="lanes">
+          <h2 class="text-heading">Per-topic channel rates</h2>
+          <table>
             <thead>
               <tr>
-                <th>lane</th>
-                <th>state</th>
-                <th title="Buffered motion ahead of the controller clock">depth</th>
-                <th title="Lowest depth since the previous sample">min</th>
-                <th title="How a scan's laps are sent">laps</th>
-                <th title="Mirror limit that shortens, loosens or shrinks the scan">limit</th>
-                <th>owner</th>
+                <th>topic</th>
+                <th>sent (Hz)</th>
+                <th>coalesced (%)</th>
+                <th>bytes/s</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(lane, i) in motion.lanes" :key="i">
-                <td class="mono">{{ i === 0 ? "L" : "R" }}</td>
-                <td :class="LANE_TONE[lane.state]">{{ lane.state }}</td>
-                <td class="num">{{ fmt(lane.depthUs / 1000) }} ms</td>
-                <td class="num">{{ lane.minDepthUs === null ? "—" : `${fmt(lane.minDepthUs / 1000)} ms` }}</td>
-                <td>{{ lane.laps ?? "—" }}</td>
-                <td>{{ lane.limit ?? "—" }}</td>
-                <td class="mono">{{ lane.owner ?? "—" }}</td>
+              <tr v-for="r in rates" :key="r.topic">
+                <td class="mono">{{ r.topic }}</td>
+                <td>{{ fmt(r.hz) }}</td>
+                <td>{{ fmt(r.coalescePct) }}</td>
+                <td>{{ Math.round(r.bytesPerSec).toLocaleString() }}</td>
+              </tr>
+              <tr v-if="rates.length === 0">
+                <td colspan="4" class="hint">No frame traffic observed yet.</td>
               </tr>
             </tbody>
           </table>
-          <div class="kv">
-            <label>underruns</label>
-            <span :class="{ warn: motion.underruns > 0 }">{{ motion.underruns }}</span>
-            <label title="Triggers that fired whose exposure record never came; cancelled ones are not counted">unrecorded</label>
-            <span :class="{ warn: motion.unrecorded > 0 }">{{ motion.unrecorded }}</span>
-            <label title="Packets from the controller that failed their checksum, since the connection opened">corrupted</label>
-            <span :class="{ warn: ctrl.telemetry.serialPressure.rxCorrupted > 0 }">{{ ctrl.telemetry.serialPressure.rxCorrupted }}</span>
-            <label title="Controller state and fault messages dropped as older than one already taken, since the connection opened">stale pushes</label>
-            <span :class="{ warn: ctrl.telemetry.serialPressure.stalePushes > 0 }">{{ ctrl.telemetry.serialPressure.stalePushes }}</span>
-            <label>planner faults</label>
-            <span :class="{ fault: motion.faults > 0 }">{{ motion.faults }}</span>
-            <label>replans</label>
-            <span>{{ motion.replans }}</span>
-            <label title="Longest replan">planning max</label>
-            <span>{{ fmt(motion.planningMaxUs, 0) }} µs</span>
-            <label title="Replacement lead">lead</label>
-            <span>{{ fmt(motion.leadUs / 1000) }} ms</span>
-            <label title="Controller clock model">clock</label>
-            <span :title="`${motion.clock.samples} samples`">
-              {{ fmt(motion.clock.residualUs, 0) }} µs · {{ fmt(motion.clock.driftPpm) }} ppm
-            </span>
-            <label title="Maxima since the previous sample">controller</label>
-            <span>
-              <span title="Longest gap between two passes of the main loop"><i>loop</i> {{ motion.controller.maxLoopGapUs }}</span> ·
-              <span title="Tick jitter"><i>jitter</i> {{ motion.controller.tickJitterUs }}</span> ·
-              <span title="Latest DAC write past its time"><i>late</i> {{ motion.controller.maxLateWriteUs }} µs</span>
-            </span>
-            <label>calibration</label>
-            <span class="mono">{{ motion.calibrationId || "—" }}</span>
+        </section>
+        <section v-if="snapshot" class="line">
+          <h2 class="text-heading">Store-hub writes</h2>
+          <span>writes {{ snapshot.storeHub.writes }} · updates {{ snapshot.storeHub.updates }} · clears {{ snapshot.storeHub.clears }}</span>
+        </section>
+      </div>
+
+      <!-- ============ RIG ============ -->
+      <div v-show="shows('rig')" class="stack rig">
+        <div class="columns">
+          <div class="stack">
+            <section>
+              <h2 class="text-heading">Controller</h2>
+              <div class="kv">
+                <label>state</label>
+                <span :class="controllerTone">{{ controllerState }}</span>
+                <label>profile</label>
+                <span class="profile"><ProfileMark :grant="grant" /></span>
+                <label title="Why the mirror drivers were last disabled">last disarm</label>
+                <span v-if="ctrl.telemetry.connected" class="muted" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+                <span v-else>—</span>
+                <label>firmware</label>
+                <span>{{ ctrl.telemetry.firmware || "—" }}</span>
+                <label>bias</label>
+                <span>{{ ctrl.telemetry.connected ? `${fmt(ctrl.telemetry.bias)} V` : "—" }}</span>
+              </div>
+            </section>
+            <section>
+              <h2 class="text-heading">Serial</h2>
+              <div class="kv">
+                <template v-for="row in serialRows" :key="row.label">
+                  <label :title="row.title">{{ row.label }}</label>
+                  <span :class="{ warn: row.warn }">{{ row.text }}</span>
+                </template>
+              </div>
+            </section>
           </div>
-        </template>
-        <div v-else class="dim">—</div>
-        <div class="row">
-          <div class="stat">
-            <label>depth L / R (ms)</label>
-            <Sparkline :values="depthL" :color="THEME.L" />
-            <Sparkline :values="depthR" :color="THEME.R" />
-          </div>
-          <div class="stat">
-            <label>clock residual (µs)</label>
-            <Sparkline :values="clockResidual" color="var(--accent-bright)" />
-          </div>
+          <section>
+            <h2 class="text-heading">Motion</h2>
+            <template v-if="motion">
+              <table class="lanes">
+                <thead>
+                  <tr>
+                    <th>lane</th>
+                    <th>state</th>
+                    <th title="Buffered motion ahead of the controller clock">depth</th>
+                    <th title="Lowest depth since the previous sample">min</th>
+                    <th title="How a scan's laps are sent">laps</th>
+                    <th title="Mirror limit that shortens, loosens or shrinks the scan">limit</th>
+                    <th>owner</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(lane, i) in motion.lanes" :key="i">
+                    <td class="mono">{{ i === 0 ? "L" : "R" }}</td>
+                    <td :class="LANE_TONE[lane.state]">{{ lane.state }}</td>
+                    <td class="num">{{ fmt(lane.depthUs / 1000) }} ms</td>
+                    <td class="num">{{ lane.minDepthUs === null ? "—" : `${fmt(lane.minDepthUs / 1000)} ms` }}</td>
+                    <td>{{ lane.laps ?? "—" }}</td>
+                    <td>{{ lane.limit ?? "—" }}</td>
+                    <td class="mono">{{ lane.owner ?? "—" }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="kv pairs">
+                <label title="Times the controller ran out of motion">underruns</label>
+                <span :class="{ warn: motion.underruns > 0 }">{{ motion.underruns }}</span>
+                <label title="Triggers that fired whose exposure record never came; cancelled ones are not counted">unrecorded</label>
+                <span :class="{ warn: motion.unrecorded > 0 }">{{ motion.unrecorded }}</span>
+                <label title="Packets from the controller that failed their checksum, since the connection opened">corrupted</label>
+                <span :class="{ warn: ctrl.telemetry.serialPressure.rxCorrupted > 0 }">{{ ctrl.telemetry.serialPressure.rxCorrupted }}</span>
+                <label title="Controller state and fault messages dropped as older than one already taken, since the connection opened">stale pushes</label>
+                <span :class="{ warn: ctrl.telemetry.serialPressure.stalePushes > 0 }">{{ ctrl.telemetry.serialPressure.stalePushes }}</span>
+                <label title="Plans the planner refused">planner faults</label>
+                <span :class="{ fault: motion.faults > 0 }">{{ motion.faults }}</span>
+                <label title="Motion planned again before it ended">replans</label>
+                <span>{{ motion.replans }}</span>
+                <label title="Longest replan">planning max</label>
+                <span>{{ fmt(motion.planningMaxUs, 0) }} µs</span>
+                <label title="Replacement lead">lead</label>
+                <span>{{ fmt(motion.leadUs / 1000) }} ms</span>
+              </div>
+              <div class="kv">
+                <label title="Controller clock model">clock</label>
+                <span :title="`${motion.clock.samples} samples`">
+                  {{ fmt(motion.clock.residualUs, 0) }} µs · {{ fmt(motion.clock.driftPpm) }} ppm
+                </span>
+                <label title="Maxima since the previous sample">controller</label>
+                <span>
+                  <span title="Longest gap between two passes of the main loop"><i>loop</i> {{ motion.controller.maxLoopGapUs }}</span> ·
+                  <span title="Tick jitter"><i>jitter</i> {{ motion.controller.tickJitterUs }}</span> ·
+                  <span title="Latest DAC write past its time"><i>late</i> {{ motion.controller.maxLateWriteUs }} µs</span>
+                </span>
+                <label>calibration</label>
+                <span class="mono">{{ motion.calibrationId || "—" }}</span>
+              </div>
+            </template>
+            <div v-else class="dim">—</div>
+          </section>
         </div>
-      </section>
+        <section class="plots">
+          <Sparkline label="Depth" title="Buffered motion ahead of the controller clock, last minute" :lines="[{ values: depthL, color: THEME.L }, { values: depthR, color: THEME.R }]">
+            <template v-if="motion">L {{ fmt(motion.lanes[0].depthUs / 1000) }} · R {{ fmt(motion.lanes[1].depthUs / 1000) }} ms</template>
+          </Sparkline>
+          <Sparkline label="Clock residual" title="Error of the controller clock model, last minute" :lines="[{ values: clockResidual, color: 'var(--accent-bright)' }]">
+            <template v-if="motion">{{ fmt(motion.clock.residualUs, 0) }} µs</template>
+          </Sparkline>
+        </section>
+        <section v-if="clockRows.length > 0">
+          <h2 class="text-heading">Clocks</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>clock</th>
+                <th>method</th>
+                <th>offset</th>
+                <th>jitter</th>
+                <th>n</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="c in clockRows" :key="c.id">
+                <td class="mono">{{ c.id }}</td>
+                <td>{{ c.method }}</td>
+                <td class="mono">{{ c.offsetMs }} ms</td>
+                <td class="mono" :class="{ saturated: c.jitterUs > 500 }">
+                  {{ c.jitterUs }} µs
+                </td>
+                <td>{{ c.samples }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
 
-      <section v-show="activeTab === 'transport'">
-        <h2 class="text-heading">Per-topic channel rates</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>topic</th>
-              <th>sent (Hz)</th>
-              <th>coalesced (%)</th>
-              <th>bytes/s</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in rates" :key="r.topic">
-              <td class="mono">{{ r.topic }}</td>
-              <td>{{ fmt(r.hz) }}</td>
-              <td>{{ fmt(r.coalescePct) }}</td>
-              <td>{{ Math.round(r.bytesPerSec).toLocaleString() }}</td>
-            </tr>
-            <tr v-if="rates.length === 0">
-              <td colspan="4" class="hint">No frame traffic observed yet.</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section v-show="activeTab === 'transport'">
-        <h2 class="text-heading">Store-hub writes</h2>
-        <div class="mono" v-if="snapshot">
-          writes {{ snapshot.storeHub.writes }} · updates
-          {{ snapshot.storeHub.updates }} · clears
-          {{ snapshot.storeHub.clears }}
-        </div>
-      </section>
-
-      <!-- ============ SYSTEM ============ -->
-      <section v-show="activeTab === 'system' && clockRows.length > 0">
-        <h2 class="text-heading">Clocks</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>clock</th>
-              <th>method</th>
-              <th>offset</th>
-              <th>jitter</th>
-              <th>n</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in clockRows" :key="c.id">
-              <td class="mono">{{ c.id }}</td>
-              <td>{{ c.method }}</td>
-              <td class="mono">{{ c.offsetMs }} ms</td>
-              <td class="mono" :class="{ saturated: c.jitterUs > 500 }">
-                {{ c.jitterUs }} µs
-              </td>
-              <td>{{ c.samples }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section v-if="exits && exitCounts" v-show="activeTab === 'system'">
-        <h2 class="text-heading" :title="exitsTooltip">
-          Instance exits <span v-if="exits.setAside" class="warn">earlier counts unreadable</span>
-        </h2>
-        <table class="exits">
-          <tbody>
-            <tr :title="exitCounts.acked.title">
-              <td><StateGlyph state="ok" :title="exitCounts.acked.title" /> acked</td>
-              <td class="num">{{ exitCounts.acked.count }}</td>
-              <td></td>
-            </tr>
-            <tr class="unacked" :class="{ fault: exitCounts.unacked > 0 }" :title="unackedTitle">
-              <td><StateGlyph :state="exitCounts.unacked > 0 ? 'fault' : 'ok'" :title="unackedTitle" /> un-acked</td>
-              <td class="num">{{ exitCounts.unacked }}</td>
-              <td></td>
-            </tr>
-            <tr v-for="row in exitCounts.causes" :key="row.outcome" class="cause" :title="row.title">
-              <td>{{ row.outcome }}</td>
-              <td class="num">{{ row.count }}</td>
-              <td class="mono fault">{{ row.failed }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section v-show="activeTab === 'system'">
-        <h2 class="text-heading">Diagnostics timeline (spans)</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>t</th>
-              <th>span</th>
-              <th>ms</th>
-              <th>meta</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(s, i) in spans" :key="i">
-              <td class="mono">{{ new Date(s.t).toLocaleTimeString() }}</td>
-              <td class="mono">{{ s.name }}</td>
-              <td>{{ fmt(s.ms, 2) }}</td>
-              <td class="mono">{{ s.meta ? JSON.stringify(s.meta) : "" }}</td>
-            </tr>
-            <tr v-if="spans.length === 0">
-              <td colspan="4" class="hint">
-                No spans recorded yet this session.
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+      <!-- ============ LOG ============ -->
+      <div v-show="activeTab === 'log'" class="stack">
+        <section v-if="exits && exitCounts" class="line">
+          <h2 class="text-heading" :title="exitsTooltip">Instance exits <span v-if="exits.setAside" class="warn">earlier counts unreadable</span></h2>
+          <span :title="exitCounts.acked.title"><StateGlyph state="ok" :title="exitCounts.acked.title" /> acked {{ exitCounts.acked.count }}</span>
+          <span :class="{ fault: exitCounts.unacked > 0 }" :title="unackedTitle"><StateGlyph :state="exitCounts.unacked > 0 ? 'fault' : 'ok'" :title="unackedTitle" /> un-acked {{ exitCounts.unacked }}</span>
+          <span v-for="row in exitCounts.causes" :key="row.outcome" class="muted" :title="row.title">{{ row.outcome }} {{ row.count }} <span class="fault">{{ row.failed }}</span></span>
+        </section>
+        <section>
+          <h2 class="text-heading">Diagnostics timeline (spans)</h2>
+          <table class="spans">
+            <thead><tr><th>t</th><th>span</th><th class="num">ms</th><th>meta</th></tr></thead>
+            <tbody>
+              <tr v-for="(s, i) in spans" :key="i">
+                <td>{{ clockTime(s.t) }}</td>
+                <td :title="s.name">{{ s.name }}</td>
+                <td class="num">{{ fmt(s.ms, 2) }}</td>
+                <td :title="s.meta ? JSON.stringify(s.meta) : undefined">{{ s.meta ? JSON.stringify(s.meta) : "" }}</td>
+              </tr>
+              <tr v-if="spans.length === 0"><td colspan="4" class="hint">No spans recorded yet this session.</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
     </div>
   </div>
 </template>
@@ -696,10 +663,9 @@ watch(activeTab, (t) => {
     min-height: 0;
     overflow: auto;
     padding: var(--sp-8);
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(52ch, 100%), 1fr));
-    gap: var(--sp-8) var(--sp-12);
-    align-content: start;
+    // The pipeline's table needs the most.
+    &.both { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 6fr); column-gap: var(--sp-12); align-items: start; }
+    &.both > .stack:not(.rig):last-child { grid-column: 1 / -1; }
 
     // Graph tab: the graph fills the tab container and never scrolls;
     // every OTHER tab keeps its normal vertical scroll.
@@ -728,29 +694,28 @@ watch(activeTab, (t) => {
     }
   }
 
-  .stack { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(36ch, 100%), 1fr)); gap: var(--sp-8) var(--sp-12); align-content: start; }
-  .whole { grid-column: 1 / -1; }
+  .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-8); align-content: start; }
+  .rig { container-type: inline-size; }
+  .columns { display: grid; gap: var(--sp-8); }
+  @container (width >= 625px) { .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .plots { display: grid; grid: auto / auto-flow minmax(0, 1fr); gap: var(--sp-8); }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--sp-12);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--h-caption);
+    h2 { margin: 0; }
+    .state-glyph { vertical-align: -2px; }
+  }
 
   section {
     min-width: 0;
     h2 {
       margin-block-end: var(--sp-4);
       line-height: var(--h-caption);
-    }
-  }
-
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-12);
-  }
-
-  .stat {
-    label {
-      display: block;
-      font-size: var(--fs-label);
-      color: var(--text-muted);
-      margin-bottom: var(--sp-4);
     }
   }
 
@@ -785,15 +750,6 @@ watch(activeTab, (t) => {
     color: white;
     font-weight: var(--fw-strong);
   }
-  table.exits {
-    width: auto;
-    td { padding-inline-end: var(--sp-12); }
-    td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: var(--sp-4); }
-    .cause td { color: var(--text-muted); }
-    .cause td:first-child { padding-inline-start: var(--sp-12); }
-    .cause td.fault { color: var(--danger-text); }
-  }
-
   .profile {
     display: inline-flex;
     align-items: center;
@@ -801,13 +757,13 @@ watch(activeTab, (t) => {
 
   .kv {
     display: grid;
-    grid-template-columns: var(--w-label-wide) minmax(0, 1fr);
+    grid-template-columns: max-content minmax(0, 1fr);
     grid-auto-rows: minmax(var(--h-row), auto);
     align-items: center;
-    column-gap: var(--sp-4);
+    column-gap: var(--sp-8);
     color: var(--text);
     font-variant-numeric: tabular-nums;
-    margin-bottom: var(--sp-6);
+    &.pairs { grid-template-columns: repeat(2, max-content minmax(0, 1fr)); }
     label {
       color: var(--text-muted);
       font-size: var(--fs-label);
@@ -819,6 +775,16 @@ watch(activeTab, (t) => {
     td.num {
       font-variant-numeric: tabular-nums;
     }
+  }
+
+  table.spans {
+    table-layout: fixed;
+    font-variant-numeric: tabular-nums;
+    th:nth-child(1) { inline-size: 9ch; }
+    th:nth-child(2) { inline-size: 30ch; }
+    th:nth-child(3) { inline-size: 10ch; }
+    .num { text-align: end; }
+    td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
 
   .hint {

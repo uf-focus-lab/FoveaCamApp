@@ -238,7 +238,7 @@ const STATES = ["running", "parked", "stalled", "starved", "saturated"];
 /** Heading, title and what a click sorts by. */
 export const WORKLOAD_COLUMNS = [
   { id: "name", label: "producer", title: "The graph node, which also names its thread", key: (w: WorkloadRow) => w.name },
-  { id: "state", label: "state", title: "parked: no consumer asks for frames · starved: nothing comes in, the eye holds · stalled: frames are asked for and no stream moved since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
+  { id: "state", label: "state", title: "parked: nobody asks for frames\nstarved: nothing comes in\nstalled: asked for, but no stream moved since the last sample\nsaturated: busy and dispatch take 90 %", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
   { id: "in", label: "in Hz", title: "Fastest input", key: (w: WorkloadRow) => fastest(w.inputs) },
   { id: "out", label: "out Hz", title: "Fastest output", key: (w: WorkloadRow) => fastest(w.outputs) },
   { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s · amber: over twice the period", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },

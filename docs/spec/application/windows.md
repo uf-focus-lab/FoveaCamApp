@@ -386,7 +386,7 @@ reported decides the name before a missing report does.
 | `died-in-teardown` | The process ended during a step |
 | `died` | The process ended with no teardown |
 
-Read it in the profiler's System tab, or with `return api.instanceExits()` through
+Read it in the profiler's Log tab, or with `return api.instanceExits()` through
 [`/agent/v1/execute/main`](../orchestration/agent-api.md).
 
 ## Crash diagnostics {#crash-diagnostics}

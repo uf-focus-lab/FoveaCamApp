@@ -38,10 +38,8 @@ export interface Viewport {
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 10;
 
-/** fitBox never magnifies a tiny graph past this — a 3-node pipeline blown up
- *  10× fills the tab with almost nothing; capping at 2× keeps it legible while
- *  still centered. (Never exceeds ZOOM_MAX either.) */
-export const FIT_ZOOM_MAX = 2;
+/** fitBox never magnifies: the labels of a small graph have the size of the window's other text. */
+export const FIT_ZOOM_MAX = 1;
 
 /** fitBox default inner padding (px, each side) — a little air around the
  *  contain-fit so nodes never kiss the tab edge. */
@@ -153,19 +151,20 @@ export function zoomAt(
 
 /** Contain-fit `target` into `container` (inner padding `pad`) and center it.
  *  Zoom is the smaller of the two axis ratios, floored at ZOOM_MIN and capped
- *  at FIT_ZOOM_MAX so a tiny graph is not magnified absurdly. A degenerate
+ *  at `max`. A degenerate
  *  zero-size target yields the cap zoom, centered. No pan clamp (callers that
  *  need it clamp after — e.g. resizeViewport). */
 export function fitBox(
   target: Box,
   container: Size,
   pad: number = FIT_PADDING,
+  max: number = FIT_ZOOM_MAX,
 ): Viewport {
   const availW = container.w - 2 * pad;
   const availH = container.h - 2 * pad;
   const ratioW = target.w > 0 ? availW / target.w : Infinity;
   const ratioH = target.h > 0 ? availH / target.h : Infinity;
-  const zoom = clamp(Math.min(ratioW, ratioH), ZOOM_MIN, FIT_ZOOM_MAX);
+  const zoom = clamp(Math.min(ratioW, ratioH), ZOOM_MIN, max);
   const c = centerOf(target);
   return {
     zoom,
@@ -183,5 +182,5 @@ export function resizeViewport(
   graph: Box,
 ): Viewport {
   const content = viewportContent(vp, prev, graph) ?? graph;
-  return clampPan(fitBox(content, next), next, graph);
+  return clampPan(fitBox(content, next, FIT_PADDING, Math.max(FIT_ZOOM_MAX, vp.zoom)), next, graph);
 }

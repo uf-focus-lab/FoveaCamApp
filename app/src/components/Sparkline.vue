@@ -1,67 +1,38 @@
-<!-- ---------------------------------------------------------
- * Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
- * This source code is licensed under the MIT license.
- * You may find the full license in project root directory.
- --------------------------------------------------------- -->
-
-<!-- Minimal canvas line chart — no chart dependency. `values` is oldest ->
-     newest; `max` fixes the scale (auto-scales to the data's own max
-     otherwise). -->
-
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<!-- Lines over the last minute, oldest first, on one scale from zero to their own greatest value; the slot is the read-out. -->
 <script setup lang="ts">
-import { useTemplateRef, watch } from "vue";
+import { computed } from "vue";
 
-const props = withDefaults(
-  defineProps<{
-    values: number[];
-    max?: number;
-    color?: string;
-    width?: number;
-    height?: number;
-  }>(),
-  { width: 240, height: 36, color: "var(--accent-bright)" },
-);
-
-const canvas = useTemplateRef("canvas");
-
-/** Canvas strokes take no CSS variables; resolve a bare `var(--token)`. */
-function resolveColor(el: HTMLCanvasElement): string {
-  const token = /^var\((--[\w-]+)\)$/.exec(props.color)?.[1];
-  return (token && getComputedStyle(el).getPropertyValue(token).trim()) || props.color;
-}
-
-function draw() {
-  const el = canvas.value;
-  const ctx = el?.getContext("2d");
-  if (!ctx) return;
-  const { width, height, values } = props;
-  ctx.clearRect(0, 0, width, height);
-  if (values.length < 2) return;
-  const max = props.max ?? Math.max(1e-6, ...values);
-  ctx.strokeStyle = resolveColor(el!);
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  values.forEach((v, i) => {
-    const x = (i / (values.length - 1)) * width;
-    const y = height - (Math.min(Math.max(v, 0), max) / max) * height;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-}
-
-watch(() => [props.values, props.max, props.color], draw, { deep: true, immediate: true });
+const props = defineProps<{ label: string; lines: readonly { values: readonly number[]; color: string }[] }>();
+const top = computed(() => Math.max(1e-6, ...props.lines.flatMap(({ values }) => values)));
+const points = (values: readonly number[]) => values.map((v, i) => `${i / Math.max(1, values.length - 1)},${1 - Math.max(0, v) / top.value}`).join(" ");
 </script>
 
 <template>
-  <canvas ref="canvas" :width="width" :height="height" class="sparkline"></canvas>
+  <figure class="sparkline">
+    <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+      <polyline v-for="({ values, color }, i) in lines" :key="i" :points="points(values)" :stroke="color" />
+    </svg>
+    <figcaption><span>{{ label }}</span><span><slot /></span></figcaption>
+  </figure>
 </template>
 
-<style scoped lang="scss">
-.sparkline {
-  display: block;
-  background: var(--bg-chrome);
-  border: 1px solid var(--bg-app);
-  border-radius: var(--radius);
+<style scoped>
+.sparkline { position: relative; min-inline-size: 0; block-size: calc(2 * var(--h-row)); margin: 0; border-radius: var(--radius); background: var(--bg-chrome); }
+svg { position: absolute; inset: var(--sp-2) 0; inline-size: 100%; block-size: calc(100% - 2 * var(--sp-2)); overflow: visible; }
+polyline { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+figcaption {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding-inline: var(--sp-4);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--h-row);
+  text-shadow: 0 0 3px var(--bg-chrome), 0 0 3px var(--bg-chrome);
+  white-space: nowrap;
 }
+figcaption span:last-child { color: var(--text); }
 </style>

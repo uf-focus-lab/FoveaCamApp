@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// PURE exit history→rows for the System tab: one row per outcome, with the step
+// PURE exit history→rows for the Log tab: one entry per outcome, with the step
 // that failed in its newest exit.
 // spec: docs/spec/application/windows.md#exit-history
 

@@ -591,25 +591,7 @@ onBeforeUnmount(() => {
               :d="e.d"
               marker-end="url(#ng-arrow)"
             />
-            <template v-if="e.label">
-              <rect
-                class="edge-label-bg"
-                :x="e.midX - (e.label.length * 4) / 2 - 2"
-                :y="e.midY - 6"
-                :width="e.label.length * 4 + 4"
-                :height="11"
-                rx="2"
-              />
-              <text
-                class="edge-label"
-                :class="{ dropping: e.dropping, idle: e.idle }"
-                :x="e.midX"
-                :y="e.midY + 3"
-                text-anchor="middle"
-              >
-                {{ e.label }}
-              </text>
-            </template>
+            <text v-if="e.label" class="edge-label" :class="{ dropping: e.dropping, idle: e.idle }" :x="e.midX" :y="e.midY - 4" text-anchor="middle">{{ e.label }}</text>
           </g>
 
           <!-- Nodes -->
@@ -672,7 +654,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="chips">
-      <TitleBarButton icon="reset" title="Forget dragged positions, re-run auto layout, reset zoom/pan" @click="resetLayout" />
+      <TitleBarButton icon="reset" title="Reset layout" @click="resetLayout" />
       <TitleBarButton icon="fit" title="Fit the whole graph into view" @click="fitView" />
       <TitleBarButton :icon="isFullscreen ? 'shrink' : 'expand'" :title="isFullscreen ? 'Exit full screen' : 'Show the graph full screen'" @click="toggleFullscreen" />
     </div>
@@ -761,6 +743,9 @@ onBeforeUnmount(() => {
     }
     .edge-label {
       fill: #9aa3ad;
+      stroke: #16181b;
+      stroke-width: 3px;
+      paint-order: stroke;
       font: var(--fs-label) var(--font-mono, monospace);
       &.dropping {
         fill: #ff8896;
@@ -768,10 +753,6 @@ onBeforeUnmount(() => {
       &.idle {
         fill: #888;
       }
-    }
-    .edge-label-bg {
-      fill: #16181b;
-      opacity: 0.85;
     }
   }
 
