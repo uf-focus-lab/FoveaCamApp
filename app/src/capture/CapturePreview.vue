@@ -212,7 +212,7 @@ function save(directory: string, sequence: string, img_format: string) {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background-color: var(--bg-chrome);
+  background-color: var(--bg-app);
 }
 .fault {
   flex: 0 1 auto;

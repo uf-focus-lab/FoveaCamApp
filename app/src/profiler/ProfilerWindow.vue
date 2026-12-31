@@ -685,8 +685,7 @@ watch(activeTab, (t) => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* profiler panel is intentionally darker than app chrome (its own sub-theme) */
-  background: var(--bg-chrome);
+  background: var(--bg-app);
   color: var(--text-strong);
   font-family: var(--font-mono);
   box-sizing: border-box;
@@ -737,7 +736,7 @@ watch(activeTab, (t) => {
       letter-spacing: 0.05em;
       color: var(--text-muted);
       margin: 0 0 var(--sp-6);
-      border-bottom: 1px solid var(--bg-app);
+      border-bottom: 1px solid var(--border);
       padding-bottom: var(--sp-4);
     }
   }
@@ -804,7 +803,7 @@ watch(activeTab, (t) => {
 
   .kv {
     display: grid;
-    grid-template-columns: max-content 1fr;
+    grid-template-columns: var(--w-choice) minmax(0, 1fr);
     gap: var(--sp-2) var(--sp-8);
     font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
@@ -878,7 +877,7 @@ watch(activeTab, (t) => {
       text-align: left;
       block-size: var(--h-row);
       padding: 0 var(--sp-8) 0 0;
-      border-bottom: 1px solid var(--bg-panel-alt);
+      border-bottom: 1px solid var(--border);
     }
     th {
       color: var(--text-muted);

@@ -298,7 +298,7 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
 .fold, .brief { display: none; }
 .details { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 .details > * { align-content: start; padding: var(--sp-4) var(--sp-8); min-inline-size: 0; }
-.changes { display: grid; grid-template: repeat(8, var(--h-table-row)) / repeat(2, minmax(0, 1fr)); grid-auto-flow: column; column-gap: var(--sp-12); border-inline-start: 1px solid var(--border); }
+.changes { display: grid; grid-template: repeat(8, var(--h-table-row)) / repeat(2, minmax(0, 32ch)); grid-auto-flow: column; column-gap: var(--sp-12); border-inline-start: 1px solid var(--border); }
 .change { font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-dim); }
 .changes > .change { display: grid; grid-template-columns: 7ch minmax(0, 1fr) 1ch 7ch 4ch 11px; gap: var(--sp-6); align-items: center; }
 .change.writes .to { color: var(--text); }
