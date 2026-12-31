@@ -180,5 +180,11 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
 }
 .rows { display: grid; gap: var(--sp-2); inline-size: 100%; margin-block: var(--sp-4); }
 .sizes { display: flex; gap: var(--sp-8); }
+/* Two numbers side by side are cut there: one below the other, and the second pictures stay in line. */
+@media (max-width: 1000px) {
+  .cameras { --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + 2 * var(--sp-2) + 3 * var(--h-control)); }
+  .rows { align-content: start; min-block-size: calc(3 * var(--h-control) + 2 * var(--sp-2)); }
+  .sizes { display: grid; gap: var(--sp-2); }
+}
 .axis { display: inline-block; inline-size: 12ch; }
 </style>

@@ -39,7 +39,7 @@ const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value).t
 <style scoped>
 figure { margin: 0; inline-size: 100%; }
 figcaption { block-size: var(--h-caption); line-height: var(--h-caption); }
-.tile { box-sizing: border-box; aspect-ratio: 4 / 3; display: flex; flex-direction: column; background: var(--bg-panel-alt); border: 1px solid var(--border); }
+.tile { container-type: inline-size; box-sizing: border-box; aspect-ratio: 4 / 3; display: flex; flex-direction: column; background: var(--bg-panel-alt); border: 1px solid var(--border); }
 svg { flex: 1; min-block-size: 0; inline-size: 100%; }
 svg > * { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 polygon:nth-of-type(1) { stroke-width: 3px; } /* seen where the other covers it */
@@ -47,5 +47,8 @@ polygon:nth-of-type(1) { stroke-width: 3px; } /* seen where the other covers it 
 .matrices { flex: none; display: flex; justify-content: space-between; padding: 0 var(--sp-8) var(--sp-4); }
 .matrix { display: grid; grid-template-columns: 2ch repeat(3, 7ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
 .matrix > :first-child { grid-row: span 3; text-align: start; }
+@container (width < 300px) {
+  .matrices { flex-direction: column; align-items: center; gap: var(--sp-4); }
+}
 .none { color: var(--text-faint); }
 </style>
