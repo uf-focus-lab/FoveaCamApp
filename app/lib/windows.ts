@@ -98,7 +98,7 @@ export const APP_REGISTRY = {
     about: "Keep both foveas on a target and read its distance · needs a saved calibration",
     session: "disparity-scope",
     group: "application",
-    smallest: { minWidth: 1060, minHeight: 620 },
+    smallest: { minWidth: 1060, minHeight: 720 },
     debugWindow: "Toggle template-match debugger",
   },
   "multi-fovea": {
@@ -256,6 +256,8 @@ export interface WindowSpec {
   /** Base window title; app windows append the app's own title. */
   title: string;
   bounds: WindowSizeSpec;
+  /** Where a `kind` of this class needs more than its minimum. */
+  smallest?: Record<string, { minWidth: number; minHeight: number }>;
 }
 
 export const WINDOWS: Record<WindowClass, WindowSpec> = {
@@ -300,7 +302,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Profiler",
-    bounds: { width: 720, height: 800 },
+    bounds: { width: 720, height: 800, minWidth: 720, minHeight: 480 },
   },
   projection: {
     singleton: false,
@@ -344,6 +346,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     sandbox: false,
     title: "FoveaCam Duo — Debugger",
     bounds: { width: 1048, height: 640, minWidth: 480, minHeight: 320 },
+    smallest: { capture: { minWidth: 480, minHeight: 440 } },
   },
   config: {
     // App-wide Settings window (Cmd+, / "Settings…" menu). SINGLETON like
@@ -357,7 +360,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Settings",
-    bounds: { width: 760, height: 400, minWidth: 560, minHeight: 400 },
+    bounds: { width: 760, height: 400, minWidth: 760, minHeight: 400 },
   },
   telecanvas: {
     // TeleCanvas window (standalone dual-mode module) — the live projection
@@ -385,7 +388,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     sandbox: true,
     title: "FoveaCam Duo — Connector",
     popup: true,
-    bounds: { width: 620, height: 520, minWidth: 560, minHeight: 360 },
+    bounds: { width: 620, height: 520, minWidth: 560, minHeight: 480 },
   },
 };
 
