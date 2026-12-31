@@ -867,6 +867,10 @@ the timeout, the SHARED tuning block with the keys, defaults, ranges and hovers 
 `@lib/vergence/tuning`, as Disparity Scope's) are its second page; while the drawer is shut
 they stand in its place. A ring view that is chosen replaces the matrix by its histogram.
 
+While the drawer is shut, the height left under the scan controls shows each eye's scope and its
+numbers (`ScanOutcome.vue`), and with 64 px more its decoder or PSF. What it shows depends on the
+window alone, never on the waveform. **Start Scan** is disabled while the mirror output is off.
+
 The scan shape and the Scan Pattern pane edit the profile of their eye. The session applies
 changes to its scan (§actuation). **Frequency** shows two decimal places and
 uses 0.10 Hz steps, or 0.01 Hz with ⌘/Ctrl. **Schedule phase** is a circular `ScanDial`

@@ -74,8 +74,10 @@ import CheckerSpots from "./CheckerSpots.vue";
 import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
+import ScanOutcome from "./ScanOutcome.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import ScanShape from "./ScanShape.vue";
+import ElementSize from "@lib/element-size";
 import { CHECKER_PSF_ASPECT } from "./CheckerIntensityPanel.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import { residualTitle } from "./residual";
@@ -164,6 +166,9 @@ function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
 }
 
 const drawer_height = ref(0);
+/** A scan's plot over its three lines of numbers, in half of a width; and the least worth giving a decoder's picture. */
+const outcomeHeight = (width: number) => (width - 26) / 2 * 137 / 360 + 52;
+const DECODER_MIN_PX = 64;
 const vergencePanel = ref<HTMLElement | null>(null);
 const vergencePanelHeight = ref(0);
 const vergenceOpen = ref(false);
@@ -246,7 +251,12 @@ const frameHover = ref<Record<Eye, CheckerPoint | null>>({ L: null, R: null });
 watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
-const checkerPsfVisible = computed(() => drawer_height.value > 0 && !vergenceOpen.value && eyes.some(side => decoderKind(side) === "checker"));
+/** Under the scan controls, what the window has left: with the drawer shut it shows the scans, and with more the decoders. */
+const roomElement = ref<HTMLElement | null>(null);
+const room = new ElementSize(roomElement);
+const scansOnStage = computed(() => drawer_height.value === 0 && room.height >= outcomeHeight(room.width));
+const decodersOnStage = computed(() => scansOnStage.value && room.height >= outcomeHeight(room.width) + DECODER_MIN_PX);
+const checkerPsfVisible = computed(() => (decodersOnStage.value || drawer_height.value > 0 && !vergenceOpen.value) && eyes.some(side => decoderKind(side) === "checker"));
 watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
   if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
@@ -269,6 +279,8 @@ function scanControlLimit(side: "L" | "R") {
   return scanMaxHz(telemetry.scan_max_hz, state.scan_synced, side);
 }
 function eyeMode(side: "L" | "R") { return telemetry.scan_eyes[side]?.mode ?? state.scan_profiles[side].scan_mode; }
+const ringViewed = (side: Eye) => state.decoder_eyes[side].view !== "off" && eyeMode(side) === "ellipse";
+const frameOf = (side: Eye) => side === "L" ? frameL.value : frameR.value;
 function decoderStage(side: "L" | "R") { const view = state.decoder_eyes[side].view; return view === "off" ? "polar" : view; }
 const frameByEye = { L: frameL, R: frameR };
 const streamByEye = {
@@ -571,7 +583,7 @@ const scanHint = computed(() => {
   if (waiting.value) return waiting.value;
   return stoppable.value
     ? "Stop the scan and restore the camera settings"
-    : "Start the scan";
+    : outputOff.value?.title ?? "Start the scan";
 });
 // --- auto vergence (spec §targeting) ----------------------------------------
 // The SAME fovea-into-wide template-match loop Disparity Scope runs: engage it
@@ -978,7 +990,7 @@ const statusR = computed(() => ringStatus("R"));
         <div class="scan-row ui-controls native-controls">
           <span class="action-hint" :title="scanHint">
             <UiButton class="scan-button" :variant="stoppable ? 'default' : 'primary'" :pressed="stoppable"
-              :disabled="!telemetry.ready || verging" :pending="scanCall === 'stopScan'" :icon="stoppable ? 'stop' : 'play'"
+              :disabled="!telemetry.ready || verging || !!outputOff && !stoppable" :pending="scanCall === 'stopScan'" :icon="stoppable ? 'stop' : 'play'"
               :title="scanHint" @click="toggleScan">
               {{ stoppable ? "Stop Scan" : "Start Scan" }}
             </UiButton>
@@ -1050,6 +1062,26 @@ const statusR = computed(() => ringStatus("R"));
               :disabled="!telemetry.ready" @update:model-value="toggleScanSync" />
           </div>
         </div>
+        <div ref="roomElement" class="room">
+          <div v-for="side in scansOnStage ? eyes : []" :key="side" class="room-eye" :aria-label="`${side} scan`">
+            <ScanOutcome stacked :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
+              :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
+              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
+            <template v-if="decodersOnStage">
+              <DecoderView v-if="decoderKind(side) === 'pixels' && !ringViewed(side)" class="decoder-view" fill
+                :key="`${foveaPipe(side)}:${eyeMode(side)}:${frameOf(side)?.shape[1]}x${frameOf(side)?.shape[0]}`"
+                :readout="telemetry.ring[side]" :scanning="scanning" :preview-inverted="state.display_profiles[side].output_invert"
+                @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
+              <RingHistogram v-else-if="decoderKind(side) === 'pixels'" class="decoder-view" :title="ROLE[side]" :color="THEME[side]" :stage="decoderStage(side)"
+                :payload="(side === 'L' ? stripL : stripR).payload.value" :readout="telemetry.ring[side]" :scanning="scanning" />
+              <div v-else-if="decoderKind(side) === 'checker'" class="decoder-view checker">
+                <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
+                  <DecoderPsfPanel :readout="checkerReadouts[side]" :hovered="hoveredByEye[side].value" :request-id="psfRequestIds[side]" :empty-reason="checkerReason(side)" />
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
       </div>
       <section class="pad-group right-pad" aria-label="Right mirror steering">
         <MirrorPad :short="telemetry.short.R">
@@ -1100,7 +1132,7 @@ const statusR = computed(() => ringStatus("R"));
                 label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
               <UiButton icon="grid" aria-label="Left sample grid" title="Left sample grid" :pressed="sampleGridL" @click="sampleGridL = !sampleGridL" />
             </div>
-            <RingHistogram v-if="decoderViewL !== 'off' && eyeMode('L') === 'ellipse'" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
+            <RingHistogram v-if="ringViewed('L')" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
             <DecoderView v-else class="decoder-view" fill
               :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
               :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
@@ -1145,7 +1177,7 @@ const statusR = computed(() => ringStatus("R"));
                 label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
               <UiButton icon="grid" aria-label="Right sample grid" title="Right sample grid" :pressed="sampleGridR" @click="sampleGridR = !sampleGridR" />
             </div>
-            <RingHistogram v-if="decoderViewR !== 'off' && eyeMode('R') === 'ellipse'" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
+            <RingHistogram v-if="ringViewed('R')" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
             <DecoderView v-else class="decoder-view" fill
               :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
               :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
@@ -1313,7 +1345,7 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 // Each action over its own status, which keeps two lines so that live text moves nothing.
-.scan-row, .display-controls, .scan-controls {
+.scan-row, .display-controls, .scan-controls, .room {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--h-control) minmax(0, 1fr);
   gap: var(--sp-4) var(--sp-2);
@@ -1425,11 +1457,19 @@ const statusR = computed(() => ringStatus("R"));
 h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
 .display-toggles { display: flex; justify-content: space-between; gap: var(--sp-2); > * { flex: none; } }
 .scan-controls { margin-block-start: var(--sp-4); }
-:is(.display-eye, .scan-eye):first-child { grid-column: 1; }
-:is(.display-eye, .scan-eye):nth-child(2) { grid-column: 3; }
+:is(.display-eye, .scan-eye, .room-eye):first-child { grid-column: 1; }
+:is(.display-eye, .scan-eye, .room-eye):nth-child(2) { grid-column: 3; }
 .display-divider { grid-column: 2; grid-row: 1; position: relative; display: grid; place-items: center; }
 .display-divider::before { content: ""; position: absolute; inset-block: 0; border-inline-start: 1px dashed var(--border); }
 .join-profiles { z-index: 1; }
+
+// What is left under the controls down to the handle of the drawer. It never makes the page higher.
+.room {
+  block-size: max(0px, var(--free) - var(--beside) - var(--tile) * .75 - var(--controls) - var(--sp-12));
+  margin-block-start: calc(-1 * var(--sp-4));
+  overflow: clip;
+}
+.room-eye { margin-block-start: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-4); min-block-size: 0; }
 
 // The drawer: a decoder an eye, and the scans between them. One height whatever the waveform, the
 // decoder and the page: what its fullest part needs, and more of a window that has it to spare.

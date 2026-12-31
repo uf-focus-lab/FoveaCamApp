@@ -47,6 +47,9 @@ If rectification is unavailable, the **Rectify** tooltip explains why. The gear
 beside **Auto Vergence** opens its settings and the manual alignment controls, in the
 drawer while that is open. The smallest window is 1100 × 720.
 
+While the drawer is closed, both scopes stand under the scan controls. A larger window, such as
+1440 × 900, also shows both decoders there.
+
 ### To aim
 
 Press and drag on the **Center Wide** view to aim both foveas. They follow
@@ -323,7 +326,7 @@ chip outlines in that eye’s camera view. Hover a cell to highlight its visible
 footprint, including hatched cells that have some camera coverage. Hover works
 with the outlines off. The live image can be newer than the decoded geometry.
 
-With the **Checker** drawer open, hover a detected spot in the camera view to
+With the **Checker** decoder in view, hover a detected spot in the camera view to
 see its PSF. Move off the spot to clear the tile. Open a frozen frame inspector
 to see the mean and centerline ranges across the frame.
 
