@@ -60,12 +60,13 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 .chosen { flex: 0 1 var(--w-slider); min-inline-size: var(--w-slider-min); }
 .values { flex: 100 1 58ch; min-inline-size: 0; display: flex; gap: var(--sp-8); }
 .values > :deep(.value-row) { flex: 1 1 0; min-inline-size: 0; }
-/* A slider keeps its least width: under a narrow picture the values take a row of their own. */
+/* A slider keeps its least width: over a narrow picture the camera stands in the caption, and the row under it is the values'. */
 @media (width < 900px) and (max-aspect-ratio: 3/2) {
-  .content { --beneath: calc(2 * var(--h-control) + var(--sp-2) + var(--sp-4)); }
-  .camera { flex-wrap: wrap; row-gap: var(--sp-2); }
-  .chosen { flex-grow: 1; max-inline-size: none; }
-  .values { flex-basis: 100%; }
+  .content { position: relative; }
+  .camera { display: contents; }
+  .caption { display: none; }
+  .chosen { grid-area: 1 / 1; position: absolute; inset: 0 auto auto 12ch; inline-size: var(--w-slider); min-block-size: 0; block-size: var(--h-caption); }
+  .chosen :deep(> .ui-control) { block-size: 100%; min-block-size: 0; }
 }
 @media (min-aspect-ratio: 3/2) {
   .content { --beneath: 0px; --side: calc(var(--w-slider) + var(--sp-8)); grid-template-columns: max-content minmax(0, 1fr); }
