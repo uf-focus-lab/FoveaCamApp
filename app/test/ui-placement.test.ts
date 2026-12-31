@@ -19,6 +19,18 @@ describe("the menu of a tile", () => {
     for (const tile of pictures) expect(covers(placeByTile(tile, pictures, menu, viewport), menu, pictures)).toBe(false);
   });
 
+  it("stands beside the middle column on the side where no other menu opens", () => {
+    const pictures = [...row, box(372, 355, 356, 267)];
+    const { left, top } = placeByTile(row[1]!, pictures, menu, viewport);
+    expect({ left, top }).toEqual({ left: 88, top: 331 });
+  });
+
+  it("touches the edge of its picture where the window ends just below", () => {
+    const wide = box(10, 62, 736, 552), strip = box(12, 640, 80, 60);
+    const at = placeByTile(wide, [wide, strip], { width: 272, height: 104 }, viewport);
+    expect(at).toEqual({ left: 474, top: 612 });
+  });
+
   it("goes above or beside a picture at the bottom", () => {
     const pictures = [box(400, 440, 356, 267)];
     expect(covers(placeByTile(pictures[0]!, pictures, menu, viewport), menu, pictures)).toBe(false);

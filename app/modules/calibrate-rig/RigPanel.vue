@@ -6,7 +6,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useArmed } from "@src/connector/arm";
-import { THEME } from "@lib/camera-config";
+import { ROLE, THEME } from "@lib/camera-config";
 import type { StatusView } from "@lib/motion-status";
 import type { ConnectorState } from "@lib/connector/types";
 import type { CanvasStatus, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
@@ -155,7 +155,7 @@ function fit(role: string) {
         <div :ref="observe" class="stage" :data-role="c.role">
           <div class="picture" :style="fit(c.role)">
             <!-- `flush`: no room for a title above, which would push the picture out below. -->
-            <StreamView flush class="stream" :feed="streams[c.role]" :theme="THEME[c.role]">
+            <StreamView flush class="stream" :name="ROLE[c.role]" :feed="streams[c.role]" :theme="THEME[c.role]">
               <path v-if="c.path" class="dots halo" :d="c.path" /><path v-if="c.path" class="dots" :d="c.path" />
             </StreamView>
             <CoverageMap v-if="c.role === 'C'" class="map" :counts="c.counts" :cols="16" :rows="12" :enough="40" :color="THEME.C" title="Dots over the wide sensor" />

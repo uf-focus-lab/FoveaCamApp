@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useSession } from "@lib/orchestrator/client";
+import { ROLE } from "@lib/camera-config";
 import StreamView from "@src/components/StreamView.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import { multiFovea } from "./contract";
@@ -89,7 +90,7 @@ const layout = computed(() => {
       </span>
       <span class="pair">
         <span class="eye" v-for="{ eye, tile } in row.views" :key="eye">
-          <StreamView v-if="tile" class="sensor" :feed="tile.feed" :stages="tile.stages" :projectable="false" :theme="row.color" />
+          <StreamView v-if="tile" class="sensor" :feed="tile.feed" :stages="tile.stages" :projectable="false" :name="`${ROLE[eye]} · #${row.number}`" :theme="row.color" />
           <span class="empty" v-else>{{ row.steering ? '' : row.pending ? 'Pending' : row.enabled ? '—' : 'Off' }}</span>
           <small>{{ eye }}</small>
         </span>

@@ -357,7 +357,7 @@ function mouseEdge(point: FramePointer | null) {
 <template>
   <div
     class="container frame-view"
-    :class="{ 'no-frame': !image }"
+    :class="{ 'no-frame': !image, 'menu-open': menu }"
     :style="style"
     ref="container"
     @contextmenu="contextMenu"
@@ -540,7 +540,7 @@ function mouseEdge(point: FramePointer | null) {
     user-select: none;
   }
 
-  &:hover .title {
+  &:hover .title, &.menu-open .title {
     color: var(--theme, gray);
   }
 
@@ -575,10 +575,14 @@ function mouseEdge(point: FramePointer | null) {
     pointer-events: none;
   }
 
-  &:not(:hover) {
+  &:not(:hover, .menu-open) {
     outline: none !important;
   }
 }
+
+// While a menu is open the outline tells whose it is.
+:global(body:has(.tile-menu) .frame-view:not(.menu-open)) { outline: none !important; }
+:global(body:has(.tile-menu) .frame-view:not(.menu-open) > .title) { color: var(--text-muted) !important; }
 
 :deep(.overlay) {
   background-color: rgba(0, 0, 0, 0.5);

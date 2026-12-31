@@ -6,12 +6,14 @@
 import { computed, ref, watch } from "vue";
 import { anaglyphEyeLabel, DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph";
 import { useConfigRef } from "@lib/config";
+import { ROLE } from "@lib/camera-config";
 import { DISPARITY_RANGE } from "@lib/vergence/disparity-window";
 import { usePipeView, type FrameFeed } from "@lib/orchestrator/client";
 import type { Stages } from "@lib/surface/stages";
 
 export type CenterView = "sliced" | "disparity" | "anaglyph" | "sgbm";
-export interface CenterPicture { feed: FrameFeed | null; other?: FrameFeed | null; stages?: Stages }
+/** `name`: the camera that the tile's menu sets, and the view. */
+export interface CenterPicture { name?: string; feed: FrameFeed | null; other?: FrameFeed | null; stages?: Stages }
 
 export function useCenterView(view: () => CenterView, pictures: {
   sliced: () => CenterPicture;
@@ -28,13 +30,13 @@ export function useCenterView(view: () => CenterView, pictures: {
   const picture = computed<CenterPicture>(() => {
     switch (view()) {
       case "disparity":
-        return { feed: pictures.left(), other: pictures.right(), stages: { mix: { mode: "difference" } } };
+        return { name: `${ROLE.L} · Disparity`, feed: pictures.left(), other: pictures.right(), stages: { mix: { mode: "difference" } } };
       case "anaglyph":
-        return { feed: pictures.left(), other: pictures.right(), stages: { mix: { mode: "anaglyph", style: style.value } } };
+        return { name: `${ROLE.L} · Anaglyph`, feed: pictures.left(), other: pictures.right(), stages: { mix: { mode: "anaglyph", style: style.value } } };
       case "sgbm":
-        return { feed: disparity.value, stages: { range: DISPARITY_RANGE, colormap: "turbo" } };
+        return { name: "SGBM", feed: disparity.value, stages: { range: DISPARITY_RANGE, colormap: "turbo" } };
       default:
-        return pictures.sliced();
+        return { name: `${ROLE.C} · Sliced`, ...pictures.sliced() };
     }
   });
   const options = computed(() => [

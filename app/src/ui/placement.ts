@@ -12,8 +12,10 @@ export function placeBelow(anchor: Box, panel: Size, viewport: Size, gap = 4, ma
   return { left, top };
 }
 
-const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
-  * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+/** The edge of a picture that a panel may touch: where the window ends just below it. */
+const EDGE = 3;
+const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left) - EDGE)
+  * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) - EDGE);
 
 /** Under the tile, start-aligned; where that covers a picture, the place that covers the least of all
  *  `pictures`, the tile's own counted twice. Always inside the viewport. */
@@ -21,7 +23,7 @@ export function placeByTile(tile: Box, pictures: readonly Box[], panel: Size, vi
   const within = (at: number, size: number, room: number) => Math.max(margin, Math.min(at, room - size - margin));
   const across = (at: number) => within(at, panel.width, viewport.width);
   const down = (at: number) => within(at, panel.height, viewport.height);
-  const lefts = [tile.left, tile.right - panel.width, tile.right + gap, tile.left - gap - panel.width,
+  const lefts = [tile.left, tile.right - panel.width, tile.left - gap - panel.width, tile.right + gap,
     ...pictures.flatMap(({ left, right }) => [right + gap, left - gap - panel.width]), 0, viewport.width].map(across);
   const tops = [tile.bottom + gap, tile.top, tile.top - gap - panel.height,
     ...pictures.flatMap(({ top, bottom }) => [bottom + gap, top - gap - panel.height]), viewport.height, 0].map(down);
