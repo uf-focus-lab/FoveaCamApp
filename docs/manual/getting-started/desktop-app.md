@@ -16,7 +16,7 @@ The Welcome window has two panes.
 
 Along the bottom is the status row:
 
-- A status dot and text. The text reads **connected — N cameras** (green dot) when cameras are found, or **no cameras** when none are detected. When a part of the rig is missing, a warning sign takes the place of the dot, and the text counts the cameras of the rig and names the gap: `2/3 · R`, or `3/3 · controller`. (There is no longer an "orchestrator down" state — the launcher does not depend on the working engine, which only exists while an app is open.)
+- A status dot and text. The text reads **connected — N cameras** (green dot) when cameras are found, or **no cameras** when none are detected. When a part of the rig is missing, a warning sign takes the place of the dot, and the text counts the cameras of the rig and names the gap: `2/3 · R`, or `3/3 · no controller`. (There is no longer an "orchestrator down" state — the launcher does not depend on the working engine, which only exists while an app is open.)
 - Beside it, the serial of each connected camera that has no role of its own yet (set it in [Manage Cameras](./manage-cameras.md)).
 - When the connected cameras form a complete L / C / R triple that has a **nickname** set (in [Settings → Device config](../workflows/settings.md#nickname)), that nickname is shown at the right — a quick confirmation of which bench you're on. It updates live if you edit the nickname while Welcome is open.
 

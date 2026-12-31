@@ -247,7 +247,7 @@ function run(command: string, moves: boolean) {
 }
 .name i { color: var(--ui-muted); font-style: normal; margin-inline-end: var(--sp-4); }
 .dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; }
-.dial-add { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
+.dial-add { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-2) var(--sp-12) var(--sp-2) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
 .address { flex: 1 1 100%; min-inline-size: 0; position: relative; display: grid; align-items: center; }
 .address .bad { position: absolute; inset-inline-end: var(--sp-6); }
 .peer-row:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }

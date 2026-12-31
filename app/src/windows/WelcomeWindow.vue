@@ -118,7 +118,7 @@ function openConfig() {
       </RigView>
       <div class="status-row">
         <span class="lamp"><StateGlyph v-if="gap" state="warning" :title="gap.title" /><span v-else class="dot" :class="{ ok: cameras.length, waiting: !probing }"></span></span>
-        <span v-if="gap" class="gap" :title="gap.title">{{ gap.found }} · <UiCameraMark v-for="role in gap.cameras" :key="role" :role="role" /><span v-if="gap.controller">controller</span></span>
+        <span v-if="gap" class="gap" :title="gap.title">{{ gap.found }} · <UiCameraMark v-for="role in gap.cameras" :key="role" :role="role" /><span v-if="gap.controller">no controller</span></span>
         <span v-else>{{ status }}</span>
         <span v-for="c in unassigned" :key="c.serial" class="unassigned" :title="`${c.vendor} ${c.model} · role ${c.role ?? 'not set'}`">
           <Icon :icon="faCameraAlt" /> {{ c.serial }}
