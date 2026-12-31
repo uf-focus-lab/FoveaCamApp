@@ -61,14 +61,15 @@ const title = (id: StepId, i: number) => {
 </template>
 
 <style scoped>
-.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--sp-4); margin: 0; padding: var(--sp-2); list-style: none;
-  border: 1px solid transparent; border-radius: var(--radius); }
-.rail.sim { grid-template-columns: repeat(6, minmax(0, 1fr)) auto; border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
-button { inline-size: 100%; display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-8); border: 0; border-radius: var(--radius);
-  background: var(--tint-1); color: var(--text-muted); font: var(--fs-body) var(--font-mono); cursor: pointer;
-  box-shadow: inset 0 -2px 0 transparent, inset 0 2px 0 transparent; }
+.rail { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; border: 1px solid transparent; border-radius: var(--radius); }
+.rail.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+li { display: flex; align-items: center; }
+li:not(:first-child, .sim-mark)::before { content: "›"; color: var(--text-faint); }
+button { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-caption); padding: 0 var(--sp-6); border: 0; border-radius: var(--radius);
+  background: none; color: var(--text-muted); font: var(--fs-body) var(--font-mono); cursor: pointer;
+  box-shadow: inset 0 -2px 0 transparent; }
 button:not(:disabled):hover { background: var(--tint-3); }
-button:disabled { cursor: default; color: var(--text-faint); }
+button:disabled { cursor: default; }
 button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--accent-bright); }
 button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
 button.passed.unconfirmed { box-shadow: inset 0 -2px 0 var(--text-muted); }
@@ -79,9 +80,8 @@ button.viewing { background: var(--tint-2); }
 button.viewing .name { font-weight: 700; color: var(--text-bright); }
 button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: var(--radius) var(--radius) 0 0; }
 button { position: relative; }
-button.current::after { content: ""; position: absolute; inset: auto var(--sp-8) var(--sp-4); block-size: 1px; background: var(--accent-bright); }
-.index { color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.lock { color: var(--text-faint); }
+button.current::after { content: ""; position: absolute; inset: auto var(--sp-6) var(--sp-2); block-size: 1px; background: var(--accent-bright); }
+.index { font-variant-numeric: tabular-nums; }
 .question { inline-size: 12px; text-align: center; font-weight: 700; color: var(--text-muted); flex: none; }
 .dot { inline-size: 7px; block-size: 7px; margin: 0 var(--sp-2); border-radius: 50%; background: var(--accent-bright); flex: none; }
 .sim-mark { display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-6); color: var(--warn); font: 700 var(--fs-label) var(--font-mono); }

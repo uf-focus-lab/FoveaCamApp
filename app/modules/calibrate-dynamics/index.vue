@@ -279,51 +279,32 @@ function exportDraft() {
     </nav>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
-      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: running ? openChoices : 0 }"
-        :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
-      <!-- One band in both states: running only disables the fields, so the stage never moves. -->
-      <section class="controls" aria-label="Live calibration settings">
+      <div class="bars">
+      <div class="run">
+        <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
+          :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
+        <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
+          :disabled="telemetry.phase === 'fault' || !!startBlocked" :title="startTitle" @click="control('prepare')">Start</UiButton>
+        <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide, worse: footerSave.worse }"
+          :variant="footerSave.canSave && !footerSave.worse ? 'primary' : 'default'"
+          :icon="footerSave.blocker?.icon ?? (footerSave.worse ? 'warning' : 'file-export')" :pending="saving" :disabled="!footerSave.canSave"
+          :title="footerSave.title" @click="save(false)">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
+        <UiButton v-else-if="atVerify && footerSave.slot === 'stand'" class="primary" variant="primary" icon="check" :pending="pending === 'stop'"
+          title="Nothing to write: the stored records stand · release the rig" @click="control('stop')">Done</UiButton>
+        <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
+          :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
         <div class="eyes" role="group" aria-label="Foveas to measure">
           <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
             :disabled="locked" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
         </div>
-        <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
-          {{ field.caption }}
-          <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
-            :digits="field.digits" :unit="field.unit" live :disabled="locked" @update:model-value="settings[field.key] = $event" />
-        </label>
-        <div class="switches">
-        <label class="field" :title="switchTitle.autoGain">Auto gain
-          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="locked"
-            @update:model-value="settings.autoGain = $event" />
-        </label>
-        <label class="field" :title="switchTitle.autoAlign">Auto-align
-          <UiToggle :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="locked"
-            @update:model-value="settings.autoAlign = $event" />
-        </label>
-        <label v-if="DEV" class="field" :title="switchTitle.sim">Simulated
-          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="locked"
-            @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
-        </label>
-        </div>
+        <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: running ? openChoices : 0 }"
+          :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
         <div class="actions">
           <span class="command" :class="{ hidden: !commandShown, over: telemetry.command?.over }" :title="commandTitle" role="meter"
             :aria-valuenow="commandPeak ?? 0" :aria-valuemax="commandLimit" aria-label="Drive command against the aim limit">
             <span class="gauge"><span class="fill" :style="{ inlineSize: 100 * commandFill + '%' }" /><span class="limit" /></span>
             <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) + ' V' }}</span>
           </span>
-          <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
-            :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
-          <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
-            :disabled="telemetry.phase === 'fault' || !!startBlocked" :title="startTitle" @click="control('prepare')">Start</UiButton>
-          <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide, worse: footerSave.worse }"
-            :variant="footerSave.canSave && !footerSave.worse ? 'primary' : 'default'"
-            :icon="footerSave.blocker?.icon ?? (footerSave.worse ? 'warning' : 'file-export')" :pending="saving" :disabled="!footerSave.canSave"
-            :title="footerSave.title" @click="save(false)">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
-          <UiButton v-else-if="atVerify && footerSave.slot === 'stand'" class="primary" variant="primary" icon="check" :pending="pending === 'stop'"
-            title="Nothing to write: the stored records stand · release the rig" @click="control('stop')">Done</UiButton>
-          <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
-            :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
           <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
             :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
               : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
@@ -331,7 +312,30 @@ function exportDraft() {
             :pending="pending === 'stop'" title="Halt, steer to neutral, restore the cameras and release the rig"
             @click="control('stop')">Stop</UiButton>
         </div>
+      </div>
+      <!-- One band in both states: running only disables the fields, so the stage never moves. -->
+      <section class="controls" aria-label="Live calibration settings">
+        <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
+          {{ field.caption }}
+          <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
+            :digits="field.digits" :unit="field.unit" live  class="amount" :class="{ long: field.key === 'hz' }" :disabled="locked" @update:model-value="settings[field.key] = $event" />
+        </label>
+        <div class="switches">
+        <label class="field" :title="switchTitle.autoGain">Auto gain
+          <UiToggle class="ui-small" :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="locked"
+            @update:model-value="settings.autoGain = $event" />
+        </label>
+        <label class="field" :title="switchTitle.autoAlign">Auto-align
+          <UiToggle class="ui-small" :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="locked"
+            @update:model-value="settings.autoAlign = $event" />
+        </label>
+        <label v-if="DEV" class="field" :title="switchTitle.sim">Simulated
+          <UiToggle class="ui-small" :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="locked"
+            @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
+        </label>
+        </div>
       </section>
+      </div>
       <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <div class="stage" :class="{ sim }">
@@ -378,16 +382,18 @@ function exportDraft() {
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
 .studies { margin-left: var(--sp-8); border-left: 1px solid var(--border-strong); padding-left: var(--sp-12); }
 .modes { font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-12); border-bottom: 1px solid var(--border-strong); }
-.live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); flex: 1;
+.live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-6); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
-.controls { display: grid; grid-template-columns: auto repeat(6, minmax(var(--w-label), 1fr)) auto auto; gap: var(--sp-8); align-items: end; }
-.switches { display: flex; gap: var(--sp-8); align-items: end; }
-.switches .field { white-space: nowrap; }
-.field { display: grid; gap: var(--sp-4); color: var(--text-muted); }
-.field > * { color: var(--text-strong); }
+.bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-6); }
+.run, .controls { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-block-size: var(--h-control); }
+.controls { gap: var(--sp-12); flex-wrap: wrap; }
+.switches { display: flex; gap: var(--sp-8); }
+.field { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; color: var(--text-muted); }
+.amount { inline-size: var(--w-label); }
+.amount.long { inline-size: var(--w-select); }
 .eyes { gap: var(--sp-4); }
-.actions { justify-content: flex-end; }
+.actions { flex: none; margin-inline-start: auto; }
 .command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font: var(--fs-label) var(--font-mono);
   font-variant-numeric: tabular-nums; }
 .gauge { position: relative; inline-size: var(--w-short); block-size: 6px; border-radius: var(--radius); background: var(--tint-2); overflow: hidden; }
@@ -415,15 +421,11 @@ function exportDraft() {
 .split > * { min-height: 0; }
 .records { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-6);
   border-top: 1px solid var(--border-strong); }
-@media (max-width: 1280px) {
-  .controls { grid-template-columns: auto repeat(6, minmax(var(--w-label), 1fr)); }
-  .controls .switches { grid-column: 1 / span 3; }
-  .controls .switches .field { display: flex; align-items: center; min-height: var(--h-control); }
-  .controls .actions { grid-column: 4 / -1; }
-}
 @media (max-width: 1000px) {
-  .controls { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .controls .eyes, .controls .actions { grid-column: span 2; }
+  /* The rows run on into each other; what only a run shows comes last. */
+  .bars { flex-flow: row wrap; align-items: center; gap: var(--sp-6) var(--sp-8); }
+  .run, .controls { display: contents; }
+  .actions { order: 1; }
   .split { grid-template-columns: 1fr; }
 }
 </style>
