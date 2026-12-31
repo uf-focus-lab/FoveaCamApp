@@ -388,7 +388,7 @@ async function reseed() {
                 :disabled="!recovering" @click="retry" />
             </span>
           </span>
-          <strong class="text-heading">Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
+          <strong class="text-heading targets-word">Targets</strong><span class="count" title="Targets">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
           <AutoSelectControls v-model:enabled="autoSelect" v-model:base-hz="baseHz" v-model:stereo="stereo" />
           <label class="auto-order" title="Reorder each pass for the fastest tour · off follows the list">
             <span><span class="word">Auto </span>reorder</span> <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" title="Reorder each pass for the fastest tour · off follows the list" />
@@ -558,6 +558,7 @@ b { color: var(--tint); }
 }
 @container roster (width < 700px) {
   .target-actions { gap: var(--sp-4); }
+  .targets-word { display: none; }
   .recovery { margin-inline-start: 0; }
   .auto-order > span { text-transform: capitalize; }
   .auto-order .word { display: none; }
