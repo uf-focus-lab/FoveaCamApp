@@ -444,7 +444,7 @@ window.addEventListener("keydown", (e) => {
         <span>Verge Distance</span>
         <span>
           <template v-if="distance !== Infinity">
-            {{ (distance / 1000).toFixed(4) }}m
+            {{ (distance / 1000).toFixed(4) }} <span class="text-unit">m</span>
           </template>
           <template v-else> &#x221E; </template>
         </span>
@@ -481,17 +481,17 @@ window.addEventListener("keydown", (e) => {
       <UiRow label="Status">
         <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
       </UiRow>
-      <UiRow label="Remote Display">
+      <UiRow label="Remote" title="What the remote display shows">
         <UiSelect v-model="state.remote_content" class="remote" label="Remote display" :options="REMOTE_OPTIONS" />
       </UiRow>
       <template v-if="state.remote_content === 'checker'">
         <RangeSlider v-model="state.checker_corners" :min="1" :max="20" :neutral="6" :step="1">
-          <span>Checker</span>
-          <span>{{ state.checker_corners }} Corners</span>
+          <span>Corners</span>
+          <span>{{ state.checker_corners }}</span>
         </RangeSlider>
         <RangeSlider v-model="state.checker_size_mm" :min="1" :max="100" :neutral="10" :step="1">
           <span>Checker Size</span>
-          <span>{{ state.checker_size_mm }} mm</span>
+          <span>{{ state.checker_size_mm }} <span class="text-unit">mm</span></span>
         </RangeSlider>
       </template>
     </UiPanel>
@@ -528,10 +528,11 @@ window.addEventListener("keydown", (e) => {
   --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + var(--h-control) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
 .view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
-.capture { inline-size: var(--w-choice); }
+.capture { flex: 1; }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 .remote { inline-size: var(--w-choice); }
+.muted, .warn, .fault { font-size: var(--fs-label); }
 .muted { color: var(--text-muted); }
 .warn { color: var(--warn); }
 .fault { color: var(--danger-text); }

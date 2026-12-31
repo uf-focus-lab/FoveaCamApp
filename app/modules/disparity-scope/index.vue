@@ -368,7 +368,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       </StreamView>
       <div class="report">
         <span class="number" title="Vergence"><span class="name">Vergence</span><span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span></span>
-        <span class="number" title="Depth"><span class="name">Depth</span><span class="value depth">{{ depthText }} m</span></span>
+        <span class="number" title="Depth"><span class="name">Depth</span><span class="value depth">{{ depthText }} <span class="text-unit">m</span></span></span>
         <div class="state">
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
@@ -432,7 +432,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
             <template v-if="timeout_disabled"
               ><span :style="{ color: 'var(--warn)' }">disabled</span></template
             >
-            <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} ms</template>
+            <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} <span class="text-unit">ms</span></template>
             <template v-else> &#x221E; </template>
           </span>
         </RangeSlider>
@@ -560,7 +560,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       <UiRow aligned label="Pan X"><template #value>{{ degrees(pidPanX).toFixed(3) }}&deg;</template></UiRow>
       <UiRow aligned label="Pan Y"><template #value>{{ degrees(pidPanY).toFixed(3) }}&deg;</template></UiRow>
       <UiRow aligned label="V-Shift"><template #value>{{ degrees(pidVshift).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow aligned label="Distance (cmd)">
+      <UiRow aligned label="Dist. (cmd)" title="The distance the commanded angle converges at">
         <template #value>{{ telemetry.commanded_distance !== Infinity ? `${(telemetry.commanded_distance / 1000).toFixed(3)} m` : "∞" }}</template>
       </UiRow>
     </UiPanel>
@@ -618,17 +618,17 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 }
 .number { flex: none; display: flex; align-items: baseline; gap: var(--sp-4); }
 /* The place after the number, not before it, takes its change of length. */
-.value { color: var(--text); font-size: var(--fs-title); font-weight: 600; font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
+.value { color: var(--text); font-size: var(--fs-body); font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
 .depth { min-inline-size: 8ch; }
 /* The units tell the two numbers apart. */
 @container report (inline-size < 320px) { .name { display: none; } }
 @container report (inline-size < 200px) { .value { min-inline-size: 0; } }
 .state { flex: 1; min-inline-size: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
-.status { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
+.status { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .override { display: grid; color: var(--warn); }
 .actions { display: flex; gap: var(--sp-2); margin-inline-start: auto; }
 .auto-hint { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
-.loop-status { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loop-status { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; color: var(--text-muted); font-size: var(--fs-label); text-overflow: ellipsis; white-space: nowrap; }
 .loop-status :deep(.state-glyph) { margin-inline-end: var(--sp-4); vertical-align: middle; }
 .hidden { visibility: hidden; }
 /* Its marks stand before the text, which keeps the picture's edge. */

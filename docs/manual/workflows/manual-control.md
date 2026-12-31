@@ -144,7 +144,7 @@ The rest of the drawer holds:
 
 ## Remote (projector) display
 
-The **Remote Display** selector drives an external projector canvas for
+The **Remote** selector drives an external projector canvas for
 calibration targets: **No Content**, **L + R** (a stereo frame guide in the L/C/R
 role colors), or **Checker** (a checkerboard; the **Checker** and **Checker
 Size** sliders set the corner count and square size in millimetres).
