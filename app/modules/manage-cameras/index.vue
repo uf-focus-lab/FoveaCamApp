@@ -46,10 +46,10 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
 </template>
 
 <style scoped>
-/* As wide as the page allows, and no higher than the rows below leave: a caption and seven rows of 24. */
+/* As wide as the page allows, and no higher than the rows below leave: a caption and six rows of 24. */
 .camera-workspace {
   --strip: 0px;
-  --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4) + 7 * (var(--h-control) + var(--sp-2)));
+  --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4) + 6 * (var(--h-control) + var(--sp-2)));
   --tile: max(calc(var(--w-slider) + 2 * var(--sp-8)), min((100vw - 4 * var(--sp-8)) / 3, (var(--page-height) - var(--strip) - var(--beside)) * 4 / 3));
 }
 .paired { --strip: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-2) + var(--h-control) + 1px); }
