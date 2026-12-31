@@ -86,7 +86,7 @@ Closing the **Capture preview** window at any time keeps the held shot on the se
 
 ### Single-camera apps
 
-[Intrinsic Calibration](./calibrate-intrinsic.md) and [Single Capture](./single-capture.md) hold only one camera, so their capture is a single stacked sensor image rather than a left/right/center triple. The window and the Save/Discard flow are identical; there is just one preview tile. ([Manage Cameras](../getting-started/manage-cameras.md) has no capture at all — its title-bar buttons stay disabled.)
+[Intrinsic Calibration](./calibrate-intrinsic.md) holds only one camera, so its capture is a single stacked sensor image rather than a left/right/center triple. The window and the Save/Discard flow are identical; there is just one preview tile. ([Manage Cameras](../getting-started/manage-cameras.md) and [Single Capture](./single-capture.md) have no capture at all — their title-bar buttons stay disabled.)
 
 ### Uncalibrated (degraded) captures
 
