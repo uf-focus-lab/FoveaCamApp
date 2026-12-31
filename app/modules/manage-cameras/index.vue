@@ -60,4 +60,15 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
   align-items: start;
   padding: var(--sp-8);
 }
+/* With height to spare the wide camera is as high as the window, and the pair, whose rows are read-outs, over each other
+   beside it. */
+@media (height >= 800px) and (max-aspect-ratio: 19/10) {
+  .paired .cameras:has(> :nth-child(3):last-child) {
+    --high: calc(var(--page-height) - var(--strip) - 2 * var(--sp-8));
+    --rows: calc(var(--h-caption) + var(--sp-4) + 4 * (var(--h-control) + var(--sp-2)));
+    --side: max(calc(var(--w-slider) + 2 * var(--sp-8)), min((var(--high) / 2 - var(--rows) - var(--sp-4)) * 4 / 3, 100vw / 3));
+    grid-template-columns: min(100vw - 3 * var(--sp-8) - var(--side), (var(--high) - var(--rows) - 2 * var(--h-control)) * 4 / 3) var(--side);
+  }
+  .paired .cameras > :nth-child(3):last-child { grid-area: 1 / 1 / span 2; }
+}
 </style>

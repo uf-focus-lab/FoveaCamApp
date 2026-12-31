@@ -184,6 +184,9 @@ const modeKey = (key: string) => { const of = CAMERA_CONTROLS.find((c) => c.key 
 /** Set in the menu of the tile. */
 const SHOWN = CAMERA_CONTROLS.filter(({ key }) => key === "exposure" || key === "gain");
 
+/** The part number alone: the caption is narrow, and the serial beside it has it in full. */
+const model = computed(() => view.value?.description.replace(/ \(\S+\)$/, "").match(/\S*\d\S*$/)?.[0] ?? view.value?.description ?? "Camera");
+
 const role = field("role");
 const ROLE_OPTIONS = [
   { value: undefined, label: "[ NONE ]" },
@@ -384,11 +387,11 @@ const triggerReadout = computed<TriggerReadout>(() => {
   </UiPanel>
 
   <section v-else class="camera ui-controls native-controls">
-    <StreamView class="stream" :title="view?.description ?? 'Camera'" :name="view?.role && ROLE[view.role]" :feed="framePayload" :values="false" width="100%" theme="white">
+    <StreamView class="stream" :title="model" :name="view?.role && ROLE[view.role]" :feed="framePayload" :values="false" width="100%" theme="white">
       <template #lead>
         <UiCameraMark boxed :role="view?.role" />
       </template>
-      <template #title><span class="serial" :title="`Serial ${serial}`">{{ serial }}</span></template>
+      <template #title><span class="serial" :title="view?.description ?? `Serial ${serial}`">{{ serial }}</span></template>
     </StreamView>
 
     <div v-if="view" class="rows settings">
@@ -456,20 +459,19 @@ const triggerReadout = computed<TriggerReadout>(() => {
 .trigger { grid-area: 1 / 2; }
 .unify { grid-area: 1 / 3; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-4); }
 
+@media (width < 900px) { .unify .word { display: none; } }
 .trigger {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
   min-inline-size: 0;
+  flex-wrap: wrap;
 
   .test { flex: none; }
   .budget { font-size: var(--fs-body); white-space: nowrap; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 }
 .verdict {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--fs-label);
 
   &.muted { color: var(--text-muted); }
