@@ -17,7 +17,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { welcomeStatus } from "@lib/orchestrator/probe";
 import { rigCards } from "@lib/rig-cards";
 import { gapOf, lacking, missingParts } from "@lib/rig-needs";
-import type { AppId } from "@lib/windows";
+import type { AppId, AppMeta } from "@lib/windows";
 import { rigCameras } from "@lib/rig-status";
 import { useProbeCameras } from "../composables/useProbeCameras";
 import { useMainCopy } from "../composables/useMainCopy";
@@ -60,6 +60,8 @@ const missing = computed(() => missingParts(cards.value));
 const gap = computed(() => (cameras.value.length ? gapOf(missing.value) : null));
 const lack = computed<Record<string, string | null>>(() => Object.fromEntries(
   launchableApps.map(({ id }) => [id, lacking(id as AppId, missing.value, probed.value && cameras.value.length)])));
+/** A missing part first, then what the app is for. */
+const entryTitle = ({ id, about }: AppMeta) => [lack.value[id], about].filter(Boolean).join("\n");
 /** Connected, but no part of the rig until Manage Cameras gives them a role of their own. */
 const unassigned = computed(() => rigCameras(cameras.value).others);
 
@@ -133,7 +135,7 @@ function openConfig() {
           v-for="a in applications"
           :key="a.id"
           :class="{ lacking: lack[a.id] }"
-          :title="lack[a.id] ?? undefined"
+          :title="entryTitle(a)"
           :style="{ '--color': a.dev ? '#f6f' : 'var(--accent-bright)' }"
           @click="open(a.id)"
         >
@@ -146,7 +148,7 @@ function openConfig() {
           v-for="a in calibration"
           :key="a.id"
           :class="{ lacking: lack[a.id] }"
-          :title="lack[a.id] ?? undefined"
+          :title="entryTitle(a)"
           style="--color: var(--warn)"
           @click="open(a.id)"
         >
@@ -159,13 +161,13 @@ function openConfig() {
           v-for="a in utilities"
           :key="a.id"
           :class="{ lacking: lack[a.id] }"
-          :title="lack[a.id] ?? undefined"
+          :title="entryTitle(a)"
           style="--color: var(--warn)"
           @click="open(a.id)"
         >
           <Icon :icon="iconOf[a.id]" /> {{ a.title }}
         </button>
-        <button style="--color: var(--text-muted)" @click="openConfig">
+        <button style="--color: var(--text-muted)" title="Files, markers and appearance · calibration data, controller and stored records" @click="openConfig">
           <Icon :icon="faGears" /> Settings
         </button>
       </div>

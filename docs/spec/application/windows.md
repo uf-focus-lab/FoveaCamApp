@@ -158,8 +158,9 @@ of its four parts. No hardware is opened for it.
   know which of two that is, neither.
 - **A gap.** With some camera connected and a part missing, the status row has the warning glyph, the
   cameras of the rig found of three, and what is missing. An app that cannot work without a missing
-  part (`rig-needs.ts`) is dimmed and names it as its tooltip; it opens as before. What is not known
+  part (`rig-needs.ts`) is dimmed and names it first in its tooltip; it opens as before. What is not known
   is not missing.
+- **What an entry is for.** Every entry has a tooltip: its use, then its needs (`about` in `APP_REGISTRY`).
 - **The model is optional and private**: `duo.glb` is ignored by git, and the build takes it into a lazy
   chunk when it is there. Without the file, without WebGL, or when the context is lost, the picture
   stands in its place.

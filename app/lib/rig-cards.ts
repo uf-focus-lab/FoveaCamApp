@@ -24,6 +24,8 @@ export type Row = {
 export type Card = { part: PartId; name: string; found: Found; title: string; rows: Row[] };
 
 const NONE = "—";
+/** The record that a card names. */
+const KIND: Record<Role, string> = { L: "Extrinsic", C: "Intrinsic", R: "Extrinsic" };
 const foundTitle = (found: Found) => (found === null ? "Not known" : found ? "Found" : "Not found");
 
 /** `2026-12-30 17:44`, local time. */
@@ -39,17 +41,19 @@ function seenRow(seen: RigStatus["seen"], label: string, value: string | undefin
   return { label, value, state, seen: true, title: detail ? `${when}: ${detail}` : when };
 }
 
+/** What the controller last seen holds for this camera, against the record in force here. */
 function storedRow(role: Role, camera: CameraCalibration | undefined, seen: RigStatus["seen"]): Row {
-  const row = (value: string, state: Row["state"], detail: string) => seenRow(seen, "Controller", value, state, detail);
-  const stored: Stored | null = camera?.stored ?? null;
-  if (stored === null) return seenRow(null, "Controller", undefined);
-  if (typeof stored === "number") return row(`for ${stored}`, "warning", `bound to another camera ${role}`);
-  if (stored === "none") return row("none", "idle", "no record for this camera");
-  return stored === "same" ? row("same", "ok", "the record in force here") : row("differs", "warning", "not the record in force here");
+  const label = "On controller", kind = KIND[role], stored: Stored | null = camera?.stored ?? null;
+  const row = (value: string, state: Row["state"], detail: string) => seenRow(seen, label, value, state, detail);
+  const ours = camera?.record ? `this computer's of ${camera.record.created.slice(0, 10)}` : "none on this computer", save = `save a new ${kind} calibration`;
+  if (stored === null) return { label, value: NONE };
+  if (typeof stored === "number") return row(`for ${stored}`, "warning", `bound to camera ${stored} as ${role} · Settings, Controller, Binding gives the role to this one`);
+  if (stored === "none") return row("none", "idle", `no ${kind} for this camera · ${save} to write one`);
+  return stored === "same" ? row("same", "ok", `the same ${kind} as here`) : row("differs", "warning", `another ${kind} than ${ours} · a waiting copy is taken once an app has the mirror output off, else ${save}`);
 }
 
 function recordRow(role: Role, camera: CameraCalibration | undefined): Row {
-  const label = role === "C" ? "Intrinsic" : "Extrinsic";
+  const label = KIND[role];
   if (!camera) return { label, value: NONE };
   const { record } = camera;
   if (!record) return { label, value: "none", state: "idle", title: "No record for this camera" };

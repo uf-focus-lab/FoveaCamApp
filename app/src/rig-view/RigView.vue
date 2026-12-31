@@ -110,8 +110,8 @@ function focus(part: PartId, event: FocusEvent): void {
       <UiPanel :title="card.name">
         <template #head>
           <UiCameraMark v-if="card.part !== 'controller'" boxed :role="card.part" />
-          <StateGlyph class="state" :title="card.title" :icon="card.found === false ? 'unlink' : undefined"
-            :state="card.found === null ? 'idle' : card.found ? 'ok' : 'warning'" />
+          <StateGlyph class="state" :title="card.title"
+            :state="card.found === null ? 'idle' : card.found ? 'ok' : 'fault'" />
         </template>
         <UiRow v-for="row in card.rows" :key="row.label" :label="row.label" :title="row.title">
           <template #value>
@@ -140,7 +140,8 @@ canvas:active { cursor: grabbing; }
 .card {
   position: absolute;
   inline-size: 36%;
-  max-inline-size: 28ch;
+  max-inline-size: 32ch;
+  --w-label: var(--w-label-wide);
   border: 1px solid var(--border);
   background: var(--bg-panel-alt);
 }

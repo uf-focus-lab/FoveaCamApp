@@ -30,7 +30,7 @@ it("marks everything of the controller but its port as last seen, with the date"
   expect(row(cards, "controller", "Serial").seen).toBeUndefined();
   for (const label of ["Firmware", "Store", "Calibration"])
     expect(row(cards, "controller", label)).toMatchObject({ seen: true, title: expect.stringContaining("Last seen 2026-12-29") });
-  expect(row(cards, "L", "Controller")).toMatchObject({ value: "same", seen: true, state: "ok" });
+  expect(row(cards, "L", "On controller")).toMatchObject({ value: "same", seen: true, state: "ok" });
   expect(row(rigCards([L], status({}, { controller: { found: false, serial: null } })), "controller", "Serial")).toMatchObject({ value: "42", seen: true });
 });
 
@@ -41,6 +41,6 @@ it("claims nothing it has no source for", () => {
 });
 
 it("warns of another record and of another camera", () => {
-  expect(row(rigCards([L], status({ stored: "differs" })), "L", "Controller")).toMatchObject({ value: "differs", state: "warning" });
-  expect(row(rigCards([L], status({ stored: 999 })), "L", "Controller")).toMatchObject({ value: "for 999", state: "warning" });
+  expect(row(rigCards([L], status({ stored: "differs" })), "L", "On controller")).toMatchObject({ value: "differs", state: "warning" });
+  expect(row(rigCards([L], status({ stored: 999 })), "L", "On controller")).toMatchObject({ value: "for 999", state: "warning" });
 });

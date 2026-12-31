@@ -63,6 +63,8 @@ export interface AppMeta {
   id: string;
   /** Human-readable window/launcher title. */
   title: string;
+  /** What it is for, then what it needs: the launcher's tooltip. */
+  about: string;
   /** Orchestrator session name this app activates (drain target). */
   session: string | null;
   /** An offline tool with no camera, controller, or TeleCanvas connection. */
@@ -93,6 +95,7 @@ export const APP_REGISTRY = {
   // --- applications ---------------------------------------------------
   "disparity-scope": {
     title: "Disparity Scope",
+    about: "Keep both foveas on a target and read its distance · needs a saved calibration",
     session: "disparity-scope",
     group: "application",
     smallest: { minWidth: 1060, minHeight: 620 },
@@ -100,18 +103,21 @@ export const APP_REGISTRY = {
   },
   "multi-fovea": {
     title: "Tracking - Multi",
+    about: "Visit several targets in turn, still or moving · needs a saved calibration",
     session: "multi-fovea",
     group: "application",
     smallest: { minWidth: 1000, minHeight: 720 },
   },
   "manual-control": {
     title: "Manual Control",
+    about: "Aim both foveas by hand, capture and record · needs a saved calibration",
     session: "manual-control",
     group: "application",
     preferences: { localStoragePrefixes: ["manual-control."], names: "the set points" },
   },
   "mirror-link": {
     title: "MirrorLink",
+    about: "Sweep both foveas over a blinking light and decode it · needs a saved calibration",
     session: "mirror-link",
     group: "application",
     smallest: { minWidth: 1100, minHeight: 720 },
@@ -119,11 +125,13 @@ export const APP_REGISTRY = {
   },
   "single-capture": {
     title: "Single Capture",
+    about: "Watch one camera · needs any one camera",
     session: "liveview",
     group: "application",
   },
   playground: {
     title: "Playground",
+    about: "Marker geometry for developers · needs nothing",
     session: null,
     group: "application",
     dev: true,
@@ -133,33 +141,39 @@ export const APP_REGISTRY = {
   // launcher + the Apps menu section).
   "calibrate-intrinsic": {
     title: "Intrinsic",
+    about: "The lens of one camera: after a new camera or lens · needs a checkerboard or a marker",
     session: "calibrate-intrinsic",
     group: "calibration",
   },
   "calibrate-extrinsic": {
     title: "Extrinsic",
+    about: "Full marker calibration of both mirrors: after a mirror moved · needs markers and the wide camera's Intrinsic",
     session: "calibrate-extrinsic",
     group: "calibration",
     smallest: { minWidth: 800, minHeight: 620 },
   },
   "calibrate-distortion": {
     title: "Distortion",
+    about: "Check how both foveas line up with the wide picture; saves nothing · needs a marker and a saved calibration",
     session: "calibrate-distortion",
     group: "calibration",
   },
   "calibrate-drift": {
     title: "Drift",
+    about: "Daily touch-up of a small offset · needs the scene or markers, and a saved calibration",
     session: "calibrate-drift",
     group: "calibration",
     smallest: { minWidth: 800, minHeight: 620 },
   },
   "calibrate-rig": {
     title: "Whole Rig",
+    about: "The wide lens, both mirrors and the baseline in one run · needs a display and a saved calibration",
     session: "calibrate-rig",
     group: "calibration",
   },
   "calibrate-dynamics": {
     title: "Mirror Dynamics",
+    about: "Timing of the mirrors: resonance and delay · needs a pulsed LED that stands still",
     session: "calibrate-dynamics",
     group: "calibration",
     // Below, the plots stand under each other and the Scan and Fit steps scroll.
@@ -168,6 +182,7 @@ export const APP_REGISTRY = {
   // --- utilities ------------------------------------------------------
   "manage-cameras": {
     title: "Manage Cameras",
+    about: "Roles, frame rate and pixel format of the cameras · needs any one camera",
     session: "manage-cameras",
     group: "utility",
     opens: { width: 1200, height: 600 },
