@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useSaveFields } from "@lib/save-path";
 import SavePathField from "@src/components/SavePathField.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import "@src/ui/native-controls.css";
@@ -61,8 +62,8 @@ function save() {
     <span v-if="png16" class="ext" title="16-bit data is saved as PNG">.png</span>
     <UiSegmented v-else v-model="img_format" label="Image format" :options="formats" />
     <UiButton icon="save" variant="primary" title="Save" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>
-    <UiButton icon="trash" variant="quiet" title="Discard" aria-label="Discard" :disabled="busy" @click="emit('exit')" />
     <slot />
+    <ConfirmPopover icon="trash" action="Discard capture" danger :disabled="busy" @confirm="emit('exit')" />
   </div>
 </template>
 
