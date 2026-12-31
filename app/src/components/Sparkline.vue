@@ -26,13 +26,13 @@ figcaption {
   display: flex;
   justify-content: space-between;
   gap: var(--sp-8);
-  padding-inline: var(--sp-4);
   color: var(--text-muted);
   font-size: var(--fs-label);
   font-variant-numeric: tabular-nums;
   line-height: var(--h-row);
-  text-shadow: 0 0 3px var(--bg-chrome), 0 0 3px var(--bg-chrome);
   white-space: nowrap;
 }
-figcaption span:last-child { color: var(--text); }
+/* A plate: no line runs through the words. */
+figcaption > span { block-size: var(--h-row); padding-inline: var(--sp-4); border-radius: var(--radius); background: var(--bg-chrome); }
+figcaption > span:last-child { color: var(--text); }
 </style>

@@ -370,7 +370,21 @@ wideQuery.addEventListener("change", readWide);
 onUnmounted(() => wideQuery.removeEventListener("change", readWide));
 const tabs = computed(() => wide.value ? TABS.filter(({ value }) => value !== "rig").map((tab) => tab.value === "pipeline" ? { ...tab, label: "Pipeline + Rig" } : tab) : TABS);
 const shownTab = computed({ get: () => wide.value && activeTab.value === "rig" ? "pipeline" : activeTab.value, set: (tab) => { activeTab.value = tab; } });
-const shows = (part: "pipeline" | "rig") => activeTab.value === part || wide.value && shownTab.value === "pipeline";
+/** The laid-out graph and the room of a tab, px. */
+const graphSize = ref({ w: 0, h: 0 }), page = ref({ w: 0, h: 0 });
+watch(tabContent, (element, _, onCleanup) => {
+  if (!element) return;
+  const observer = new ResizeObserver(() => { page.value = { w: element.offsetWidth, h: element.offsetHeight }; });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+/** A graph that fits in under a third of the page leaves the rest to the pipeline's tables; its height then, or none. */
+const smallGraph = computed(() => {
+  const { w, h } = graphSize.value, { w: across, h: down } = page.value;
+  return w && down && w <= across && w * h < across * down / 3 && h < down / 2 ? h + 2 * 24 : null;
+});
+const besideGraph = computed(() => shownTab.value === "graph" && smallGraph.value !== null);
+const shows = (part: "pipeline" | "rig") => part === "pipeline" && besideGraph.value || activeTab.value === part || wide.value && shownTab.value === "pipeline";
 watch(activeTab, (t) => {
   if (t === "log") void readExits();
   localStorage.setItem(TAB_KEY, t);
@@ -419,13 +433,13 @@ watch(activeTab, (t) => {
 
     <div
       class="tab-content"
-      :class="{ immersive: shownTab === 'graph', both: wide && shownTab !== 'graph' }"
+      :class="{ immersive: shownTab === 'graph' && !besideGraph, both: wide && shownTab !== 'graph' }"
       ref="tabContent"
     >
       <!-- ============ GRAPH (primary — gets the freed vertical space) ====== -->
       <section v-show="activeTab === 'graph'" class="graph-section">
-        <div class="graph-host">
-          <GraphPanel :topology="graphTopology" />
+        <div class="graph-host" :style="besideGraph && { flex: 'none', blockSize: `${smallGraph}px` }">
+          <GraphPanel :topology="graphTopology" @size="graphSize = $event" />
         </div>
       </section>
 
@@ -670,6 +684,7 @@ watch(activeTab, (t) => {
     // Graph tab: the graph fills the tab container and never scrolls;
     // every OTHER tab keeps its normal vertical scroll.
     &.immersive {
+      .graph-section { margin-bottom: 0; }
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -681,7 +696,7 @@ watch(activeTab, (t) => {
   // vertical space); the SVG node graph auto-scales with the profiler window
   // (no in-panel resize handle).
   .graph-section {
-    margin-bottom: 0;
+    margin-bottom: var(--sp-8);
     flex: 1;
     min-height: 0;
     display: flex;

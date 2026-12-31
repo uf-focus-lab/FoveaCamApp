@@ -59,6 +59,8 @@ const props = defineProps<{
   elements: GraphElement[];
   hoverCardMode: HoverCardMode;
 }>();
+/** The size of the graph as laid out, each time its nodes change. */
+const emit = defineEmits<{ size: [size: Size] }>();
 
 const root = ref<HTMLDivElement | null>(null);
 const container = ref<HTMLDivElement | null>(null);
@@ -526,6 +528,8 @@ watch(
     if (key !== lastKey) {
       lastKey = key;
       relayout(els);
+      const { w, h } = graphBox.value;
+      emit("size", nodeEls.value.length ? { w, h } : { w: 0, h: 0 });
       // Reframe on a membership change once the container has a real box
       // (first reveal is fit by the ResizeObserver).
       if (sizedOnce) requestAnimationFrame(fitView);

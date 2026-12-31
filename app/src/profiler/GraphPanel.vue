@@ -25,6 +25,7 @@ import {
 import NodeGraph from "../components/NodeGraph.vue";
 
 const props = defineProps<{ topology: GraphTopology | null }>();
+defineEmits<{ size: [size: { w: number; h: number }] }>();
 
 // Pure reduction — the panel diffs by element id inside NodeGraph.
 const elements = computed(() => (props.topology ? toElements(props.topology) : []));
@@ -41,5 +42,5 @@ void useConfigRef("profiler_hover_card").then((r) => {
 </script>
 
 <template>
-  <NodeGraph :elements="elements" :hover-card-mode="hoverCardMode" />
+  <NodeGraph :elements="elements" :hover-card-mode="hoverCardMode" @size="$emit('size', $event)" />
 </template>
