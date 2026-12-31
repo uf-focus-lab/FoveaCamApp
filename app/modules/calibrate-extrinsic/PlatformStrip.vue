@@ -116,7 +116,7 @@ const ranges = computed(() => {
 .count { inline-size: var(--w-short); }
 .times { color: var(--ui-muted); }
 .status, .range, .platform { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; }
-.platform { color: var(--text-dim); }
+.platform { color: var(--text-muted); }
 .platform > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .platform.present > :first-child { color: var(--accent-bright); }
 .platform.absent { color: var(--text-faint); }
@@ -126,7 +126,7 @@ const ranges = computed(() => {
 .words.fault { color: var(--danger-text); }
 .words.warning { color: var(--warn); }
 .range { display: grid; grid-template-columns: 2ch 6ch 6ch; gap: var(--sp-6); font-variant-numeric: tabular-nums; }
-.range span:first-child { color: var(--text-dim); }
+.range span:first-child { color: var(--text-muted); }
 .range span + span { text-align: end; }
 @container (max-width: 270px) {
   .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); gap: var(--sp-6); }

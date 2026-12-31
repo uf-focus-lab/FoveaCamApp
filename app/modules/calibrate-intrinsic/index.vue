@@ -16,7 +16,7 @@ import { calibrateIntrinsic, MIN_SOLVE_SAMPLES } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
-import Badge from "@src/components/Badge.vue";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import NoCameras from "@src/components/NoCameras.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
@@ -28,7 +28,7 @@ import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
 import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
-import { ROLE, THEME, type Role } from "@lib/camera-config";
+import { ROLE, type Role } from "@lib/camera-config";
 import type { Status } from "@src/ui/status";
 import { formatDateTime } from "@lib/format";
 import "@src/ui/native-controls.css";
@@ -150,7 +150,7 @@ const pendingWrites = usePendingWrites();
         <section v-for="v in views" :key="v.info.serial" class="camera" :class="{ active: v.info.serial === state.activeSerial }" :aria-label="`Camera ${v.info.serial}`">
           <button type="button" class="pick" :aria-pressed="v.info.serial === state.activeSerial" :title="`${nameOf(v)} · serial ${v.info.serial}`"
             @click="v.info.serial === state.activeSerial || open(v.info.serial)">
-            <Badge :color="v.role && THEME[roleOf(v.role)!]" :title="v.role ? ROLE[roleOf(v.role)!] : 'No role'">{{ v.role ?? "–" }}</Badge>
+            <UiCameraMark boxed :role="roleOf(v.role)" />
             <span>{{ v.info.serial }}</span>
             <span class="rms" :class="rmsOf(v).state" :title="rmsOf(v).title"><small>RMS</small>{{ v.rms == null ? "—" : `${v.rms.toFixed(3)} px` }}<StateGlyph :state="rmsOf(v).state" :title="rmsOf(v).title" :size="12" /></span>
             <span class="facts"><span title="Field of view">{{ fovText(v) }}</span><span :title="`Calibrated at ${formatDateTime(v.calibrated_at)}`">{{ formatDateTime(v.calibrated_at).split(" ")[0] }}</span></span>

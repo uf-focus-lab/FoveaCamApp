@@ -240,7 +240,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           />
         </StreamView>
         <MarkerTargetInputs class="marker" :session="session" role="C" :detected="!!telemetry.detection.C" />
-        <div class="actions ui-controls native-controls">
+        <div class="action-row ui-controls native-controls">
           <UiButton :variant="fitNext ? 'default' : 'primary'" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
           <UiButton :variant="fitNext ? 'primary' : 'default'" :disabled="!!blocked.samples || !telemetry.records.length"
             :title="blocked.samples ?? (telemetry.records.length ? 'Fit the samples' : 'No samples yet')" @click="session.call('finalize', undefined)">Finalize</UiButton>
@@ -443,12 +443,6 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 }
 
 .marker { inline-size: 100%; margin-block: var(--sp-4); }
-.actions {
-  display: flex;
-  gap: var(--sp-4);
-  inline-size: 100%;
-  & > * { flex: 1 1 0; min-inline-size: 0; }
-}
 
 .samples {
   display: flex;
@@ -517,7 +511,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
     position: relative;
     aspect-ratio: 4 / 3;
     background: var(--bg-chrome);
-    outline: 1px solid var(--border-strong);
+    outline: 1px solid var(--border);
 
     .frame-title {
       position: absolute;
@@ -531,6 +525,6 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   .divider { border-block-start: 1px solid var(--border); }
 
   .fit-quality { display: flex; align-items: center; gap: var(--sp-6); }
-  .fit-quality, .residual { color: var(--text-muted); font-size: var(--fs-body); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fit-quality, .residual { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; white-space: nowrap; }
 }
 </style>
