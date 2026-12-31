@@ -356,25 +356,25 @@ const triggerReadout = computed<TriggerReadout>(() => {
       <template v-if="view">
         <UiSelect v-if="!locked && view.pixel_format_options?.length" v-bind="format" @update:model-value="changePixelFormat($event!)" />
         <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
-        <div v-if="pair" class="trigger">
-          <UiButton
-            class="test" :pending="testing" :disabled="formatBusy || unifyBusy"
-            title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
-            @click="runTriggerTest"
-          >Test triggers</UiButton>
-          <span
-            class="verdict"
-            role="status"
-            aria-live="polite"
-            :class="triggerReadout.tone"
-            :title="`${triggerReadout.text} · ${triggerReadout.title}`"
-          >{{ triggerReadout.text }}</span>
-          <span v-if="pair.budget" class="budget" :title="budgetTitle">≤ {{ pair.budget.maxRateHz.toFixed(1) }} Hz</span>
-        </div>
       </template>
     </template>
     <div v-if="view" class="parameters">
       <template v-if="!locked"><ParameterRow v-for="c in available" :key="c.key" :parameter="c" /></template>
+      <div v-if="pair" class="trigger">
+        <UiButton
+          class="test" :pending="testing" :disabled="formatBusy || unifyBusy"
+          title="Fires a real software then hardware trigger on both fovea cameras and checks a frame arrives. Briefly pauses the previews."
+          @click="runTriggerTest"
+        >Test triggers</UiButton>
+        <span
+          class="verdict"
+          role="status"
+          aria-live="polite"
+          :class="triggerReadout.tone"
+          :title="`${triggerReadout.text} · ${triggerReadout.title}`"
+        >{{ triggerReadout.text }}</span>
+        <span v-if="pair.budget" class="budget" :title="budgetTitle">≤ {{ pair.budget.maxRateHz.toFixed(1) }} Hz</span>
+      </div>
       <div v-if="divergent.length" class="unify">
         <StateGlyph state="decide" :title="`The cameras differ in: ${divergentLabels}\nNothing is overwritten until you pick a side`" />
         <UiButton :pending="unifyBusy" title="Copy the left camera's settings onto the right camera"
@@ -450,22 +450,20 @@ const triggerReadout = computed<TriggerReadout>(() => {
   gap: var(--sp-2) var(--sp-8);
 }
 .reset-config { justify-self: end; }
+.reset-config:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .hidden { visibility: hidden; }
 
 .linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-label); }
 .unify { grid-column: span 2; display: flex; align-items: center; gap: var(--sp-4); }
 
-// Over the last column of cameras.
 .trigger {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  position: absolute;
-  inset-inline-start: calc(2 * (var(--tile) + var(--sp-8)));
-  inline-size: var(--tile);
+  min-inline-size: 0;
 
   .test { flex: none; }
-  .budget { white-space: nowrap; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+  .budget { font-size: var(--fs-body); white-space: nowrap; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 }
 .verdict {
   min-width: 0;

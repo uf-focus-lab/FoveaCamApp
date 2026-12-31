@@ -273,6 +273,8 @@ function exportDraft() {
       <UiSegmented v-if="mode === 'live'" :model-value="study" label="Calibration study" @update:model-value="settings.study = $event ?? study" :options="[
         { value: 'response', label: 'Frequency response', disabled: locked, title: '10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz' },
         { value: 'quick', label: 'Quick', disabled: locked, title: '10, 40 and 80 Hz' }]" />
+      <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
+        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
@@ -331,8 +333,6 @@ function exportDraft() {
         </UiRow>
       </section>
       </div>
-      <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
-        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <div class="stage" :class="{ sim, aim: viewing === 'aim' }" :style="{ '--pictures': eyes.length + 1 }">
         <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" :frozen="!!telemetry.cut" />
         <PatternPicture v-else-if="viewing === 'pattern'" :session="session" :picture="telemetry.pattern" :eyes="eyes"
@@ -378,7 +378,6 @@ function exportDraft() {
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
 .live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
-.live p { margin: 0; }
 .bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
 .run, .controls { flex: none; display: flex; align-items: center; gap: var(--sp-8); min-block-size: var(--h-control); }
 .controls { gap: var(--sp-2) var(--sp-12); flex-wrap: wrap; }
@@ -393,7 +392,7 @@ function exportDraft() {
 .command.over { color: var(--danger-text); }
 .command.over .fill { background: var(--danger); }
 .hidden { visibility: hidden; }
-.message { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
+.message { flex: 1 1 0; min-inline-size: 0; margin: 0; display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: var(--w-select); }

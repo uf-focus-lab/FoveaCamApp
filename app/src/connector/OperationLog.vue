@@ -144,7 +144,7 @@ function details(operation: Operation) {
   align-items: center; gap: var(--sp-6); box-sizing: border-box; inline-size: 100%; block-size: var(--h-caption); padding: 0 var(--sp-12) 0 var(--sp-8); border: 0;
   background: none; color: var(--text-strong); font: var(--fs-label)/var(--h-caption) var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
 }
-.stop { position: absolute; inset: 1px var(--sp-8) auto auto; }
+.stop { position: absolute; inset: 0 var(--sp-8) auto auto; }
 .row:hover { background: var(--ui-hover); }
 .row[aria-expanded="true"] { background: var(--ui-surface); }
 .row:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }

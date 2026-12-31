@@ -139,7 +139,7 @@ Window classes and their singleton/exclusive/welcome-counting behavior live in
 
 ## Welcome {#welcome}
 
-Source: `app/src/windows/WelcomeWindow.vue`, `app/src/rig-view/`, `app/lib/rig-status.ts`, `app/lib/rig-cards.ts`
+Source: `app/src/windows/WelcomeWindow.vue`, `app/src/rig-view/`, `app/lib/rig-status.ts`, `app/lib/rig-cards.ts`, `app/lib/rig-needs.ts`
 
 The app list on the right; on the left the rig's model (`app/assets/rig-model`), with a card for each
 of its four parts. No hardware is opened for it.
@@ -156,6 +156,10 @@ of its four parts. No hardware is opened for it.
   which is the protocol's version too, store revision, calibration check), which the controller
   session keeps. No app has read it: a dash. Not listed: the one seen last; when the host does not
   know which of two that is, neither.
+- **A gap.** With some camera connected and a part missing, the status row has the warning glyph, the
+  cameras of the rig found of three, and what is missing. An app that cannot work without a missing
+  part (`rig-needs.ts`) is dimmed and names it as its tooltip; it opens as before. What is not known
+  is not missing.
 - **The model is optional and private**: `duo.glb` is ignored by git, and the build takes it into a lazy
   chunk when it is there. Without the file, without WebGL, or when the context is lost, the picture
   stands in its place.

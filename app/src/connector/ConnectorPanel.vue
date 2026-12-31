@@ -180,14 +180,14 @@ function run(command: string, moves: boolean) {
           <span v-else-if="peer.connectedAt !== undefined" class="outcome"><StateGlyph state="ok" :size="12" title="Connected" /></span>
         </button>
         <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
-        <span v-if="peer.dial" class="dial-acts ui-small">
+        <span v-if="peer.dial" class="dial-acts">
           <UiButton v-if="peer.dial.state === 'error'" variant="quiet" icon="refresh" title="Dial now" :aria-label="`Dial ${peer.name} now`" @click="bridge.redialConnectorPeer(peer.dial.url)" />
           <ConfirmPopover v-if="peer.dial.owner === 'settings'" icon="trash" :action="`Remove ${peer.name}`" danger :disabled="applying" @confirm="removeDial(peer.dial.url)" />
         </span>
       </div>
       <div v-if="!peers.length && !fault" class="none">No accessories</div>
     </RowScroller>
-    <form class="dial-add ui-small" @submit.prevent="addDial">
+    <form class="dial-add" @submit.prevent="addDial">
       <span class="address"><UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" />
         <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" /></span>
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
@@ -198,7 +198,7 @@ function run(command: string, moves: boolean) {
         <span class="list">
           <template v-for="command in group.commands" :key="command.id">
             <span class="command" :class="{ unavailable: !command.available }" :title="command.title">
-              <UiButton v-if="command.runnable" class="run ui-small" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
+              <UiButton v-if="command.runnable" class="run" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
                 :aria-label="[`Run ${command.id}`, command.moves && 'moves hardware', armed === command.id && 'armed'].filter(Boolean).join(', ')"
                 :class="{ armed: armed === command.id }" :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id, command.moves)">
                 <span class="text">{{ command.label }}</span><StateGlyph v-if="command.moves" class="moves" state="warning" :size="11" title="Moves hardware" />
@@ -233,23 +233,24 @@ function run(command: string, moves: boolean) {
 /* Fixed heights: peers come and go without moving the run buttons. */
 .peers { --least-rows: 2; --most-rows: 2; }
 .commands { --least-rows: 4; --most-rows: 4; }
-.peer-row, .none { box-sizing: border-box; block-size: var(--h-caption); margin-block-end: var(--sp-2); scroll-snap-align: start; }
+.peer-row, .none { box-sizing: border-box; block-size: var(--h-control); margin-block-end: var(--sp-2); scroll-snap-align: start; }
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
 .peer, .none { padding: 0 var(--sp-4); }
 .none { display: flex; align-items: center; gap: var(--sp-6); color: var(--text-faint); white-space: nowrap; }
 .none.refused { color: var(--danger-text); }
 .refused > :first-child { flex: none; }
 .refused > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
-.peer-row { display: grid; grid-template-columns: var(--h-caption) minmax(0, 18ch) 5ch var(--h-row) minmax(0, 1fr) 6ch calc(2 * var(--h-caption)); column-gap: var(--sp-4); align-items: center; }
+.peer-row { display: grid; grid-template-columns: var(--h-caption) minmax(0, 18ch) 5ch var(--h-row) minmax(0, 1fr) 6ch calc(2 * var(--h-control)); column-gap: var(--sp-4); align-items: center; }
 .peer-row > .stop { grid-area: 1 / 4; }
 .peer {
-  grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: var(--h-caption); margin: 0; border: 0; border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: var(--h-control); margin: 0; border: 0; border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
 }
 .name i { color: var(--ui-muted); font-style: normal; margin-inline-end: var(--sp-4); }
 .dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; }
 .dial-add { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-4) var(--sp-12) var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
 .address { flex: 1 1 100%; min-inline-size: 0; position: relative; display: grid; align-items: center; }
 .address .bad { position: absolute; inset-inline-end: var(--sp-6); }
+.peer-row:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .peer:hover { background: var(--ui-hover); }
 .peer[aria-pressed="true"] { background: var(--ui-selected); box-shadow: inset 2px 0 var(--ui-accent); }
 .peer:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
@@ -263,9 +264,9 @@ function run(command: string, moves: boolean) {
 .last.fault { color: var(--danger-text); }
 .outcome { display: grid; place-items: center; }
 .group { display: grid; grid-template-columns: minmax(0, var(--w-label-wide)) minmax(0, 1fr); column-gap: var(--sp-8); margin-block-end: var(--sp-2); padding-inline-start: var(--sp-4); }
-.owner { color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-caption); }
+.owner { color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-control); }
 .list { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-8); }
-.command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-strong); font-family: var(--ui-mono); font-size: var(--fs-label); line-height: var(--h-caption); scroll-snap-align: start; }
+.command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-strong); font-family: var(--ui-mono); font-size: var(--fs-label); line-height: var(--h-control); scroll-snap-align: start; }
 .command.unavailable { color: var(--text-faint); }
 .unavailable .text { text-decoration: line-through; }
 .armed .moves { color: inherit !important; }

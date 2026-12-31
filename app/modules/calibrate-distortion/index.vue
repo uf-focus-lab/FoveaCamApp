@@ -9,7 +9,6 @@ You may find the full license in project root directory.
   point-at-marker loop, live per-fovea homography previews).
 -->
 <script setup lang="ts">
-import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
 import { computed, ref } from "vue";
@@ -19,6 +18,7 @@ import { useTripleBaseline } from "@lib/triple-baseline";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateDistortion } from "./contract";
+import HomographyTile from "./HomographyTile.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
@@ -58,6 +58,11 @@ const frameR = usePipeView(() =>
   state.serials?.R ? nodeId.convert(state.serials.R) : null,
 );
 
+/** A fovea picture; both cameras are of one model. */
+const frame = computed(() => {
+  const [height, width] = frameL.value?.shape ?? frameR.value?.shape ?? [3, 4];
+  return { width: width!, height: height! };
+});
 const marker_zoom = ref(1.0);
 // Live per-triple baseline: the L/R marker pair sits at ±baseline/2, resolved
 // reactively from the triple's `baseline_mm` (legacy app value, else 200).
@@ -119,17 +124,10 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
       </StreamView>
       <div class="rows settings ui-controls native-controls">
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-        <UiRow label="Marker size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
-        <UiRow label="Fovea marker" title="How much larger the fovea markers are drawn, and the center marker smaller"><UiNumberField v-model="marker_zoom" label="Fovea marker" unit="×" :min="0.1" :max="10" :step="0.1" :digits="2" /></UiRow>
+        <div class="sizes"><UiRow label="Marker size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
+        <UiRow inline label="Fovea marker" title="How much larger the fovea markers are drawn, and the center marker smaller"><UiNumberField v-model="marker_zoom" label="Fovea marker" unit="×" :min="0.1" :max="10" :step="0.1" :digits="2" /></UiRow></div>
       </div>
-      <div class="homographies">
-        <template v-for="role in (['L', 'R'] as const)" :key="role">
-          <figure v-if="telemetry.projection[role]" :title="`${ROLE[role]} homography`">
-            <figcaption><UiCameraMark :role="role" /></figcaption>
-            <div class="matrix"><span v-for="(value, i) in telemetry.projection[role]!.H" :key="i">{{ signed(value) }}</span></div>
-          </figure>
-        </template>
-      </div>
+      <HomographyTile :projection="telemetry.projection" :size="frame" />
     </div>
     <div class="view">
       <StreamView
@@ -181,10 +179,6 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
   --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + var(--sp-2) + 2 * var(--h-control));
 }
 .rows { display: grid; gap: var(--sp-2); inline-size: 100%; margin-block: var(--sp-4); }
-.settings { --w-number: var(--w-select); } /* "1000.0 mm" */
-.homographies { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-12); inline-size: 100%; margin-block-start: var(--sp-4); }
-figure { margin: 0; }
-figcaption { block-size: var(--h-row); }
-.matrix { display: grid; grid-template-columns: repeat(3, 8ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
+.sizes { display: flex; gap: var(--sp-8); }
 .axis { display: inline-block; inline-size: 12ch; }
 </style>

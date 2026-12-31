@@ -186,6 +186,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
 
 <style scoped lang="scss">
 .hidden { visibility: hidden; }
+.actions:not(:hover, :focus-within), .row-actions:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .actions { margin-inline-start: auto; display: flex; gap: var(--sp-2); }
 .dim {
   color: var(--text-faint);

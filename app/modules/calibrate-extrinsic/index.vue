@@ -456,6 +456,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   font-variant-numeric: tabular-nums;
   .fault { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; color: var(--danger-text); }
   .fault > span:last-child { max-block-size: 100%; overflow: hidden; line-height: 1; white-space: normal; }
+  &:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
   .clear { flex: none; margin-inline-start: auto; }
 }
 

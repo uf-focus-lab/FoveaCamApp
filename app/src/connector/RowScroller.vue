@@ -1,4 +1,4 @@
-<!-- A list of 20 px rows, 2 px apart, that always shows whole rows; chevrons appear where there are more. -->
+<!-- A list of 22 px rows, 2 px apart, that always shows whole rows; chevrons appear where there are more. -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -32,7 +32,7 @@ onBeforeUnmount(() => sizes.disconnect());
 
 <style scoped>
 .row-scroller {
-  --row: calc(var(--h-caption) + var(--sp-2));
+  --row: calc(var(--h-control) + var(--sp-2));
   flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 18px; box-sizing: content-box; padding: var(--sp-4) 0 var(--sp-4) var(--sp-4);
   min-block-size: calc(var(--least-rows, 1) * var(--row) - 2px); max-block-size: calc(var(--most-rows) * var(--row) - 2px);
   border-block-end: 1px solid var(--ui-divider);

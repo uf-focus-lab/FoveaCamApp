@@ -20,7 +20,7 @@ async function stop() {
 
 <style scoped>
 .stop {
-  display: grid; place-items: center; inline-size: 18px; block-size: 18px; margin: 0; padding: 0; border: 0; border-radius: var(--radius);
+  display: grid; place-items: center; inline-size: var(--h-caption); block-size: var(--h-caption); margin: 0; padding: 0; border: 0; border-radius: var(--radius);
   background: none; color: var(--text); cursor: pointer;
 }
 .stop > * { grid-area: 1 / 1; box-sizing: border-box; }

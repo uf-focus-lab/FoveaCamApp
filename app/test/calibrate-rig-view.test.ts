@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { motionOf, STATES } from "@modules/calibrate-rig/preview/states";
 import { LINK_LOST, statusView, WAITING_LINK, type MotionStatus } from "@lib/motion-status";
 import { NO_RUN } from "@modules/calibrate-rig/contract";
-import { changeRows, checkOf, chips, doing, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, startBlock, steps, undoOf } from "@modules/calibrate-rig/view";
+import { changeRows, checkOf, chips, doing, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, startBlock, startNext, steps, undoOf } from "@modules/calibrate-rig/view";
 
 const known = (name: string) => ({ ...STATES[name]!, motion_status: motionOf(STATES[name]!) });
 const said = (name: string) => {
@@ -137,6 +137,14 @@ describe("the calibration run's window", () => {
     // A result solved after a revert waits for Apply like any other.
     const { apply, ...rest } = known("Reverted");
     expect(saveOf({ ...rest, apply: { ...apply!, reverted: false } }).primary).toBe(true);
+  });
+
+  it("asks for Start wherever the prompt names it, over a result that cannot be saved too", () => {
+    const apply = {} as Parameters<typeof startNext>[1];
+    expect(startNext({ label: "" }, null, false)).toBe(true);
+    for (const label of ["Not better · Start again", "Unjudged · Start near 3 m", "Ended: start again"]) expect(startNext({ label }, apply, true)).toBe(true);
+    for (const label of ["Check, then Apply", "Saved"]) expect(startNext({ label }, apply, false)).toBe(false);
+    expect(startNext({ label: "Saved" }, null, true)).toBe(false);
   });
 
   it("offers Revert while the run is what is stored, else says why not", () => {

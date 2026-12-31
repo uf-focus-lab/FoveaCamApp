@@ -446,22 +446,33 @@ watch(activeTab, (t) => {
       </section>
 
       <!-- ============ CONTROL ============ -->
-      <section v-show="activeTab === 'control'">
-        <h2 class="text-heading">Controller</h2>
-        <div class="kv">
-          <label>state</label>
-          <span :class="controllerTone">{{ controllerState }}</span>
-          <label>profile</label>
-          <span class="profile"><ProfileMark :grant="grant" /></span>
-          <label title="Why the mirror drivers were last disabled">last disarm</label>
-          <span v-if="ctrl.telemetry.connected" class="muted" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
-          <span v-else>—</span>
-          <label>firmware</label>
-          <span>{{ ctrl.telemetry.firmware || "—" }}</span>
-          <label>bias</label>
-          <span>{{ ctrl.telemetry.connected ? `${fmt(ctrl.telemetry.bias)} V` : "—" }}</span>
-        </div>
-      </section>
+      <div v-show="activeTab === 'control'" class="stack">
+        <section>
+          <h2 class="text-heading">Controller</h2>
+          <div class="kv">
+            <label>state</label>
+            <span :class="controllerTone">{{ controllerState }}</span>
+            <label>profile</label>
+            <span class="profile"><ProfileMark :grant="grant" /></span>
+            <label title="Why the mirror drivers were last disabled">last disarm</label>
+            <span v-if="ctrl.telemetry.connected" class="muted" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+            <span v-else>—</span>
+            <label>firmware</label>
+            <span>{{ ctrl.telemetry.firmware || "—" }}</span>
+            <label>bias</label>
+            <span>{{ ctrl.telemetry.connected ? `${fmt(ctrl.telemetry.bias)} V` : "—" }}</span>
+          </div>
+        </section>
+        <section>
+          <h2 class="text-heading">Serial</h2>
+          <div class="kv">
+            <template v-for="row in serialRows" :key="row.label">
+              <label :title="row.title">{{ row.label }}</label>
+              <span :class="{ warn: row.warn }">{{ row.text }}</span>
+            </template>
+          </div>
+        </section>
+      </div>
 
       <section v-show="activeTab === 'control'">
         <h2 class="text-heading">Motion</h2>
@@ -532,16 +543,6 @@ watch(activeTab, (t) => {
             <label>clock residual (µs)</label>
             <Sparkline :values="clockResidual" color="var(--accent-bright)" />
           </div>
-        </div>
-      </section>
-
-      <section v-show="activeTab === 'control'">
-        <h2 class="text-heading">Serial</h2>
-        <div class="kv">
-          <template v-for="row in serialRows" :key="row.label">
-            <label :title="row.title">{{ row.label }}</label>
-            <span :class="{ warn: row.warn }">{{ row.text }}</span>
-          </template>
         </div>
       </section>
 
@@ -727,6 +728,7 @@ watch(activeTab, (t) => {
     }
   }
 
+  .stack { display: grid; gap: var(--sp-8); align-content: start; }
   .whole { grid-column: 1 / -1; }
 
   section {

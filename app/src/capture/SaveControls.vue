@@ -64,12 +64,13 @@ function save() {
     <UiSegmented v-else v-model="img_format" label="Image format" :options="formats" />
     <UiButton icon="save" variant="primary" title="Save" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>
     <slot />
-    <ConfirmPopover icon="trash" action="Discard capture" danger :disabled="busy" @confirm="emit('exit')" />
+    <span class="discard"><ConfirmPopover icon="trash" action="Discard capture" danger :disabled="busy" @confirm="emit('exit')" /></span>
   </UiPageBar>
 </template>
 
 <style scoped>
 .path { flex: 1 1 calc(var(--w-slider-min) + var(--w-choice)); }
+.discard:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .ext { color: var(--text-muted); font-size: var(--fs-label); }
 @media (max-width: 700px) {
   .save-controls { flex-wrap: wrap; }

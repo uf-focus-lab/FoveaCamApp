@@ -1,0 +1,51 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<!-- What each eye's homography does to its picture: the frame as the camera gives it, dashed, and where it goes; the matrices below. -->
+<script setup lang="ts">
+import { computed } from "vue";
+import { ROLE, THEME } from "@lib/camera-config";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
+import type { ProjectionView } from "./contract";
+import { warpedFrame, type Size } from "./homography";
+
+const props = defineProps<{ projection: Record<"L" | "R", ProjectionView>; size: Size }>();
+const EYES = ["L", "R"] as const;
+/** The frame, with a quarter of it around. */
+const box = computed(() => [-.25, -.25, 1.5, 1.5].map((part, i) => part * (i % 2 ? props.size.height : props.size.width)).join(" "));
+const outlines = computed(() => EYES.map((role) => {
+  const corners = props.projection[role] && warpedFrame(props.projection[role]!.H, props.size);
+  return { role, points: corners?.map(({ x, y }) => `${x},${y}`).join(" ") };
+}));
+const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value).toFixed(2)}`;
+</script>
+
+<template>
+  <figure>
+    <figcaption class="text-caption" title="Where each fovea picture goes in the wide frame">Homography</figcaption>
+    <div class="tile">
+      <svg :viewBox="box" preserveAspectRatio="xMidYMid meet" role="img" aria-label="The frame of each fovea picture before and after its homography">
+        <rect class="frame" :width="size.width" :height="size.height" />
+        <template v-for="{ role, points } in outlines" :key="role"><polygon v-if="points" :points="points" :stroke="THEME[role]" /></template>
+      </svg>
+      <div class="matrices">
+        <div v-for="role in EYES" :key="role" class="matrix" :title="`${ROLE[role]} homography`">
+          <UiCameraMark :role="role" />
+          <span v-for="i in 9" :key="i" :class="{ none: !projection[role] }">{{ projection[role] ? signed(projection[role]!.H[i - 1]!) : "—" }}</span>
+        </div>
+      </div>
+    </div>
+  </figure>
+</template>
+
+<style scoped>
+figure { margin: 0; inline-size: 100%; }
+figcaption { block-size: var(--h-caption); line-height: var(--h-caption); }
+.tile { box-sizing: border-box; aspect-ratio: 4 / 3; display: flex; flex-direction: column; background: var(--bg-panel-alt); border: 1px solid var(--border); }
+svg { flex: 1; min-block-size: 0; inline-size: 100%; }
+svg > * { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+polygon:nth-of-type(1) { stroke-width: 3px; } /* seen where the other covers it */
+.frame { stroke: var(--text-faint); stroke-dasharray: 4 4; }
+.matrices { flex: none; display: flex; justify-content: space-between; padding: 0 var(--sp-8) var(--sp-4); }
+.matrix { display: grid; grid-template-columns: 2ch repeat(3, 7ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
+.matrix > :first-child { grid-row: span 3; text-align: start; }
+.none { color: var(--text-faint); }
+</style>
