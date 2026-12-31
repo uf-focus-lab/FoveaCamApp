@@ -10,6 +10,8 @@ vi.mock("@orchestrator/camera", () => ({ cameraConfigPath: () => ["cameras"] }))
 const saved = vi.hoisted(() => new Set<() => void>());
 vi.mock("@orchestrator/store-hub", async (original) => ({ ...await original<object>(), subscribe: (_: unknown, cb: () => void) => (saved.add(cb), () => saved.delete(cb)) }));
 const report = vi.hoisted(() => vi.fn());
+const clock = vi.hoisted(() => ({ ms: 0 }));
+vi.mock("@orchestrator/time-align", async (original) => ({ ...await original<object>(), hostNowNs: () => BigInt(clock.ms) * 1_000_000n }));
 vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report }));
 import { createTriggerSync } from "@orchestrator/trigger-sync";
 import { exposureFollower } from "@orchestrator/camera-settings";
@@ -43,7 +45,7 @@ it.each([
 
 describe("an exposure edit under trigger sync", () => {
   async function engaged(set: { L?: object; R?: object } = {}, engages = true) {
-    let now = 0;
+    clock.ms = 0;
     report.mockClear();
     const order: string[] = [], records = new Set<(record: object) => void>(), published: Record<string, unknown> = {};
     const camera = (serial: string) => ({ serial, exposure: 8000, gain: 0, frame_rate_range: { max: 1000 }, getFeature: () => "" });
@@ -53,7 +55,7 @@ describe("an exposure edit under trigger sync", () => {
     const sync = createTriggerSync({
       triple: () => triple as never, controller: () => controller, motion: () => motion as never,
       expose: ({ pulseUs }) => (order.push(`expose ${pulseUs}`), () => order.push("stop")),
-      poseReady: () => true, intent: () => true, now: () => now, publish: (patch) => void Object.assign(published, patch),
+      poseReady: () => true, intent: () => true, now: () => clock.ms, publish: (patch) => void Object.assign(published, patch),
     });
     sync.setActive(true);
     sync.tick();
@@ -61,8 +63,8 @@ describe("an exposure edit under trigger sync", () => {
     else await vi.waitFor(() => expect(published.trigger_blocked).toBeTruthy());
     if (engages) order.length = 0;
     const edit = (us: number) => exposureFollower("L")!.change(() => { order.push(`write ${us}`); L.exposure = R.exposure = us; });
-    const fail = (times: number) => { for (let i = 0; i < times; i++) for (const tell of [...records]) tell({ cameras: ["L", "R"], status: "Timeout", reason: null, triggerNs: null, releaseNs: null }); };
-    return { sync, order, L, R, published, edit, fail, pass: (ms: number) => { now += ms; } };
+    const fail = (times: number, triggerNs: bigint | null = null) => { for (let i = 0; i < times; i++) for (const tell of [...records]) tell({ cameras: ["L", "R"], status: "Timeout", reason: null, triggerNs, releaseNs: null }); };
+    return { sync, order, L, R, published, edit, fail, pass: (ms: number) => { clock.ms += ms; } };
   }
 
   it("stops, sets both cameras, and exposes once with the new pulse; its save and a gain restart nothing", async () => {
@@ -101,6 +103,22 @@ describe("an exposure edit under trigger sync", () => {
     fail(1);
     await vi.waitFor(() => expect(sync.engaged).toBe(false));
     expect(published.trigger_blocked).toMatch("hardware trigger fault");
+  });
+
+  it("that a frame failed under is no news, though the frame is told of once the edit has settled; a later one is", async () => {
+    const { sync, edit, fail, pass } = await engaged();
+    pass(1000);
+    const settling = edit(5000);
+    await Promise.resolve();
+    fail(1);
+    const during = BigInt(clock.ms) * 1_000_000n;
+    pass(50);
+    await settling;
+    fail(1, during);
+    expect(report).not.toHaveBeenCalled();
+    fail(1, during + 60_000_000n);
+    expect(report.mock.calls).toEqual([["trigger-sync", "Exposure Timeout", "warning"]]);
+    await sync.stop();
   });
 
   it("settles by the longer period, so a long frame under way is none of the new ones", async () => {

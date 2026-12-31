@@ -30,8 +30,8 @@ One pulse times both foveas, so meanwhile their exposure is one value, set by ha
 While trigger sync is engaged it is the one that changes the exposure of its two cameras (`followExposure`):
 it stops the repeating exposure, writes the cameras, and asks once for exposures with the pulse that fits.
 The command answers two periods later (of the longer, old or new), when the edit has settled, so of a drag only the newest value
-follows. A gain edit, and the save of an exposure, restart nothing: the request is the same. Failures
-while an edit settles are not counted, and none is a wiring fault before ten periods without a good
+follows. A gain edit, and the save of an exposure, restart nothing: the request is the same. A frame
+triggered while an edit settles that fails is not counted against the wiring nor told in the tray, only counted in the telemetry (`timeouts`, `rejects`), and none is a wiring fault before ten periods without a good
 exposure since (`isSilent`, MirrorLink's rule too). Auto and Auto once cannot be switched on.
 
 - An edit sets both foveas whatever `fovea_sync` says, which stays as saved and still decides for the

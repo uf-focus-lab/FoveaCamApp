@@ -29,6 +29,7 @@ import {
 import { stoppedTitle } from "@lib/motion-status";
 import { endsPrograms, plannerStop, type MotionLease } from "./motion-node.js";
 import { guarded, report, span, timeSpan } from "./diagnostics.js";
+import { hostNowNs } from "./time-align.js";
 import { subscribe } from "./store-hub.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -135,8 +136,6 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   const reported = new Set<string>();
   const queue = createTriggerOpChain(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
 
-  const nowNs = () => BigInt(Math.round(opts.now() * 1e6));
-
   let changes: Promise<unknown> = Promise.resolve();
   function inTurn<T>(run: () => Promise<T>): Promise<T> {
     const done = changes.then(run);
@@ -161,7 +160,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         held.budget = budgetFor(held.triple);
         held.stopExposures = opts.expose(frameRequestFromBudget(held.budget, held.triple.settleTimeUs));
         await sleep(SETTLE_PERIODS * Math.max(before, held.budget.minIntervalMs));
-        held.settledNs = nowNs();
+        held.settledNs = hostNowNs();
         if (live === held) fault.reset();
       }
     }
@@ -172,6 +171,9 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   const refresh = () => void inTurn(async () => {
     if (live && JSON.stringify(budgetFor(live.triple)) !== JSON.stringify(live.budget)) await retime(() => {});
   }).catch(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
+
+  /** Whether an edit was settling at `atNs`: what fails then is our own doing, neither a fault nor news. */
+  const settling = (atNs: bigint) => !!live && (live.settledNs === null || atNs < live.settledNs);
 
   function publishBlocked(reason: string | null): void {
     if (reason === blocked) return;
@@ -259,17 +261,17 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     fault.reset();
     reported.clear();
     let exposuresSoFar = 0;
-    const failed = (kind: "reject" | "timeout", reason: string) => {
+    const failed = (kind: "reject" | "timeout", reason: string, atNs = hostNowNs()) => {
       if (!live) return;
       if (kind === "reject") live.rejects++;
       else live.timeouts++;
-      if (live.settledNs === null) return; // an edit is settling
+      if (settling(atNs)) return;
       if (sampler.shouldLog(kind, reason)) span(`trigger-sync.${kind}`, 0, { reason, exposuresSoFar });
       if (!reported.has(reason)) {
         reported.add(reason);
         report("trigger-sync", reason, "warning");
       }
-      const tripped = fault.onFailure(reason, isSilent(live.seenNs, live.settledNs, nowNs(), live.budget.minIntervalMs * 1000));
+      const tripped = fault.onFailure(reason, isSilent(live.seenNs, live.settledNs ?? 0n, hostNowNs(), live.budget.minIntervalMs * 1000));
       if (!tripped) return;
       faulted = true;
       report("trigger-sync", triggerFaultMessage(tripped), "error");
@@ -282,14 +284,14 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         live.frames++;
         rate.onExposure();
         fault.onExposure();
-        live.seenNs = nowNs();
+        live.seenNs = hostNowNs();
         if (sampler.shouldLog("exposure")) span("trigger-sync.exposure", 0, {
           frameId: record.frameId,
           exposureMs: record.triggerNs !== null && record.releaseNs !== null
             ? Number(record.releaseNs - record.triggerNs) / 1e6 : null,
           exposuresSoFar,
         });
-      } else failed(record.status === "Timeout" ? "timeout" : "reject", `Exposure ${record.status}`);
+      } else failed(record.status === "Timeout" ? "timeout" : "reject", `Exposure ${record.status}`, record.triggerNs ?? undefined); // told only after its strobe deadline
     });
     const onFault = motion.onFault(f => {
       if (endsPrograms(f)) {
@@ -303,7 +305,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       triple, controller, motion, budget,
       stopExposures: () => {},
       frames: 0, rejects: 0, timeouts: 0,
-      generation: attempt, seenNs: nowNs(), settledNs: 0n,
+      generation: attempt, seenNs: hostNowNs(), settledNs: 0n,
       unsubs: [onExposure, onFault, followExposure(eyes.map(eye => triple.leases[eye].camera.serial), follower), ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
     };
     live.stopExposures = opts.expose(frameRequestFromBudget(budget, triple.settleTimeUs));
