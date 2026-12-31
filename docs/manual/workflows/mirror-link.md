@@ -42,7 +42,7 @@ The bottom **Controls** drawer holds the decoders of both eyes, the dials and th
 Click the up chevron at the bottom edge to open it or press `` Ctrl-` ``. Drag the
 horizontal grip to resize the drawer, or click the grip to close it. The pictures and
 pads shrink to make room for it. Scroll within the drawer to see any controls
-below the visible area. The per-eye display controls
+below the visible area. In a window less than 800 px high it takes the place of the plots. The per-eye display controls
 include **Preview Gain**, **Scan Gain**, **Invert brightness**, and **Rectify**.
 If rectification is unavailable, the **Rectify** tooltip explains why. The sliders button
 beside **Auto Vergence** opens its settings and the manual alignment controls beside it.

@@ -28,7 +28,7 @@ const sized = (value, mark = MARK_PX) => lengths(value).some(({ size, unit }) =>
 const HEIGHT = /^((min|max)-)?(height|block-size)$|^line-height$|^grid(-template|-auto)-rows$/;
 const WIDTH = /(?:^|;)\s*(?:width|inline-size)\s*:\s*([^;]+)/;
 /** Where a page turns over, in px of the window: one list, so that two pages do not turn a few pixels apart. */
-const WINDOW_BREAKPOINTS = new Set([420, 700, 900, 1000, 1100, 1280]);
+const WINDOW_BREAKPOINTS = new Set([420, 700, 800, 900, 1000, 1100, 1280]);
 /** Where a read-out or a column no longer fits its container, in px of the container. */
 const CONTAINER_BREAKPOINTS = new Set([200, 209, 255, 270, 279, 280, 300, 320, 345, 352, 380, 520, 600, 625, 640, 700, 850, 860, 1000, 1050]);
 /** `n * var(--name)` or the reverse, but for the opposite of a step. */

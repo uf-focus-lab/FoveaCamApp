@@ -797,7 +797,7 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div class="camera-row mirror-workspace" :class="{ full }" :style="{ '--drawer': drawer_height + 'px' }">
+  <div class="camera-row mirror-workspace" :class="{ full, open: drawer_height > 0 }" :style="{ '--drawer': drawer_height + 'px' }">
     <div ref="stageElement" class="stage-room" aria-hidden="true" />
     <div class="cameras">
       <div class="view eye-view">
@@ -1225,6 +1225,15 @@ const statusR = computed(() => ringStatus("R"));
   --plot: calc(4 * var(--h-table-row) + var(--sp-4));
   // The decoders under the scans give way with the picture, whose width sets theirs.
   &.full { --under: calc(6 * var(--h-table-row)); }
+  // An open drawer in a low window takes the plots' place, not the pictures'.
+  @media (height < 800px) {
+    &.open {
+      --plot: 0px;
+      --beside: calc(var(--sp-8) + var(--h-caption) + var(--sp-4));
+      --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, var(--left) * 4 / 3));
+      .outcomes :deep(.plot) { display: none; }
+    }
+  }
   // The pads leave two sliders room between them.
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
