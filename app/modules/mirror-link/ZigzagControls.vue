@@ -91,7 +91,7 @@ const timing = computed(() => {
 .options { display: flex; justify-content: space-between; gap: var(--sp-12); }
 .options > * { flex: none; }
 /* As wide as its longest state, the toggle at its end. */
-.options > .lock { inline-size: 19ch; }
+.options > .lock { inline-size: 22ch; }
 .dials { display: flex; gap: var(--sp-4); }
 .row-dial { font-size: var(--fs-label); }
 .hidden { visibility: hidden; }

@@ -490,7 +490,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         :pending="capturePending"
         label="Capture mode"
       />
-      <UiRow label="Status">
+      <UiRow label="Status" :inline="captureStatus.tone !== 'muted'">
         <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
       </UiRow>
     </UiPanel>
@@ -622,6 +622,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 .depth { min-inline-size: 8ch; }
 /* The units tell the two numbers apart. */
 @container report (inline-size < 320px) { .name { display: none; } }
+@container report (inline-size < 200px) { .value { min-inline-size: 0; } }
 .state { flex: 1; min-inline-size: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
 .status { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
 .override { display: grid; color: var(--warn); }
