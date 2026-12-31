@@ -67,7 +67,7 @@ const displayDigits = computed(() => {
   const target = unit.value;
   return props.digits !== undefined && isAngleUnit(source) && isAngleUnit(target) ? angleDisplayDigits(props.digits, source, target) : props.digits;
 });
-const valueCapacity = computed(() => {
+const valueLength = computed(() => {
   const bounds = [props.min, topMax.value].filter(Number.isFinite);
   const source = sourceUnit.value;
   const lengths = bounds.map(value => fixed(value, props.digits).length);
@@ -76,8 +76,11 @@ const valueCapacity = computed(() => {
     const digits = angleDisplayDigits(props.digits, source, target);
     lengths.push(...bounds.map(value => convertAngle(value, source, target).toFixed(digits).length));
   }
-  return `${Math.max(7, ...lengths)}ch`;
+  return Math.max(...lengths);
 });
+const valueCapacity = computed(() => `${Math.max(7, valueLength.value)}ch`);
+/** What the field must have room for: any value in its bounds, and the unit. */
+const chars = computed(() => Math.max(valueLength.value, props.placeholder?.length ?? 0) + (unit.value ? unit.value.length : 0));
 
 function format(value: number) {
   return value === props.emptyValue ? '' : numeral(value);
@@ -195,7 +198,7 @@ function keydown(event: KeyboardEvent) {
 
 <template>
   <div class="number ui-number" :data-variant="variant" :data-invalid="!!error" :data-disabled="disabled" :data-readonly="readonly"
-    :style="variant === 'invisible' ? { '--ui-field-value-capacity': valueCapacity } : undefined">
+    :style="{ '--ui-number-chars': chars, '--ui-field-value-capacity': variant === 'invisible' ? valueCapacity : undefined }">
     <div class="well">
       <UiFieldValidation :id="uid" :message="error" :invalid="Boolean(error)" />
       <input
@@ -226,7 +229,12 @@ function keydown(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.number { min-width: 0; position: relative; }
+/* `--ui-number-width` holds every value of its range; a row takes it, another parent may. */
+.number {
+  --ui-number-width: max(var(--w-number), var(--ui-number-chars) * 1ch + 2 * var(--sp-6) + 2 * var(--sp-4) + 14px); /* the mark and the borders */
+  min-width: 0;
+  position: relative;
+}
 .well {
   display: flex;
   box-sizing: border-box;

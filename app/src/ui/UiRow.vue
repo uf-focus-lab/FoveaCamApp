@@ -49,7 +49,7 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
   min-inline-size: min-content;
 }
 .ui-row-control :slotted(.ui-select) { inline-size: var(--w-choice); }
-.ui-row-control :slotted(.ui-number) { flex: 0 1 var(--w-number); }
+.ui-row-control :slotted(.ui-number) { flex: 0 1 var(--ui-number-width); }
 .ui-row-value {
   flex: none;
   font-variant-numeric: tabular-nums;
