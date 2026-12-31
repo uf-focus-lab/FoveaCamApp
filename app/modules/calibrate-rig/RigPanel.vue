@@ -209,7 +209,7 @@ function fit(role: string) {
       <div class="press">
           <UiButton class="keep" :icon="save.action === 'resend' ? 'refresh' : 'check'" :variant="save.primary ? 'primary' : 'default'" :disabled="!!save.block"
             :pending="pending === 'apply' || pending === 'resend'" :title="save.block ?? save.title" @click="applyOrResend">{{ save.label }}</UiButton>
-          <ConfirmPopover icon="reset" :action="undo.label" labelled :title="undo.title" :disabled="!!undo.block || pending === 'revert'" :disabled-reason="undo.block ?? undefined"
+          <ConfirmPopover icon="reset" :action="undo.label" labelled danger :title="undo.title" :disabled="!!undo.block || pending === 'revert'" :disabled-reason="undo.block ?? undefined"
             @confirm="emit('revert')" />
           <span class="marks"><span class="outcome" :class="mark?.state" :title="mark?.title"><template v-if="mark"><StateGlyph :state="mark.state" :title="mark.title" :size="12" />{{ mark.label }}</template></span>
             <PendingWrites :count="pendingWrites" /></span>
@@ -265,8 +265,9 @@ function fit(role: string) {
 
 .cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: var(--sp-8); padding: var(--sp-8) var(--sp-8) var(--sp-2); min-block-size: 0; }
 /* What is left of the height stands under the three. */
-article { display: grid; grid-template-rows: minmax(0, auto) auto auto; align-content: start; min-block-size: 0; min-inline-size: 0; }
-.stage { aspect-ratio: 4 / 3; place-self: stretch; min-block-size: 0; display: grid; place-items: start center; }
+article { display: grid; grid-template: minmax(0, auto) auto auto / minmax(0, 1fr); align-content: start; min-block-size: 0; min-inline-size: 0; }
+/* Its picture is as large as it was measured: it must not hold it open. */
+.stage { contain: size; aspect-ratio: 4 / 3; place-self: stretch; min-block-size: 0; min-inline-size: 0; display: grid; place-items: start center; }
 .dots { fill: none; stroke: var(--role); stroke-width: 3px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .dots.halo { stroke: #000; stroke-width: 5px; opacity: .6; }
 .picture { position: relative; }
@@ -304,6 +305,7 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
 .change.warning .to { color: var(--warn); }
 .change.held .to { text-decoration: line-through; text-decoration-color: var(--text-faint); }
 .press { flex: none; inline-size: var(--w-select); display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2); padding: var(--sp-4) var(--sp-8) var(--sp-4) 0; }
+.press:not(:has(.confirm-trigger:hover, .confirm-trigger:focus-visible)) { --ui-danger: var(--text); }
 .keep { justify-content: start; }
 .marks { display: flex; align-items: center; justify-content: space-between; block-size: var(--h-row); }
 .outcome { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-row); white-space: nowrap; }
