@@ -111,8 +111,8 @@ const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserv
 const observe = (el: unknown) => { if (el instanceof HTMLElement) observer?.observe(el); };
 /** The largest 4:3 that fits. */
 function fit(role: string) {
-  const { width, height } = cells[role] ?? { width: 0, height: 0 }, w = Math.floor(Math.min(width, height * 4 / 3));
-  return { inlineSize: `${w}px`, blockSize: `${Math.floor(w * 3 / 4)}px` };
+  const { width, height } = cells[role] ?? { width: 0, height: 0 }, w = Math.min(width, height * 4 / 3);
+  return { inlineSize: `${w}px`, blockSize: `${w * 3 / 4}px` };
 }
 </script>
 
@@ -263,7 +263,7 @@ function fit(role: string) {
 .evidence { flex: 0 1000 28ch; min-inline-size: var(--w-number); overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; }
 .evidence.none { color: var(--text-faint); }
 
-.cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, round(down, (100cqi - 4 * var(--sp-8)) / 3, var(--sp-4)))); justify-content: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-8) var(--sp-2); min-block-size: 0; }
+.cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: var(--sp-8); padding: var(--sp-8) var(--sp-8) var(--sp-2); min-block-size: 0; }
 /* What is left of the height stands under the three. */
 article { display: grid; grid-template-rows: minmax(0, auto) auto auto; align-content: start; min-block-size: 0; min-inline-size: 0; }
 .stage { aspect-ratio: 4 / 3; place-self: stretch; min-block-size: 0; display: grid; place-items: start center; }

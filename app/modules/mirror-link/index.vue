@@ -1310,11 +1310,11 @@ const statusR = computed(() => ringStatus("R"));
   // The actions over two status lines; the name of an eye, its two gains and its toggles; the four rows of its scan.
   --controls: calc(3 * var(--h-table-row) + 8 * var(--h-control) + 6 * var(--sp-2) + 2 * var(--sp-4) + var(--sp-8));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
-  --tile: max(var(--w-picture-min), round(down, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3), var(--sp-4)));
+  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
   // The scans and decoders under the controls give way with the picture, whose width sets theirs.
   &.full {
     --under: calc(8 * var(--h-table-row) + var(--sp-12) + var(--sp-4));
-    --tile: max(var(--w-picture-min), round(down, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94), var(--sp-4)));
+    --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94));
   }
   // The pads leave two sliders room between them.
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));

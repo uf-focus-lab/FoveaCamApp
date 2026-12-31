@@ -38,8 +38,8 @@ function fit(role: Role) {
   if (!cell) return { flush: true, width: "0px", height: "0px" };
   const [h, w] = props.streams[role]?.shape ?? [3, 4];
   const scale = Math.min(cell.width / w, cell.height / h);
-  const width = Math.floor(w * scale);
-  return { flush: true, width: `${width}px`, height: `${Math.floor(h * scale)}px`, style: { "--title-outset": `${(cell.width - width) / 2}px` } };
+  const width = w * scale;
+  return { flush: true, width: `${width}px`, height: `${h * scale}px`, style: { "--title-outset": `${(cell.width - width) / 2}px` } };
 }
 
 const drawer = ref(0);
