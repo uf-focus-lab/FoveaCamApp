@@ -36,6 +36,7 @@ export interface WindowDeps {
   endCurrent(): Promise<{ ok: boolean; reason?: string }>;
   attachViewer(win: BrowserWindow, file: string): void;
   devRestart(): void;
+  openRecording(): void;
   foreground: Pick<Foreground, "active">;
   windowBySender: Map<number, KnownWindow>;
   webContentsByWindowId: Map<string, WebContents>;
@@ -64,7 +65,7 @@ export function createWindows(deps: WindowDeps) {
   function windowOptions(desc: WindowDescriptor): Electron.BrowserWindowConstructorOptions {
     const spec = WINDOWS[desc.class];
     const app = desc.appId ? appById(desc.appId) : undefined;
-    const { width, height, minWidth, minHeight } = { ...spec.bounds, ...app?.smallest, ...app?.opens };
+    const { width, height, minWidth, minHeight } = { ...spec.bounds, ...spec.smallest?.[new URLSearchParams(desc.search).get("kind") ?? ""], ...app?.smallest, ...app?.opens };
     return {
       ...(spec.popup ? { frame: false, fullscreenable: false, maximizable: false, minimizable: false } : {
         titleBarStyle: "hidden" as const,
@@ -234,6 +235,7 @@ export function createWindows(deps: WindowDeps) {
     BrowserWindow.fromWebContents(event.sender)?.setAlwaysOnTop(!!pinned);
   });
   on("window:open-config", () => manager.open("config"));
+  on("window:open-recording", deps.openRecording);
   on("window:open-telecanvas", () => manager.open("telecanvas"));
   onFrom("window:open-connector", (event, at) => void popup.open(BrowserWindow.fromWebContents(event.sender), at));
   on("window:open-app", (appId) => {

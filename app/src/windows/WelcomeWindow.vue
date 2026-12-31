@@ -38,6 +38,7 @@ import {
   faCompass,
   faCubes,
   faFlagCheckered,
+  faFolderOpen,
   faGears,
   faObjectGroup,
   faObjectUngroup,
@@ -107,6 +108,9 @@ const iconOf: Record<string, object> = {
 function open(appId: string) {
   window.foveaBridge.openAppWindow(appId);
 }
+function openRecording() {
+  window.foveaBridge.openRecording();
+}
 function openConfig() {
   window.foveaBridge.openConfigWindow();
 }
@@ -166,6 +170,9 @@ function openConfig() {
           @click="open(a.id)"
         >
           <Icon :icon="iconOf[a.id]" /> {{ a.title }}
+        </button>
+        <button style="--color: var(--text-muted)" title="Watch and export a recording (Cmd/Ctrl-O) · needs no hardware" @click="openRecording">
+          <Icon :icon="faFolderOpen" /> Open Recording…
         </button>
         <button style="--color: var(--text-muted)" title="Files, markers and appearance · calibration data, controller and stored records" @click="openConfig">
           <Icon :icon="faGears" /> Settings

@@ -29,7 +29,7 @@ const DISPLAY = [
 ] as const satisfies Method[];
 
 export const WINDOW_METHODS: Record<WindowClass, readonly Method[]> = {
-  welcome: [...TITLE_BAR, ...STORE, "openConfigWindow", "openAppWindow", "getProbeCameras", "onProbeCameras", "getRigStatus", "onRigStatus"],
+  welcome: [...TITLE_BAR, ...STORE, "openConfigWindow", "openRecording", "openAppWindow", "getProbeCameras", "onProbeCameras", "getRigStatus", "onRigStatus"],
   app: [
     ...TITLE_BAR, ...STORE, ...SESSIONS, ...CRASH, ...SAVING, ...DISPLAY,
     "resetSubApp", "consumeLocalPreferenceReset", "onRecorderTrigger", "pushTeleCanvas",

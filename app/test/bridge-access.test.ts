@@ -32,6 +32,7 @@ describe("a window can call only what its own UI needs", () => {
       expect(holders(channel), channel).toEqual(["connector"]);
     for (const channel of ["store:clear", "store:trash", "store:list"]) expect(holders(channel), channel).toEqual(["config"]);
     expect(holders("viewer:spawn")).toEqual(["viewer"]);
+    expect(holders("window:open-recording")).toEqual(["welcome"]);
     expect(mayCall(undefined, "store:read")).toBe(false);
     expect(mayHear("telecanvas", "agent:status")).toBe(false);
   });

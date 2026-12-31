@@ -207,6 +207,7 @@ const windows: ReturnType<typeof createWindows> = createWindows({
   endCurrent: instances.endCurrent,
   attachViewer: viewers.attachWindow,
   devRestart: () => void shutdown("relaunch"),
+  openRecording: () => void openRecordingDialog(),
   foreground,
   windowBySender,
   webContentsByWindowId,

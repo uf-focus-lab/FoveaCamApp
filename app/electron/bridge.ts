@@ -110,6 +110,8 @@ export const bridgeSends = {
   /** A profiler pinned to the current app instance. */
   openProfilerWindow: "open-profiler-window",
   openConfigWindow: "window:open-config",
+  /** As the menu: a file dialog, then a viewer for each recording chosen. */
+  openRecording: "window:open-recording",
   /** This window's whole canvas as inner SVG; main sends the newest one to the display. */
   pushTeleCanvas: "telecanvas:push",
   openTeleCanvasWindow: "window:open-telecanvas",
@@ -230,6 +232,7 @@ export interface SendChannels {
   "orchestrator:connect": [];
   "open-profiler-window": [];
   "window:open-config": [];
+  "window:open-recording": [];
   "telecanvas:push": [svg: string];
   "window:open-telecanvas": [];
   "window:open-connector": [at?: { x: number; y: number }];
