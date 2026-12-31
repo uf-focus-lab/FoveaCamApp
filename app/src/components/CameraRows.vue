@@ -10,6 +10,7 @@ import { errorLine } from "@lib/util/errors";
 import { newestInTurn, useLocalEcho } from "@src/composables/liveInput";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiLinkToggle from "@src/ui/UiLinkToggle.vue";
 import StateGlyph from "./StateGlyph.vue";
 import { exposureDetents, fromTrack, toTrack } from "./exposure-scale";
 import { differs } from "./tile-menu";
@@ -98,10 +99,10 @@ const governed = computed(() => shown.value.filter(({ now }) => !now!.timedBy).m
 
 <template>
   <div v-if="values && values.synced !== null && shown.length" class="pair">
-    <UiButton :pressed="values.synced" :icon="values.synced ? 'link' : 'unlink'"
-      aria-label="Sync the fovea cameras" :title="`An edit of ${governed} sets ${values.synced ? 'both fovea cameras' : 'this camera only'}`"
-      @click="sync(!values.synced)">L + R</UiButton>
-    <UiButton v-if="timed && !values.synced" pressed disabled icon="link" :title="`${timed.now!.timedBy} needs one ${timed.label.toLowerCase()} for both foveas: an edit sets both`">{{ timed.label }}</UiButton>
+    <UiLinkToggle :model-value="values.synced" label="L + R" name="Sync the fovea cameras"
+      :title="`An edit of ${governed} sets ${values.synced ? 'both fovea cameras' : 'this camera only'}`" @update:model-value="sync" />
+    <UiLinkToggle v-if="timed && !values.synced" :model-value="true" disabled :label="timed.label" :name="`${timed.label} is one for both`"
+      :title="`${timed.now!.timedBy} needs one ${timed.label.toLowerCase()} for both foveas: an edit sets both`" />
     <span v-for="r in differing" :key="r.key" class="difference" :title="r.difference!"><StateGlyph state="warning" :title="r.difference!" />{{ r.label }}</span>
   </div>
   <div v-for="r in shown" :key="r.key" class="value-row">
