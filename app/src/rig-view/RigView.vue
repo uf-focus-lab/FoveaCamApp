@@ -114,11 +114,10 @@ function focus(part: PartId, event: FocusEvent): void {
             :state="card.found === null ? 'idle' : card.found ? 'ok' : 'warning'" />
         </template>
         <UiRow v-for="row in card.rows" :key="row.label" :label="row.label" :title="row.title">
-          <template v-if="row.state || row.seen" #mark>
-            <StateGlyph v-if="row.state" :state="row.state" :size="12" />
-            <span v-if="row.seen" class="seen" role="img" :aria-label="row.title"><UiIcon name="history" :size="15" /></span>
+          <template #value>
+            <span class="value">{{ row.value }}<StateGlyph v-if="row.state" :state="row.state" :size="12" />
+              <span v-if="row.seen" class="seen" role="img" :aria-label="row.title"><UiIcon name="history" :size="12" /></span></span>
           </template>
-          <template #value>{{ row.value }}</template>
         </UiRow>
       </UiPanel>
     </article>
@@ -140,7 +139,7 @@ canvas:active { cursor: grabbing; }
 .card {
   position: absolute;
   inline-size: 36%;
-  max-inline-size: var(--w-slider);
+  max-inline-size: 28ch;
   border: 1px solid var(--border);
   background: var(--bg-panel-alt);
 }
@@ -157,5 +156,6 @@ canvas:active { cursor: grabbing; }
 .flat .card { border-inline-start-width: 2px; }
 .flat .card.found { border-inline-start-color: var(--tone); }
 .state { margin-inline-start: auto; }
+.value { display: flex; align-items: center; gap: var(--sp-4); }
 .seen { display: inline-grid; color: var(--text-faint); }
 </style>
