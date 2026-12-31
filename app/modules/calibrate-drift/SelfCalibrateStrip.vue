@@ -120,7 +120,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .run { padding-inline: var(--sp-6); }
 .range { min-inline-size: 0; }
 .status { block-size: var(--h-row); }
-.status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; font-variant-numeric: tabular-nums; }
+.status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--font-mono); white-space: pre; font-variant-numeric: tabular-nums; }
 .progress { inline-size: 7ch; }
 .count { inline-size: 5ch; text-align: end; color: var(--text-muted); }
 .words { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
@@ -151,6 +151,8 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .value.idle { stroke: var(--text-faint); }
 @container (max-width: 380px) { .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); } }
 @container (max-width: 352px) {
+  /* The words stand whole, in place of the counts. */
+  .status.warning .count { display: none; }
   .strip { grid-template-columns: var(--w-number) minmax(0, 1fr); gap: var(--sp-2) var(--sp-6); }
   .map { grid-row: 2; }
   .action-row { grid-column: 1 / -1; }

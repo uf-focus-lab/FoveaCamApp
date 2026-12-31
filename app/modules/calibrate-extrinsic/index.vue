@@ -239,6 +239,11 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
         <div class="note"><span v-if="captureNote" role="alert" :title="captureNote.title">
           <StateGlyph state="fault" :size="12" :title="captureNote.title" /><span>{{ captureNote.text }}</span></span></div>
         <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
+        <!-- Above the samples, which take what is left. -->
+        <MarkerSliders class="sliders">
+          <!-- The session restarts the servo debounced. -->
+          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
+        </MarkerSliders>
         <div class="samples ui-controls native-controls">
           <span>Samples {{ telemetry.records.length }}</span>
           <span class="clear"><ConfirmPopover class="ui-small" icon="trash" action="Delete all samples" danger :disabled="!!blocked.samples || !telemetry.records.length"
@@ -258,11 +263,6 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
               :disabled-reason="blocked.samples ?? undefined" @confirm="session.call('removeRecord', { index })" /></span>
           </div>
         </div></div>
-        <!-- Set once: the samples stand above them. -->
-        <MarkerSliders class="sliders">
-          <!-- The session restarts the servo debounced. -->
-          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
-        </MarkerSliders>
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
