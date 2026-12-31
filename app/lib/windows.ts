@@ -76,6 +76,8 @@ export interface AppMeta {
   debugWindow?: string;
   /** The smallest window that shows all of it, where that is larger than the class's minimum. */
   smallest?: { minWidth: number; minHeight: number };
+  /** The size it opens at, where its content does not fill the class's. */
+  opens?: { width: number; height: number };
   /** Entire app-owned preference namespaces, including any legacy roots or prefixes. */
   preferences?: {
     storeNamespaces?: readonly (readonly string[])[];
@@ -164,6 +166,7 @@ export const APP_REGISTRY = {
     title: "Manage Cameras",
     session: "manage-cameras",
     group: "utility",
+    opens: { width: 1200, height: 600 },
   },
 } as const satisfies Record<string, AppSpec>;
 

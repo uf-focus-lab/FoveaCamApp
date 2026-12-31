@@ -63,7 +63,8 @@ export function createWindows(deps: WindowDeps) {
 
   function windowOptions(desc: WindowDescriptor): Electron.BrowserWindowConstructorOptions {
     const spec = WINDOWS[desc.class];
-    const { width, height, minWidth, minHeight } = { ...spec.bounds, ...(desc.appId && appById(desc.appId)?.smallest) };
+    const app = desc.appId ? appById(desc.appId) : undefined;
+    const { width, height, minWidth, minHeight } = { ...spec.bounds, ...app?.smallest, ...app?.opens };
     return {
       ...(spec.popup ? { frame: false, fullscreenable: false, maximizable: false, minimizable: false } : {
         titleBarStyle: "hidden" as const,

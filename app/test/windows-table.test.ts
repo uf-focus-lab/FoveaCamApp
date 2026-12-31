@@ -93,12 +93,13 @@ describe("WINDOWS taxonomy table", () => {
   });
 
   it("opens every app no smaller than its smallest window", () => {
-    const { width, height, minWidth, minHeight } = WINDOWS.app.bounds;
-    for (const { smallest } of APPS) if (smallest) {
-      expect(smallest.minWidth).toBeGreaterThanOrEqual(minWidth!);
-      expect(smallest.minHeight).toBeGreaterThanOrEqual(minHeight!);
-      expect(smallest.minWidth).toBeLessThanOrEqual(width);
-      expect(smallest.minHeight).toBeLessThanOrEqual(height);
+    const { bounds } = WINDOWS.app;
+    for (const { smallest, opens } of APPS) {
+      const { width, height, minWidth, minHeight } = { ...bounds, ...smallest, ...opens };
+      expect(minWidth).toBeGreaterThanOrEqual(bounds.minWidth!);
+      expect(minHeight).toBeGreaterThanOrEqual(bounds.minHeight!);
+      expect(minWidth).toBeLessThanOrEqual(width);
+      expect(minHeight).toBeLessThanOrEqual(height);
     }
   });
 
