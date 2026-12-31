@@ -91,6 +91,7 @@ export const APP_REGISTRY = {
     title: "Disparity Scope",
     session: "disparity-scope",
     group: "application",
+    smallest: { minWidth: 1060, minHeight: 620 },
     debugWindow: "Toggle template-match debugger",
   },
   "multi-fovea": {

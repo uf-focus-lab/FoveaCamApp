@@ -621,7 +621,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 .value { color: var(--text); font-size: var(--fs-title); font-weight: 600; font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
 .depth { min-inline-size: 8ch; }
 /* The units tell the two numbers apart. */
-@container report (inline-size < 320px) { .name { display: none; } }
+@container report (inline-size < 352px) { .name { display: none; } }
 @container report (inline-size < 200px) { .value { min-inline-size: 0; } }
 .state { flex: 1; min-inline-size: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
 .status { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
