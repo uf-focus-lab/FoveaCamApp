@@ -7,7 +7,7 @@ import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { refusalOf } from "@lib/mirror-refusal";
-import { statusOver } from "@lib/motion-status";
+import { OUTPUT_OFF, statusOver } from "@lib/motion-status";
 import { useTripleBaseline } from "@lib/triple-baseline";
 import { useSession, usePipeView, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -33,7 +33,7 @@ import "@src/ui/native-controls.css";
 import { NO_FIELD } from "./self-calibrate-view";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
-import { driftUpdatable, noMarker } from "./drift-gate";
+import { driftUpdatable, updateBlock } from "./drift-gate";
 import type { Point2d } from "core/Geometry";
 
 const app_config = await useAppConfig();
@@ -47,9 +47,11 @@ function delta(derived: Point2d | null, saved: Point2d | null): Point2d | null {
   return { x: derived.x - (saved?.x ?? 0), y: derived.y - (saved?.y ?? 0) };
 }
 const measuring = computed(() => telemetry.selfCalibration.phase !== "idle");
+const halted = computed(() => telemetry.motion_status?.kind === "halted");
+const block = (role: "L" | "R" | "ALL") => updateBlock(role, halted.value, telemetry.detection);
 const updatable = computed(() => ({
-  L: !measuring.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
-  R: !measuring.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
+  L: !measuring.value && !halted.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
+  R: !measuring.value && !halted.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
 }));
 /** The markers give the drift: with a measurement at hand it is Apply's turn. */
 const savesNext = computed(() => updatable.value.L && updatable.value.R && !telemetry.selfCalibration.estimate);
@@ -108,12 +110,12 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         </div>
       </template>
       <template v-else>
-        <h3 class="way text-subheading" title="From the markers in the three pictures"><UiIcon name="grid" :size="12" />Markers<PendingWrites class="pending" :count="pendingWrites" /></h3>
+        <h3 class="way text-subheading" title="From the markers in the three pictures"><UiIcon name="grid" :size="12" />Markers<span v-if="halted" class="halted" :title="OUTPUT_OFF"><StateGlyph state="fault" :size="12" :title="OUTPUT_OFF" />halted</span><PendingWrites class="pending" :count="pendingWrites" /></h3>
         <div class="action-row">
-          <UiButton :disabled="!updatable.L" :title="noMarker('L', telemetry.detection) ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
-          <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
+          <UiButton :disabled="!updatable.L" :title="block('L') ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
+          <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="block('ALL') ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
-          <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
+          <UiButton :disabled="!updatable.R" :title="block('R') ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
@@ -140,5 +142,6 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 .why { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); position: absolute; inset: var(--sp-12) var(--sp-12) auto auto; margin: var(--sp-12); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
 .why.warning { color: var(--warn); }
 .way { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-row); padding-block-start: var(--sp-2); border-block-start: 1px solid var(--border); }
+.halted { display: flex; align-items: center; gap: var(--sp-4); margin-inline-start: var(--sp-4); color: var(--danger-text); font: var(--fs-label)/1 var(--font-mono); }
 .pending { margin-inline-start: auto; }
 </style>

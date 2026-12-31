@@ -26,6 +26,7 @@ import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import RecordResponse from "./RecordResponse.vue";
 import { calibrateDynamics, cutText, type Record2 } from "./contract";
+import { primaryAction, secondaryAction } from "./primary-slot";
 import { unresolvedAxes, type AxisChoice, type RecordsSlot } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
 import { aimCause, axesCause, patternCause, verifyCause } from "./step-causes";
@@ -101,6 +102,8 @@ const shown = computed(() => running.value || !telemetry.settings ? (telemetry.s
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
 const study = computed(() => shown.value.study ?? "response");
 const blocks = computed(() => telemetry.blocks.length ? telemetry.blocks : studyBlocks(settings));
+/** The plots' frequency axis from the first tone on. */
+const highestPlanned = computed(() => Math.max(...blocks.value.map(block => block.frequencyHz)));
 const auto = computed(() => shown.value.autoAlign !== false);
 const DEV = import.meta.env.DEV;
 const sim = computed(() => (telemetry.result?.settings ?? shown.value).source === "sim");
@@ -221,6 +224,38 @@ const footerSave = ref<RecordsSlot>({ slot: "save", canSave: false, blocker: nul
 const openChoices = computed(() => telemetry.result?.status === "rejected" ? 0 : Object.entries(telemetry.result?.records ?? {})
   .reduce((n, [eye, r]) => n + (r?.axes ? unresolvedAxes(r.axes, telemetry.choices?.[eye as LiveEye]).length : 0), 0));
 
+interface SlotButton { label: string; icon: string; title: string; run: () => void; pending?: boolean; disabled?: boolean; variant?: "default"; class?: object;
+  /** Beside the label; null keeps its place. */ count?: number | null }
+const action = computed(() => primaryAction({ running: running.value, cutUnarmed: cutUnarmed.value, step: current.value,
+  state: current.value && telemetry.steps[current.value], busy: telemetry.busy, stale: verifyStale.value, records: footerSave.value }));
+const start = computed<SlotButton>(() => ({ label: "Start", icon: "play", title: startTitle.value, pending: pending.value === "prepare",
+  disabled: telemetry.phase === "fault" || !!startBlocked.value, run: () => control("prepare") }));
+const rearmed = computed<SlotButton>(() => ({ label: "Re-arm", icon: "refresh", pending: pending.value === "rearm",
+  title: "Mirror output stays off after the controller cut it · Switch it back on, then Start", run: rearm }));
+const retry = computed<SlotButton>(() => ({ label: "Retry", icon: "refresh", pending: pending.value === "retry", disabled: !canRetry.value,
+  title: verifyStale.value ? "Choices changed after Verify · Retry flies them" : canRetry.value ? "Run this step again"
+    : cutNow.value ? "The controller cut the mirrors · Re-arm" : "Wait for the step to finish", run: () => control("retry") }));
+const primary = computed<SlotButton>(() => {
+  switch (action.value) {
+    case "start": return start.value;
+    case "rearm": return rearmed.value;
+    case "retry": return retry.value;
+    case "done": return { label: "Done", icon: "check", title: "Nothing to write: the stored records stand · release the rig", pending: pending.value === "stop",
+      run: () => control("stop") };
+    case "next": return { label: "Next", icon: "chevron-right", title: nextTitle.value, pending: pending.value === "advance", disabled: !canAdvance.value,
+      run: () => control("advance") };
+    case "save": {
+      const { canSave, blocker, worse, title } = footerSave.value;
+      return { label: "Save", icon: blocker?.icon ?? (worse ? "warning" : "file-export"), title, pending: saving.value, disabled: !canSave,
+        variant: canSave && !worse ? undefined : "default", class: { decide: blocker?.decide, worse }, count: blocker?.count ?? null, run: () => save(false) };
+    }
+  }
+});
+const secondary = computed(() => {
+  const second = secondaryAction({ running: running.value, cutUnarmed: cutUnarmed.value, records: footerSave.value });
+  return second && (second === "start" ? start : rearmed).value;
+});
+
 const saving = ref(false);
 const saveError = ref("");
 async function choose(eye: LiveEye, axis: "x" | "y", choice: AxisChoice) {
@@ -283,18 +318,9 @@ function exportDraft() {
     <main v-if="mode === 'live'" class="live">
       <div class="bars">
       <div class="run">
-        <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
-          :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
-        <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
-          :disabled="telemetry.phase === 'fault' || !!startBlocked" :title="startTitle" @click="control('prepare')">Start</UiButton>
-        <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide, worse: footerSave.worse }"
-          :variant="footerSave.canSave && !footerSave.worse ? 'primary' : 'default'"
-          :icon="footerSave.blocker?.icon ?? (footerSave.worse ? 'warning' : 'file-export')" :pending="saving" :disabled="!footerSave.canSave"
-          :title="footerSave.title" @click="save(false)">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
-        <UiButton v-else-if="atVerify && footerSave.slot === 'stand'" class="primary" variant="primary" icon="check" :pending="pending === 'stop'"
-          title="Nothing to write: the stored records stand · release the rig" @click="control('stop')">Done</UiButton>
-        <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
-          :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
+        <!-- One button through the whole procedure, so that the keyboard focus stays on it. -->
+        <UiButton class="primary" :class="primary.class" :variant="primary.variant ?? 'primary'" :icon="primary.icon" :pending="primary.pending" :disabled="primary.disabled"
+          :title="primary.title" @click="primary.run">{{ primary.label }}<span v-if="primary.count !== undefined" class="count" :class="{ hidden: primary.count === null }">{{ primary.count ?? 0 }}</span></UiButton>
         <UiSegmented :model-value="shown.eye ?? 'both'" label="Foveas to measure" @update:model-value="settings.eye = $event ?? 'both'"
           :options="eyeChoices.map(({ id, label }) => ({ value: id, label, disabled: locked, title: running ? LOCKED : undefined }))" />
         <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: running ? openChoices : 0 }"
@@ -305,9 +331,8 @@ function exportDraft() {
             <span class="gauge"><span class="fill" :style="{ inlineSize: 100 * commandFill + '%' }" /><span class="limit" /></span>
             <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) + ' V' }}</span>
           </span>
-          <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
-            :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
-              : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
+          <UiButton v-if="secondary" class="again" :icon="secondary.icon" :pending="secondary.pending" :disabled="secondary.disabled" :title="secondary.title" @click="secondary.run">{{ secondary.label }}</UiButton>
+          <UiButton v-else class="again" :icon="retry.icon" :class="{ hidden: !running || action === 'retry', refly: verifyStale }" :disabled="retry.disabled" :pending="retry.pending" :title="retry.title" @click="retry.run">{{ retry.label }}</UiButton>
           <UiButton variant="running" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
             :pending="pending === 'stop'" title="Stop the mirrors at neutral, restore the cameras, release the rig"
             @click="control('stop')">Stop</UiButton>
@@ -347,13 +372,15 @@ function exportDraft() {
           </div>
           <ScanGrid v-else :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
-          <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" :cells="telemetry.cells" />
+          <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :highest="highestPlanned" :result="null" :cells="telemetry.cells" />
         </div>
         <div v-else-if="viewing === 'fit'" class="split">
-          <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit
-            :cells="telemetry.cells" :choices="telemetry.choices" />
-          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" square
-            :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
+          <!-- As at Scan: the grid at the left, the plots at the right. -->
+          <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :highest="highestPlanned" :result="telemetry.result" fit
+            :cells="telemetry.cells" :choices="telemetry.choices">
+            <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+              :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
+          </ResponseFigures>
         </div>
         <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" :stored="telemetry.stored" :flown="telemetry.flown"
           :run-stored="runStored"
@@ -396,15 +423,16 @@ function exportDraft() {
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: var(--w-select); }
+.refly { box-shadow: 0 0 0 1px var(--accent-bright); }
+.again { min-inline-size: var(--w-label); }
 .export { flex: none; }
 footer > :first-child { flex: 1; min-inline-size: 0; }
 .primary .count { margin-left: var(--sp-4); font-weight: var(--fw-strong); }
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
-.refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
 /* As high as its pictures; what they leave shows the records' response. */
-.stage.aim { flex: 10000 1 0; max-block-size: calc((100vw - 2 * var(--sp-8) - (var(--pictures) - 1) * var(--sp-8)) / var(--pictures) * 3 / 4 + var(--h-caption) + var(--sp-6) + 2 * var(--sp-4) + 2px); }
+.stage.aim { flex: 10000 1 0; max-block-size: calc((100vw - 2 * var(--sp-8) - (var(--pictures) - 1) * var(--sp-8)) / var(--pictures) * 3 / 4 + var(--captions, var(--h-caption)) + var(--sp-6) + 2 * var(--sp-4) + 2px); }
 .response { flex: 1 1 0; min-block-size: 0; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
@@ -419,6 +447,10 @@ footer { flex: none; display: flex; align-items: flex-start; justify-content: sp
   .bars { flex-flow: row wrap; align-items: center; gap: var(--sp-2) var(--sp-8); }
   .run, .controls { display: contents; }
   .actions { order: 1; }
-  .split { grid-template-columns: 1fr; }
+  /* One below the other, each as high as it takes to read it; the step scrolls. */
+  .split { --grid: calc(6 * var(--h-control)); grid-template-columns: minmax(0, 1fr); grid-template-rows: max-content minmax(calc(10 * var(--h-control)), 1fr); }
+  .split > * { min-height: auto; }
+  .scan-column { grid-template-rows: var(--grid) calc(12 * var(--h-control)); }
+  .stage.aim { --captions: calc(2 * var(--h-caption)); }
 }
 </style>

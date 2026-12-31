@@ -21,7 +21,7 @@ import { readUrlParam, writeUrlState } from "@lib/url-state";
 import { degrees } from "@lib/util";
 import type { Point2d } from "core/Geometry";
 import { calibrateExtrinsic, type SequenceFault } from "./contract";
-import { statusOver } from "@lib/motion-status";
+import { OUTPUT_OFF, statusOver } from "@lib/motion-status";
 import { connectorError } from "@lib/connector/types";
 import { useConnectorState } from "@src/connector/use-connector";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
@@ -48,6 +48,7 @@ import { waitingForCameras } from "@src/components/not-ready";
 import MarkerDetection from "./MarkerDetection.vue";
 import PlatformStrip from "./PlatformStrip.vue";
 import MarkerSliders from "./MarkerSliders.vue";
+import FitReview from "./FitReview.vue";
 import { blocks, gridDone, inWords, platformOf } from "./sequence-view";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import Line2D from "@src/components/Line2D.vue";
@@ -116,11 +117,12 @@ const baseline = useTripleBaseline(() => state.configPath);
 const connector = useConnectorState();
 const platform = computed(() => platformOf(connector.value));
 const running = computed(() => telemetry.sequence.phase !== "idle");
+const halted = computed(() => telemetry.motion_status?.kind === "halted");
 const blocked = computed(() => blocks({
   platform: platform.value,
   sequence: telemetry.sequence,
   notReady: !telemetry.ready ? "The app is not ready" : ctrl.telemetry.connected ? null : "The controller is not connected",
-  halted: telemetry.motion_status?.kind === "halted",
+  halted: halted.value,
   // A frozen tracker after camera loss must not stay capturable.
   untracked: (["L", "C", "R"] as const).filter((role) => !telemetry.detection[role] || !telemetry.detectionFresh[role]),
 }));
@@ -128,11 +130,6 @@ const blocked = computed(() => blocks({
 /** The step the procedure is at: the one blue button. */
 const fitNext = computed(() => gridDone(telemetry.sequence) && !blocked.value.samples && telemetry.records.length > 0);
 
-/** A halt is named over the pad, where there is one to name it on. */
-const captionOf = (eye: "L" | "R") => {
-  const status = statusOver(telemetry.motion_status, eye);
-  return status?.kind === "halted" && !padBlock.value ? { ...status, text: "" } : status;
-};
 const captureFault = shallowRef<SequenceFault | null>(null);
 async function capture() {
   captureFault.value = null;
@@ -143,6 +140,13 @@ async function capture() {
     captureFault.value = { code, message };
   }
 }
+/** Why there is no sample, under the button that takes one. */
+const captureNote = computed(() => {
+  if (halted.value) return { text: "halted", title: OUTPUT_OFF };
+  if (!captureFault.value) return null;
+  const { text, title } = inWords(captureFault.value);
+  return { text: text.replace(/^The marker is /, ""), title };
+});
 watch(running, () => { captureFault.value = null; });
 
 // The pad's marker follows the LIVE modelled mirror pose (session
@@ -172,21 +176,6 @@ const angle = (radians: number) => `${degrees(radians).toFixed(2)}°`;
 function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
   if (c && (c.buttons & 1) !== 0) session.call("setPreviewTarget", { p: { x: c.x, y: c.y } });
 }
-
-// FIN review is SVG-only (records carry points, no image). Points are absolute
-// sensor px, so fit the viewBox to each polygon's own bounding box + padding.
-function bbox(points: Point2d[]): string {
-  if (points.length === 0) return "0 0 1 1";
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const w = Math.max(x1 - x0, 1);
-  const h = Math.max(y1 - y0, 1);
-  const pad = Math.max(w, h) * 0.2;
-  return `${x0 - pad} ${y0 - pad} ${w + pad * 2} ${h + pad * 2}`;
-}
-const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < telemetry.fin.minSamples);
 </script>
 
 <template>
@@ -194,7 +183,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
     <div class="camera-row cameras">
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-          <template #title><FollowTag :status="captionOf('L')" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
             :points="telemetry.detection.L.points"
@@ -245,16 +234,11 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
           <UiButton :variant="fitNext ? 'primary' : 'default'" :disabled="!!blocked.samples || !telemetry.records.length"
             :title="blocked.samples ?? (telemetry.records.length ? 'Fit the samples' : 'No samples yet')" @click="session.call('finalize', undefined)">Finalize</UiButton>
         </div>
+        <div class="note"><span v-if="captureNote" role="alert" :title="captureNote.title">
+          <StateGlyph state="fault" :size="12" :title="captureNote.title" /><span>{{ captureNote.text }}</span></span></div>
         <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
-        <MarkerSliders>
-          <!-- The session restarts the servo debounced. -->
-          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
-        </MarkerSliders>
         <div class="samples ui-controls native-controls">
           <span>Samples {{ telemetry.records.length }}</span>
-          <span v-if="captureFault" class="fault" role="alert" :title="inWords(captureFault).title">
-            <StateGlyph state="fault" :size="12" :title="inWords(captureFault).title" /><span>{{ inWords(captureFault).text.replace(/^The marker is /, "") }}</span>
-          </span>
           <span class="clear"><ConfirmPopover class="ui-small" icon="trash" action="Delete all samples" danger :disabled="!!blocked.samples || !telemetry.records.length"
             :disabled-reason="blocked.samples ?? 'No samples yet'" @confirm="session.call('clearRecords', undefined)" /></span>
         </div>
@@ -272,10 +256,15 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
               :disabled-reason="blocked.samples ?? undefined" @confirm="session.call('removeRecord', { index })" /></span>
           </div>
         </div></div>
+        <!-- Set once: the samples stand above them. -->
+        <MarkerSliders class="sliders">
+          <!-- The session restarts the servo debounced. -->
+          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
+        </MarkerSliders>
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-          <template #title><FollowTag :status="captionOf('R')" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'R')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
             :points="telemetry.detection.R.points"
@@ -312,69 +301,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   </template>
 
   <div v-else-if="state.step === 'FIN'" class="finalize">
-    <!-- Fit-quality header: pose count against the fit-gate
-         minimum + per-eye RMS residuals of the fit that just ran. -->
-    <div class="fit-quality monospace" v-if="telemetry.fin">
-      <StateGlyph :state="fitTooFew ? 'fault' : 'ok'" :title="fitTooFew ? 'Too few poses for a fit: capture more' : 'Enough poses for a fit'" />
-      <span title="Poses captured / least for a fit">{{ telemetry.fin.samples }} / {{ telemetry.fin.minSamples }} poses</span>
-      <span v-if="!fitTooFew && telemetry.fin.rmsL !== null && telemetry.fin.rmsR !== null">
-        · RMS residual L {{ telemetry.fin.rmsL.toFixed(3) }} V · R {{ telemetry.fin.rmsR.toFixed(3) }} V
-      </span>
-    </div>
-    <template v-for="(r, i) in telemetry.records" :key="i">
-      <div class="divider" v-if="i > 0"></div>
-      <div class="record">
-        <div class="frame-box">
-          <span class="frame-title">{{ ROLE.L }}</span>
-          <svg :viewBox="bbox(r.L.img_pts)" style="width: 100%; height: 100%">
-            <polygon
-              v-if="r.L.img_pts.length"
-              :points="r.L.img_pts.map((p) => `${p.x},${p.y}`).join(' ')"
-              fill="none"
-              :stroke="THEME.L"
-              stroke-width="2"
-              vector-effect="non-scaling-stroke"
-            />
-          </svg>
-        </div>
-        <div class="frame-box">
-          <span class="frame-title">{{ ROLE.C }}</span>
-          <svg :viewBox="bbox(r.C.img_pts)" style="width: 100%; height: 100%">
-            <polygon
-              v-if="r.C.img_pts.length"
-              :points="r.C.img_pts.map((p) => `${p.x},${p.y}`).join(' ')"
-              fill="none"
-              :stroke="THEME.C"
-              stroke-width="2"
-              vector-effect="non-scaling-stroke"
-            />
-          </svg>
-        </div>
-        <div class="frame-box">
-          <span class="frame-title">{{ ROLE.R }}</span>
-          <svg :viewBox="bbox(r.R.img_pts)" style="width: 100%; height: 100%">
-            <polygon
-              v-if="r.R.img_pts.length"
-              :points="r.R.img_pts.map((p) => `${p.x},${p.y}`).join(' ')"
-              fill="none"
-              :stroke="THEME.R"
-              stroke-width="2"
-              vector-effect="non-scaling-stroke"
-            />
-          </svg>
-        </div>
-        <!-- Per-record residual: volt distance between the fit's
-             prediction at this record's angle and its RECORDED voltage. -->
-        <div class="residual monospace">
-          <template v-if="telemetry.fin?.residuals[i]?.L != null">
-            ΔL {{ telemetry.fin.residuals[i].L!.toFixed(3) }} V
-          </template>
-          <template v-if="telemetry.fin?.residuals[i]?.R != null">
-            · ΔR {{ telemetry.fin.residuals[i].R!.toFixed(3) }} V
-          </template>
-        </div>
-      </div>
-    </template>
+    <FitReview :records="telemetry.records" :fin="telemetry.fin" />
     <NavBack title="Back to Calibration" @back="session.call('setStep', { step: 'CAL' })">
       <div class="spring"></div>
       <UiButton :disabled="!telemetry.finalized" @click="session.call('setStep', { step: 'PRV' })">Preview Results</UiButton>
@@ -444,6 +371,17 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 .marker { inline-size: 100%; margin-block: var(--sp-4); }
 
+.sliders { flex: none; }
+.note {
+  inline-size: 100%;
+  block-size: var(--h-row);
+  color: var(--danger-text);
+  font-size: var(--fs-label);
+  line-height: var(--h-row);
+  & > span { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; }
+  & > span > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
 .samples {
   display: flex;
   align-items: center;
@@ -454,8 +392,6 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   font-size: var(--fs-label);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  .fault { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; color: var(--danger-text); }
-  .fault > span:last-child { max-block-size: 100%; overflow: hidden; line-height: 1; white-space: normal; }
   &:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
   .clear { flex: none; margin-inline-start: auto; }
 }
@@ -491,41 +427,11 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 .finalize {
   box-sizing: border-box;
   inline-size: 100%;
-  max-block-size: 100%;
-  overflow-y: auto;
+  block-size: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
   padding: var(--sp-8);
   &::before { content: ""; flex: none; block-size: calc(var(--h-control) + var(--sp-4)); } // the back bar
-
-  .record {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr)) 26ch;
-    align-items: center;
-    grid-template-rows: var(--h-caption) auto; // the titles hang over the frames
-    column-gap: var(--sp-8);
-    & > * { grid-row: 2; }
-  }
-
-  .frame-box {
-    position: relative;
-    aspect-ratio: 4 / 3;
-    background: var(--bg-chrome);
-    outline: 1px solid var(--border);
-
-    .frame-title {
-      position: absolute;
-      bottom: 100%;
-      font-size: var(--fs-label);
-      line-height: var(--h-caption);
-      color: var(--text-muted);
-    }
-  }
-
-  .divider { border-block-start: 1px solid var(--border); }
-
-  .fit-quality { display: flex; align-items: center; gap: var(--sp-6); }
-  .fit-quality, .residual { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; white-space: nowrap; }
 }
 </style>

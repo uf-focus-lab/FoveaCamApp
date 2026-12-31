@@ -49,7 +49,8 @@ export function blocks({ platform, sequence, notReady, halted, untracked }: {
   return {
     limits: start,
     grid: start ?? (sequence.box ? null : "Find the limits first"),
-    capture: running ?? notReady ?? (untracked.length ? `No marker on ${untracked.join(", ")}` : null),
+    // A sample is where the mirrors hold the markers: switched off, they hold none.
+    capture: running ?? notReady ?? (halted ? OUTPUT_OFF : null) ?? (untracked.length ? `No marker on ${untracked.join(", ")}` : null),
     samples: running,
   };
 }

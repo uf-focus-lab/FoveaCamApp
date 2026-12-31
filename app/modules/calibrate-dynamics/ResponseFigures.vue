@@ -14,6 +14,8 @@ import { LIVE_AXES, type ChannelFit, type LiveEye, type ToneFit } from "./study"
 const props = defineProps<{
   eyes: readonly LiveEye[];
   tones: readonly ToneFit[];
+  /** The highest frequency the study measures: the axes stand from the first tone on. */
+  highest: number;
   result: DynamicsResult | null;
   /** Draws the fitted curves and each axis's resonance interval against the stored value. */
   fit?: boolean;
@@ -26,7 +28,9 @@ const rejected = (t: ToneFit) => !!props.cells?.some(c => c.state === "rejected"
   c.frequencyHz === t.frequencyHz);
 const filterHz = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 const highestHz = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)));
-const end = computed(() => highestHz.value * 1.1);
+const end = computed(() => Math.max(props.highest, highestHz.value) * 1.1);
+/** The lag passes half a turn between the quick study's last tone and the response study's. */
+const lagRange = computed(() => [0, end.value > 100 ? 360 : 180] as const);
 const grid = computed(() => Array.from({ length: 81 }, (_, i) => end.value * i / 80));
 
 /** Lag of a curve, continuous from the lowest frequency. */
@@ -105,18 +109,14 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 
 <template>
   <section class="analysis" :class="{ fit }" aria-label="Measured mirror response">
-    <header><strong title="Gain relative to rest">|H|</strong></header>
-    <ResponsePlot class="gain" title="Gain against drive frequency (Hz)" :end="end" x-unit="Hz" :series="series.map(s => s.gain)" />
-    <header><strong title="Phase lag (°)">∠</strong></header>
-    <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
-      :series="series.map(s => s.phase)" />
-    <template v-if="fit">
+    <div v-if="fit" class="fitted">
+      <slot />
+      <div class="axes">
       <header><strong title="Resonance per axis
 thick tick: fitted, on its interval · ◇: stored, a conflict outside the shade (violet: the gap)
 dashed: highest measured frequency · ›: interval past the scale · hatched: no evidence">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
-    </template>
-    <table v-if="fit">
+    <table>
       <thead><tr><th /><th title="Resonance (Hz)">f₀</th><th title="Quality factor">Q</th><th title="Delay (µs)">τ</th><th /></tr></thead>
       <tbody>
         <tr v-for="s in series" :key="s.name" :class="s.attention">
@@ -132,15 +132,26 @@ dashed: highest measured frequency · ›: interval past the scale · hatched: n
         </tr>
       </tbody>
     </table>
+      </div>
+    </div>
+    <div class="plots">
+      <header><strong title="Gain relative to rest">|H|</strong></header>
+      <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" x-unit="Hz" :include="[0, 1]" :series="series.map(s => s.gain)" />
+      <header><strong title="Phase lag (°)">∠</strong></header>
+      <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
+        :include="lagRange" :series="series.map(s => s.phase)" />
+    </div>
   </section>
 </template>
 
 <style scoped>
-/* The plots give way first: the f₀ strip and the table always show every row. */
-.analysis { display: grid; gap: var(--sp-6); min-width: 0; height: 100%; min-height: 0;
-  grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 1fr) auto minmax(calc(2 * var(--h-caption)), 1fr) auto auto auto; }
-.analysis.fit { grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 3fr) auto minmax(calc(2 * var(--h-caption)), 2fr) auto auto auto; }
-.analysis.fit > .gain { max-height: none; }
+.analysis { height: 100%; min-width: 0; min-height: 0; }
+.analysis.fit { display: contents; }
+.plots { display: grid; grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 1fr) auto minmax(calc(2 * var(--h-caption)), 1fr); gap: var(--sp-6); height: 100%; min-width: 0; min-height: 0; }
+/* The grid as high as beside the ladder; the strip and the table always show every row. */
+.fitted { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-8); min-width: 0; min-height: 0; }
+@media (max-width: 1000px) { .fitted { grid-template-rows: var(--grid) auto; } }
+.axes { display: grid; align-content: start; gap: var(--sp-6); min-width: 0; }
 header { display: flex; gap: var(--sp-4); align-items: center; }
 thead th { color: var(--text-muted); font-weight: var(--fw-text); }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }

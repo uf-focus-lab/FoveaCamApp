@@ -29,7 +29,7 @@ describe("why a button is off", () => {
     expect(blocks({ ...all, sequence: idle })).toEqual({ limits: null, grid: "Find the limits first", capture: null, samples: null });
     expect(blocks({ ...all, platform: platformOf(on) })).toMatchObject({ limits: "No connected accessory offers moveTo", grid: "No connected accessory offers moveTo", capture: null, samples: null });
     expect(blocks({ ...all, sequence: { phase: "zigzag", box } })).toEqual({ limits: "A sequence is running", grid: "A sequence is running", capture: "A sequence is running", samples: "A sequence is running" });
-    expect(blocks({ ...all, halted: true })).toEqual({ limits: "The mirror output is switched off.", grid: "The mirror output is switched off.", capture: null, samples: null });
+    expect(blocks({ ...all, halted: true })).toEqual({ limits: "The mirror output is switched off.", grid: "The mirror output is switched off.", capture: "The mirror output is switched off.", samples: null });
     expect(blocks({ ...all, untracked: ["L", "R"] })).toEqual({ limits: null, grid: null, capture: "No marker on L, R", samples: null });
     expect(blocks({ ...all, notReady: "The controller is not connected" }).limits).toBe("The controller is not connected");
   });

@@ -13,7 +13,9 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import VisitSlider from "./VisitSlider.vue";
 import TourScope from "./TourScope.vue";
-import { tourFaultTitle } from "./fault-title";
+import { targetFaultTitle, tourFaultTitle } from "./fault-title";
+import type { TargetRefusal } from "./planner/refusal";
+import FaultTag from "./FaultTag.vue";
 import { ROLLING_LIMITS } from "./planner/defaults";
 import { scanWindowUs, scheduledProfile } from "./planner/scan";
 import type { TargetDefinition } from "./planner/targets";
@@ -29,6 +31,10 @@ const props = defineProps<{
   session: Session<MultiFoveaContract>;
   target?: GalleryTarget;
   definition?: TargetDefinition;
+  /** Every target, for the windows of the tour. */
+  targets?: readonly GalleryTarget[];
+  /** Why this target, as last edited, does not fly. */
+  fault?: TargetRefusal;
   foveas: readonly { eye: "L" | "R"; tile: TargetTile | null }[];
 }>();
 type Eye = "L" | "R";
@@ -193,11 +199,12 @@ function toggleLink() {
         :title="!definition ? 'No target selected' : !definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'" @update:model-value="toggleLink" />
     </div>
   </section>
-  <TourScope :session="session" :focus="target" />
+  <TourScope :session="session" :focus="target" :targets="targets" />
   <section class="rates" aria-label="Tour timing">
     <span title="Exposures per second of this target">
       <b class="w4">{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
-    <span title="Longest interval between two exposures of this target">
+    <FaultTag v-if="fault" :fault="fault" />
+    <span v-else title="Longest interval between two exposures of this target">
       gap <b class="w4">{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
     <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
       <b class="w3">{{ rates?.failed ?? 0 }}</b> ✕</span>

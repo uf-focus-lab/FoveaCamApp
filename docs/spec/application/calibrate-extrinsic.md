@@ -131,10 +131,19 @@ control are the same in all states.
 - **Status**: running, limits found or grid done, done with skipped points (amber), ended
   early (red, with the reason; the code is in its tooltip), stopped (grey). The faults that end an arm of `findLimits` are its normal
   result and are not shown.
+- **Capture** is disabled while the mirror output is off: a sample is the voltage at which the mirrors hold the
+  markers. The line under it says so, and why the last capture was refused. Finalize and Confirm use samples already taken and stay.
 - **Finalize** is the highlighted button once no point of the grid is left; Capture before.
 - **Map**: the box and the grid as seen from the rig: hollow = to do, ring with a dot = in
   work, filled = sampled, cross = skipped. Before a run it previews the columns and rows
   entered. It is drawn from `telemetry.sequence` alone, so a reloaded window shows the whole run.
+
+## Fit review {#fit-review}
+
+Source: `FitReview.vue` and `fit-review.ts`. One row per pose, the worst eye's residual first: a bar and the
+volts per eye, both eyes on one scale. A residual beyond 2 × the eye's RMS (the tick on the bar) has a warning mark. The outlines
+of the three cameras are those of the row under the pointer or the keyboard focus, the worst pose before that. With too few
+poses there is no fit, and the rows stand in the order of capture without numbers.
 
 ## Persistence {#persistence}
 

@@ -107,7 +107,7 @@ const ranges = computed(() => {
 </template>
 
 <style scoped>
-.platform-strip { container-type: inline-size; inline-size: 100%; margin-block-start: var(--sp-8); }
+.platform-strip { container-type: inline-size; inline-size: 100%; }
 .strip { display: grid; grid-template-columns: var(--w-choice) minmax(0, 1fr); gap: var(--sp-8); align-items: start; }
 .side { display: grid; gap: var(--sp-2); }
 .line { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; }

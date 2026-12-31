@@ -12,6 +12,7 @@ import UiButton from "@src/ui/UiButton.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { targetFaultTitle } from "./fault-title";
+import FaultTag from "./FaultTag.vue";
 import { markText, tourState } from "./tour-state";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
@@ -212,7 +213,7 @@ const foveas = computed(() => {
 });
 const marks = computed(() => targets.value.map((t, i) => {
   const { location } = t;
-  const mark = { ...badges.value[i], autoSelected: !!t.autoSelected, eyes: t.eyes, tracked: location.kind === "track", enabled: t.enabled };
+  const mark = { ...badges.value[i], autoSelected: !!t.autoSelected, eyes: t.eyes, tracked: location.kind === "track", enabled: t.enabled, fault: status.faults[t.id] };
   if (!region.value) return { ...mark, box: null, patch: null, aim: null };
   const moving = i === selected.value ? drag.value : undefined;
   const patch = location.kind === "track" ? moving ?? tracks.value[i]?.bbox ?? location.roi : null;
@@ -403,11 +404,12 @@ async function reseed() {
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_LABEL[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
-                <StateGlyph v-if="tileMarks[i]" :state="tileMarks[i]!.state" :size="11" :title="tileMarks[i]!.title" />
+                <StateGlyph v-if="tileMarks[i]?.state === 'warning'" :state="tileMarks[i]!.state" :size="11" :title="tileMarks[i]!.title" />
                 <StateGlyph v-if="row.pending" :state="error ? 'fault' : 'pending'" :size="11"
                   :title="error ? 'Not applied · ' + error : 'Updating'" />
               </span>
-              <span v-if="row.enabled && tracks[i]" class="track-status" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
+              <FaultTag v-if="status.faults[row.id]" class="foot" :fault="status.faults[row.id]" />
+              <span v-else-if="row.enabled && tracks[i]" class="track-status" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
             </button>
             <span v-if="autoSelect && targets[i].autoSelected" class="close managed" title="Automatically selected">Auto</span>
             <UiButton v-else class="close ui-small" icon="close" variant="quiet" :aria-label="'Delete target ' + row.number"
@@ -434,7 +436,8 @@ async function reseed() {
         </fieldset>
       </UiPageBar>
       <div class="config-scroll">
-        <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
+        <TourMonitors :session="session" :target="rows[selected]" :targets="rows" :definition="current"
+          :fault="current && status.faults[current.id]" :foveas="foveas" />
         <fieldset :key="shown.id" class="details" :class="{ hidden: !current }" :disabled="!current">
           <TargetModes :target="shown" :can-track="!!region" :field="region" @motion="setMotion" />
           <TargetVergence :target="shown" :reason="vergence?.reason ?? undefined"
@@ -512,6 +515,7 @@ async function reseed() {
 .summary, .track-status { position: absolute; left: 0; box-sizing: border-box; max-width: 100%; padding: var(--sp-2) var(--sp-4);
   background: #090b0ec9; border-radius: var(--radius); color: #edf0f5; font-size: var(--fs-label); white-space: nowrap; }
 .summary { top: 0; display: flex; align-items: center; gap: var(--sp-2); }
+.foot { position: absolute; inset: auto auto 0 0; }
 .track-status { bottom: 0; overflow: hidden; text-overflow: ellipsis; }
 b { color: var(--tint); }
 .summary > svg { flex: none; height: 13px; width: 13px; color: var(--tint); }
@@ -536,9 +540,7 @@ b { color: var(--tint); }
 .assignment-controls { margin: 0 0 0 auto; border: 0; padding: 0; min-width: 0; font-size: var(--fs-label); color: var(--text-muted); }
 @container config (width < 380px) { .word { display: none; } }
 .config-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-8); display: flex; flex-direction: column; }
-/* The plots over time take what is left. */
 .config-scroll > :deep(*) { flex: none; }
-.config-scroll > :deep(.paths:has(.time)) { flex: 1 0 auto; }
 .info { color: var(--text-muted); }
 .info > :first-child { margin-right: auto; }
 .details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; gap: var(--sp-4); }
@@ -552,6 +554,10 @@ b { color: var(--tint); }
   .recovery { margin-inline-start: 0; }
   .auto-order > span { text-transform: capitalize; }
   .auto-order .word { display: none; }
+}
+/* The picture leaves room under it there: what steers the tour takes a second line. */
+@container roster (width < 520px) {
+  .target-actions { height: auto; flex-wrap: wrap; padding-block: var(--sp-4); }
 }
 @container scene (aspect-ratio >= 4/3) {
   .stage { grid-row: 1 / -1; width: min(100%, var(--frame-height) * var(--frame-ratio) + 2 * var(--gutter)); }

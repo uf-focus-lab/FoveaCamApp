@@ -8,7 +8,8 @@ planner and captures the samples directly. No FCAP is required.
 The calibration is six steps along the rail at the top: **Aim**,
 **Pattern**, **Axes**, **Scan**, **Fit** and **Verify**. Each step ends in
 one picture with a green or red mark. **Next** stays disabled until the
-current step passes; **Retry** runs it again. Click a passed step on the rail
+current step passes; **Retry** runs it again. After a failure **Retry** takes
+the place of **Next**. Click a passed step on the rail
 to look at its picture again.
 
 ## Before you start

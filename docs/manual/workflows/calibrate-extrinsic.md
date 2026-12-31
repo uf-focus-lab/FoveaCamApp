@@ -18,7 +18,7 @@ If the mirror output goes off, the mirrors stay at rest when it comes back. Pres
 
 1. Confirm each camera has locked its marker — the input shows **✓** and dots sit on the marker.
 2. If you need to nudge a mirror off the servo's choice, drag on that eye's position pad to pin the mirror at the dragged pose; release to hand control back to the servo.
-3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red beside the count of samples.
+3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red under the button. **Capture** is also disabled while the mirror output is off.
 4. Each capture is added to **Samples** in the center column, with its number and the center camera's measured angle.
 5. Move the target (and let the mirrors re-track, or drag them) to a new pose and capture again. Spread the poses across the mirrors' working range — the wider the spread, the better the fit.
 6. To drop a record, click the bin that appears on its row, then **Delete sample** (off while a platform sequence runs). The bin beside the count removes all of them, after a second click on **Delete all samples**.
@@ -41,7 +41,7 @@ When you have a good spread of poses, click **Finalize**. This fits both the Lef
 
 ### Step 2 — FIN: review the fit
 
-FIN is a static review — no mirror motion. For each captured record it draws the marker outline as seen by each of the three cameras (Left, Center, Right) as a vector overlay, so you can scan the set for a bad or misdetected pose. There are no live images here, only the recorded shapes.
+FIN is a static review — no mirror motion. Each pose is one row with its error in volts for the Left and the Right mirror, the worst first. A triangle marks a pose that is far worse than the rest. Point at a row to see the marker outline that each of the three cameras (Left, Center, Right) recorded for it. The number is that of the sample in the list of the CAL step, where you can delete it.
 
 From the back link at the bottom you can:
 
