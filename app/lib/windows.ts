@@ -326,7 +326,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "renderer",
     sandbox: false,
     title: "FoveaCam Duo — Debugger",
-    bounds: { width: 1080, height: 640, minWidth: 480, minHeight: 320 },
+    bounds: { width: 1048, height: 640, minWidth: 480, minHeight: 320 },
   },
   config: {
     // App-wide Settings window (Cmd+, / "Settings…" menu). SINGLETON like
@@ -340,7 +340,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Settings",
-    bounds: { width: 760, height: 440, minWidth: 560, minHeight: 440 },
+    bounds: { width: 760, height: 400, minWidth: 560, minHeight: 400 },
   },
   telecanvas: {
     // TeleCanvas window (standalone dual-mode module) — the live projection
