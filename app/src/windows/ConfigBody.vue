@@ -761,7 +761,8 @@ onMounted(() => {
 .config-root { display: flex; flex-direction: column; block-size: 100%; }
 .tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
 .columns .column .field { flex: none; inline-size: var(--w-slider-min); }
-.overrides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
+.choices { --w-label: var(--w-slider-min); }
+.overrides { --w-label: var(--w-choice); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
 /* At the size it opens at, the choices stand in two columns over the TeleCanvas read-outs. */
 @media (700px <= width < 900px) {
   .choices { display: grid; grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr); border-block-end: 1px solid var(--border); }
