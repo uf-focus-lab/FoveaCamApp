@@ -1230,6 +1230,7 @@ const statusR = computed(() => ringStatus("R"));
     &.open {
       --plot: 0px;
       --beside: calc(var(--sp-8) + var(--h-caption) + var(--sp-4));
+      padding-block-end: var(--drawer);
       --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, var(--left) * 4 / 3));
       .outcomes :deep(.plot) { display: none; }
     }
