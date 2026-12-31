@@ -104,7 +104,7 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
           <span :class="['clock', { failed: !!picture && !picture.clockHz }]"
             :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' + (picture.clockIssue ? ' · ' + picture.clockIssue : '') : 'Pulse clock'">
-            ◔ {{ picture?.clockHz?.toFixed(1) ?? (picture ? 'none' : '—') }}
+            ◔ {{ picture?.clockHz ? picture.clockHz.toFixed(1) + ' Hz' : picture ? 'none' : '—' }}
           </span>
         </span>
       </figcaption>
@@ -146,8 +146,9 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
 .mark { display: inline-grid; place-items: center; inline-size: 11px; color: var(--text-muted); }
 .checked { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
 .hidden { visibility: hidden; }
-.pattern { display: grid; gap: var(--sp-12); align-content: start; height: 100%; }
-figure { margin: 0; display: grid; gap: var(--sp-6); }
+/* The strips share the height: the comb is the evidence. */
+.pattern { display: grid; grid-auto-rows: minmax(0, 1fr); gap: var(--sp-12); height: 100%; }
+figure { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: var(--sp-6); min-height: 0; }
 figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 .readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
@@ -155,9 +156,9 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .duty { min-width: 14ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }
-.clock { min-width: 8ch; color: var(--text-muted); }
+.clock { min-width: 11ch; color: var(--text-muted); }
 small { color: var(--text-muted); font-size: var(--fs-label); }
-.strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }
+.strip { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }

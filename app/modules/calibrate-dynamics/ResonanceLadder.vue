@@ -124,7 +124,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
           </div>
         </div>
         <span />
-        <div class="x-axis" :class="{ hidden: !c.bottom }"><span v-for="t in TICKS" :key="t" :style="tickStyle(t)">{{ t }}</span></div>
+        <div class="x-axis" :class="{ hidden: !c.bottom }"><span v-for="(t, i) in TICKS" :key="t" :class="{ inner: i && i < TICKS.length - 1 }" :style="tickStyle(t)">{{ t }}</span></div>
       </div>
     </figure>
   </section>
@@ -146,7 +146,7 @@ figcaption { display: flex; gap: var(--sp-6); align-items: center; white-space: 
 figure { outline: 1px solid transparent; outline-offset: 1px; }
 figure.failed { outline-color: color-mix(in srgb, var(--danger-text) 55%, transparent); }
 figure.focused { outline: 2px solid var(--danger-text); }
-.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) var(--h-table-row); column-gap: var(--sp-4); min-height: 0; }
+.plot { container-type: inline-size; display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) var(--h-table-row); column-gap: var(--sp-4); min-height: 0; }
 .y-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); text-align: right; }
 .y-axis span { position: absolute; right: 0; transform: translateY(-50%); }
 svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
@@ -164,6 +164,7 @@ svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .tick { stroke: var(--text-muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .clip { fill: var(--warn); }
 .x-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); grid-column: 2; }
+@container (width < 300px) { .inner { display: none; } }
 .x-axis span { position: absolute; white-space: nowrap; }
 /* The streak at the peak, one 4:3 frame the plot's height, its label to the left. */
 .thumb-labels, .thumbs { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; height: 100%; }

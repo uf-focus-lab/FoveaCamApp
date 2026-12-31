@@ -46,11 +46,11 @@ const title = (id: StepId, i: number) => {
       <button type="button" :class="[steps[id], { decide: steps[id] === 'passed' && !!decide?.[id], unconfirmed: unconfirmed?.includes(id), viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
         :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
         <span class="index">{{ i + 1 }}</span>
-        <UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
+        <span class="glyph"><UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
         <span v-else-if="steps[id] === 'passed' && decide?.[id]" class="open-choices">⇄{{ decide[id] }}</span>
         <span v-else-if="steps[id] === 'passed' && unconfirmed?.includes(id)" class="question">?</span>
         <StateGlyph v-else-if="steps[id] !== 'active' || (busy && id === step)" :state="glyph(id)" :size="12" />
-        <span v-else class="dot" />
+        <span v-else class="dot" /></span>
         <span class="name">{{ names[id] }}</span>
       </button>
     </li>
@@ -74,6 +74,9 @@ button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--acce
 button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
 button.passed.unconfirmed { box-shadow: inset 0 -2px 0 var(--text-muted); }
 button.passed.decide { box-shadow: inset 0 -2px 0 var(--decide); }
+/* As wide as "⇄2", whatever it holds. */
+.glyph { display: inline-grid; place-items: center; min-inline-size: 2ch; }
+button.viewing .open-choices { color: color-mix(in srgb, var(--decide) 70%, var(--text)); }
 .open-choices { color: var(--decide); font-weight: var(--fw-strong); flex: none; }
 button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
 button.viewing { background: var(--tint-2); }

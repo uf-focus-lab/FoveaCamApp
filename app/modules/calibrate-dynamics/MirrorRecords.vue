@@ -34,7 +34,7 @@ const props = defineProps<{
   busy: boolean;
   /** Eyes Verify found wider with the new records than with the stored ones. */
   regressions: string[];
-  /** A run holds the rig: the window's primary slot carries Save, and answers may change. */
+  /** A run holds the rig: answers may change. */
   running: boolean;
 }>();
 const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice];
@@ -82,6 +82,8 @@ const fields = [
   { key: "gainRadPerVolt", label: "g", unit: "mrad/V", digits: 2, scale: 1000, title: "Gain (mrad/V)" },
 ] as const;
 type Field = typeof fields[number];
+/** In the header, where they fit its column. */
+const UNITS: Partial<Record<Field["key"], string>> = { resonanceHz: "Hz", delayUs: "µs" };
 const COLUMNS = [
   { kind: "controller", label: "Controller", title: "Stored on the controller when this run started" },
   { kind: "measured", label: "Measured", title: "This run's fit alone" },
@@ -196,14 +198,13 @@ const slotState = computed(() => JSON.stringify({ slot: slot.value, canSave: can
 watch(slotState, state => emit("slot", JSON.parse(state) as RecordsSlot), { immediate: true });
 const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
   `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
-const save = (provisional: boolean) => emit("save", provisional);
 const pending = usePendingWrites();
 const provisionalOpen = ref(false);
 const provisionalTrigger = useTemplateRef<HTMLButtonElement>("provisionalTrigger");
 const PROVISIONAL_ACTION = "Overwrite controller records without Verify?";
 function confirmProvisional() {
   provisionalOpen.value = false;
-  save(true);
+  emit("save", true);
 }
 const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
 /** A change that rounds to the same shown f₀. */
@@ -239,10 +240,11 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
       </tbody>
     </table>
     <table v-else class="full">
+      <colgroup><col class="eye" /><col class="axis-name" /><col v-for="i in COLUMNS.length * fields.length" :key="i" class="number" /><col /></colgroup>
       <thead>
         <tr><th /><th /><th v-for="c in COLUMNS" :key="c.kind" :colspan="fields.length" class="group" :title="c.title">{{ c.label }}</th><th /></tr>
         <tr><th /><th />
-          <template v-for="c in COLUMNS" :key="c.kind"><th v-for="f in fields" :key="f.key" :title="f.title" :class="{ start: f.key === 'resonanceHz' }">{{ f.label }}</th></template>
+          <template v-for="c in COLUMNS" :key="c.kind"><th v-for="f in fields" :key="f.key" :title="f.title" :class="{ start: f.key === 'resonanceHz' }">{{ f.label }}<small v-if="UNITS[f.key]">{{ UNITS[f.key] }}</small></th></template>
           <th /></tr>
       </thead>
       <tbody v-for="row in rows" :key="row.eye">
@@ -266,13 +268,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
     </table>
     <span class="save-row">
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
-        <!-- In a run the primary slot is Save; a run that ended keeps a verified save here. -->
-        <UiButton v-if="slot === 'save' && !running && canSave" class="save" :class="{ worse: canSave && regressions.length, decide: blocker?.decide }"
-          :variant="canSave && !regressions.length ? 'primary' : 'default'"
-          :icon="blocker?.icon ?? (canSave && regressions.length ? 'warning' : 'file-export')"
-          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save<span class="count"
-          :class="{ hidden: blocker?.count == null }">{{ blocker?.count ?? 0 }}</span></UiButton>
-        <span v-else-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker || !running, decide: blocker?.decide }" :title="saveTitle">
+        <span v-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker || !running, decide: blocker?.decide }" :title="saveTitle">
           <UiIcon :name="blocker?.icon ?? 'lock'" :size="12" />{{ blocker?.count ?? 'Verify' }}</span>
         <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>
@@ -300,9 +296,15 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
 table { border-collapse: collapse; color: var(--text-strong); }
 th, td { padding: 0 var(--sp-6); block-size: var(--h-row); line-height: var(--h-table-row); text-align: right; white-space: nowrap; }
 thead th, .axis, .mark { color: var(--text-muted); font-weight: var(--fw-text); }
-.full { flex: 1; inline-size: 100%; }
+/* The same columns whatever the numbers, and rows that hold Keep | Replace. */
+.full { flex: 1; inline-size: 100%; table-layout: fixed; }
+.full .eye { inline-size: calc(3ch + 2 * var(--sp-6)); }
+.full .axis-name { inline-size: calc(1ch + 2 * var(--sp-6)); }
+.full .number { inline-size: calc(5ch + 2 * var(--sp-6)); }
+.full tbody :is(th, td) { block-size: var(--h-caption); }
 tr.first > * { border-top: 1px solid var(--border); }
 .full .group { text-align: left; color: var(--text-muted); font-weight: var(--fw-strong); border-bottom: 1px solid var(--border); }
+small { margin-inline-start: var(--sp-4); font-size: inherit; color: var(--text-faint); }
 .start { border-left: 1px solid var(--border); }
 .warn { color: var(--warn); }
 .fate { display: inline-flex; align-items: center; gap: var(--sp-4); min-width: calc(12px + 14ch + 8px); text-align: left; }
@@ -319,10 +321,6 @@ td.fate > * + * { margin-left: var(--sp-4); }
 .expand { flex: none; }
 .save-row { display: inline-flex; align-items: center; gap: var(--sp-6); }
 .slot { display: inline-flex; min-width: var(--w-slider-min); }
-.save { min-width: var(--w-slider-min); }
-.save.worse { color: var(--warn); border-color: var(--warn); }
-.save.decide :deep(.button-icon), .save .count { color: var(--decide); }
-.count { margin-left: var(--sp-4); font-weight: var(--fw-strong); }
 .chip { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); min-width: var(--w-slider-min); padding-inline: var(--sp-8); box-sizing: border-box; height: var(--h-control);
   border: 1px solid transparent; border-radius: var(--radius); color: var(--text-strong); }
 .chip.blocker { justify-content: flex-start; color: var(--text-muted); }

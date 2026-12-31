@@ -57,11 +57,11 @@ const label = (r: VerifyRing, i: number) => {
   const angle = -Math.PI / 4 + i * 0.5;
   return { x: r.x + (r.a + 10) * Math.cos(angle), y: r.y + (r.a + 10) * Math.sin(angle) };
 };
-/** Spread meter: after and before against the pass line, 0…max(2× pass, before). */
+/** Spread meter: after and before against the pass line, 0…2× pass; what lies past it stands at the end. */
 function meter(view: VerifyView | null) {
   if (!view) return null;
-  const top = Math.max(2 * VERIFY_SPREAD_PCT, view.beforeSpreadPct ?? 0, view.spreadPct ?? 0);
-  const at = (v: number | null) => v === null ? null : 100 * v / top;
+  const top = 2 * VERIFY_SPREAD_PCT;
+  const at = (v: number | null) => v === null ? null : Math.min(100, 100 * v / top);
   return { after: at(view.spreadPct), before: at(view.beforeSpreadPct), pass: at(VERIFY_SPREAD_PCT)! };
 }
 const panels = computed(() => props.eyes.map(eye => {
@@ -94,7 +94,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
         <span class="text-caption">{{ ROLE[p.eye] }}</span>
         <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
         <span class="readouts" :class="{ hidden: !p.view, stale }">
-          <svg class="meter" viewBox="0 0 160 14" role="img"
+          <svg class="meter" viewBox="0 0 160 14" preserveAspectRatio="none" role="img"
             :aria-label="`Spread after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
             <title>{{ `Ring radius spread · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (bar) · ${beforeTitle.toLowerCase()} ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (◇) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
             <template v-if="p.meter">
@@ -150,7 +150,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
 
 <style scoped>
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
-.verify { --beside: calc(var(--h-caption) + 3 * var(--sp-6) + 3 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+.verify { --caption: var(--h-caption); --beside: calc(var(--caption) + 3 * var(--sp-6) + 3 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .hidden { visibility: hidden; }
 .n1 { grid-template-columns: minmax(0, var(--picture)); }
@@ -164,7 +164,7 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6)
 .changes .same dd { color: var(--text-muted); }
 .changes s { color: var(--text-muted); text-decoration: none; }
 .changes b { font-weight: var(--fw-strong); }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--caption); padding-inline-end: var(--sp-4); min-width: 0; white-space: nowrap; }
 .foot { margin: 0; display: flex; align-items: center; gap: var(--sp-12); min-width: 0; white-space: nowrap; }
 .paired { min-width: 14ch; color: var(--text-muted); }
 .paired.worse { color: var(--warn); font-weight: var(--fw-strong); }
@@ -174,14 +174,16 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
 .swatch { inline-size: 18px; block-size: 6px; overflow: visible; }
 .swatch line { stroke-width: 1.5px; }
-.readouts { margin-left: auto; display: flex; align-items: center; gap: var(--sp-8); flex: none; font-variant-numeric: tabular-nums; }
+.readouts { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: end; gap: var(--sp-8); font-variant-numeric: tabular-nums; }
+.readouts small { font-size: var(--fs-label); }
+.readouts > :not(.meter) { flex: none; }
 .readouts .after { min-width: 14ch; text-align: right; }
 .readouts .sd { font-size: var(--fs-label); color: var(--text-muted); font-weight: var(--fw-text); }
 .readouts .worse { color: var(--warn); }
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
 .readouts .before { min-width: 12ch; color: var(--text-muted); }
-.meter { width: var(--w-slider-min); height: var(--h-table-row); overflow: visible; }
+.meter { flex: 0 1 var(--w-slider-min); min-inline-size: 0; height: var(--h-table-row); overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
@@ -189,6 +191,14 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .meter .m-after.idle { fill: var(--text-muted); }
 .meter .m-wider { fill: var(--warn); }
 .meter .pass { stroke: var(--text); stroke-width: 1.5px; }
+.meter > * { vector-effect: non-scaling-stroke; }
+/* Two pictures leave a caption no room for them: they take a line of their own. */
+@media (max-width: 1000px) {
+  .verify { --caption: calc(2 * var(--h-caption)); }
+  figcaption { flex-wrap: wrap; gap: 0 var(--sp-6); align-content: start; }
+  figcaption > * { block-size: var(--h-caption); line-height: var(--h-caption); }
+  .readouts { flex: 0 0 100%; }
+}
 .frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }

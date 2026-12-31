@@ -194,15 +194,21 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
 <style scoped>
 .frozen > figure { opacity: .45; }
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
-.aim { --beside: calc(var(--h-caption) + var(--sp-6)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+.aim { --caption: var(--h-caption); --beside: calc(var(--caption) + var(--sp-6)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .n1 { grid-template-columns: minmax(0, var(--picture)); }
 .n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
 .n3 { grid-template-columns: repeat(3, minmax(0, var(--picture))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
-figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
+figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--caption); padding-inline-end: var(--sp-4); min-width: 0; white-space: nowrap; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */
 .readouts { display: flex; gap: var(--sp-8); margin-left: auto; min-width: 0; overflow: hidden; }
+@media (max-width: 1000px) {
+  .aim { --caption: calc(2 * var(--h-caption)); }
+  figcaption { flex-wrap: wrap; gap: 0 var(--sp-6); align-content: start; }
+  figcaption > * { block-size: var(--h-caption); line-height: var(--h-caption); }
+  .readouts { flex: 0 0 100%; justify-content: space-between; }
+}
 .pose, .readout { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pose.short { color: var(--warn); }
 .reason.warn { color: var(--warn); }

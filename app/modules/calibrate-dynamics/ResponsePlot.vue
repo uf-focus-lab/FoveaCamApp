@@ -10,6 +10,8 @@ const props = defineProps<{
   yUnit?: string;
   /** Preferred y tick steps, e.g. 90 for degrees. */
   ySteps?: readonly number[];
+  /** Always inside the y range, so that the first points do not set the axis. */
+  include?: readonly [number, number];
   /** The y range while there is nothing to draw; without it the plot is empty. */
   rest?: readonly [number, number];
   series: { name: string; color: string; dots: Point[]; line: Point[]; hollow?: boolean }[];
@@ -26,13 +28,15 @@ const xTicks = computed(() => {
   const step = niceStep(props.end / 5);
   return Array.from({ length: Math.floor(props.end / step + 1e-9) + 1 }, (_, i) => i * step);
 });
+/** Noise this far past the last tick adds no other: it is drawn in the margin. */
+const OVER = 0.02;
 const limits = computed(() => {
   const drawn = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y)).filter(Number.isFinite);
-  const ys = drawn.length ? drawn : props.rest ?? [];
+  const ys = [...(drawn.length ? drawn : props.rest ?? []), ...props.include ?? []];
   if (!ys.length) return;
   const lo = Math.min(...ys), hi = Math.max(...ys);
-  const step = niceStep(Math.max(hi - lo, 1e-6) / 2, props.ySteps);
-  const from = Math.floor(lo / step) * step, to = Math.max(from + step, Math.ceil(hi / step) * step);
+  const step = niceStep(Math.max(hi - lo, 1e-6) / 2 * (1 - OVER), props.ySteps);
+  const from = Math.floor(lo / step) * step, to = Math.max(from + step, Math.ceil(hi / step - 2 * OVER) * step);
   const ticks = Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => +(from + i * step).toFixed(6));
   return { from, to, ticks };
 });

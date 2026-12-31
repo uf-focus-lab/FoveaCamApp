@@ -86,7 +86,7 @@ step rail.
 | Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts sweep Hz · commanded x centre ± amplitude V, Hz, duty, n/N. | At least 4 dots expected, frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, the mirror moved, and a pulse clock fit. |
 | Axes | A zoomed window on the rest spot in which the drive box fills about 60 %: rest, an arrow per drive axis to its stepped spot, the expected directions dashed and the full drive amplitude as a dashed box; any part of the window past the sensor edge is shaded red. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
 | Scan | A grid of one zoomed trail per eye, axis and frequency, outlined pending, running, good or rejected; every cell of an eye shows the same window on the aim at the same scale, so a streak shrinks with frequency. All rows and columns fit the stage; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
-| Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. The plots shrink first (to 40 px): the strip and the table keep every row at 1100 × 720. | Every measured eye has both axes fitted and a record. |
+| Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. The tone grid and the strip stand at the left and the plots at the right, as at Scan, on the same axes. The strip and the table keep every row at 1100 × 720. | Every measured eye has both axes fitted and a record. |
 | Verify | A zoomed window on the rings in which the largest fills about 65 %: the three rings with the new record, labelled by rate, and the same rings before it dashed. Readouts spread % before → after and a meter of both against the 5 % line. Over it, per axis, each parameter the flown record changes: stored → flown. | Ring radius spread across the rates ≤ 5 %. |
 
 ### Aim limit
@@ -716,13 +716,24 @@ Once Verify passes each axis's mark reads ✓: Verify flew the record and
 settled it; the fit's own verdict stays in the tooltip ("Verified on the
 rig · fit: cannot confirm · …").
 
+### The primary slot {#primary-slot}
+
+The slot at the left of the step rail always holds the one action that moves
+the procedure on (`primaryAction` in `primary-slot.ts`): **Start**; **Next**
+while a step works or stands passed; **Retry** once a step failed or Verify flew
+other choices, except while a choice is open, which comes first; **Save** or
+**✓ Done** at Verify; **Re-arm** after a cut. It is one button in one place:
+only its word, icon and state change. Retry has its own place at the right for a passed
+step, empty while the slot holds it.
+
 There is one Save. In a run it is the primary slot at Verify: it unlocks
 when Verify passes and the current answers leave exactly the records Verify
 flew (the session refuses any other set), and until then carries what blocks
 it, ⇄n violet or the lock, which the footer repeats as a borderless chip.
 When nothing is left to write at Verify the primary slot reads **✓ Done**
 and releases the rig; Stop stays the danger escape. A run that ended with a
-verified set keeps its Save in the footer. Keep | Replace answer only in a
+verified set keeps its Save in the primary slot; Start (or Re-arm) moves to
+the place of Retry until it is written. Keep | Replace answer only in a
 run: once it ended they show the answers, read-only. Save ends the run
 first, so the write is not queued behind live drivers. When an eye's rings
 spread wider with the new records than with the stored ones by more than
