@@ -15,7 +15,7 @@ const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
 const error = computed(() => status.value?.error ?? null);
 const closed = ref(false);
 /** Less room than this between the title and the icons, and the reason stands in a row under the bar. */
-const REASON_PX = 240;
+const REASON_PX = 264;
 const below = ref(false);
 watch(useTemplateRef<HTMLElement>("slot"), (slot, _, onCleanup) => {
   if (!slot) return;
