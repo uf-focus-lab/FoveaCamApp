@@ -217,8 +217,8 @@ const pendingWrites = usePendingWrites();
 <style scoped>
 .hidden { visibility: hidden; }
 
-/* A name and its values stay within one glance; the pictures take the rest. */
-.cameras > :deep(*), .buttons { inline-size: 100%; max-inline-size: 64ch; }
+/* A name and its values stay within one glance, two buttons at their widest; the pictures take the rest. */
+.cameras > :deep(*), .buttons { inline-size: 100%; max-inline-size: calc(var(--w-slider) + var(--w-slider)); }
 .refresh { margin-inline-start: auto; }
 .camera { display: flex; align-items: center; border-inline-start: 2px solid transparent; }
 .camera:not(.active, :hover, :focus-within) { --ui-danger: var(--text-muted); }
