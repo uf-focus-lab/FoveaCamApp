@@ -858,9 +858,8 @@ toggle the hardware override; the button's own explanation rides the ROW's `titl
 
 Under the scan controls stand each eye's scope and its numbers (`ScanOutcome.vue`), at every size of the
 window and in every state, but that an open drawer in a window under 800 px takes the plots' place; they dim while the
-mirrors rest. A window with room for them keeps the decoder or
-PSF of each eye there too (`full`). The drawer holds the rest: each eye's decoder choices, with their
-pictures unless `full`, and between them the dials and timing of the scans (`ScanPatternPane.vue`). Its height
+mirrors rest. The drawer holds the rest: each eye's decoder choices with their
+pictures, at every size of the window, and between them the dials and timing of the scans (`ScanPatternPane.vue`). Its height
 depends on the window alone, never on the waveform or the decoder, so that no choice moves the pictures. A
 ring view that is chosen replaces the matrix by its histogram.
 

@@ -21,8 +21,6 @@ const props = defineProps<{
   maxHz?: number | null;
   timed?: boolean;
   refused?: ScanRefusal | null;
-  /** In two rows, else three. */
-  compact?: boolean;
 }>();
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch] }>();
 const defaults = DEFAULT_ZIGZAG_PROFILE;
@@ -50,7 +48,7 @@ const timing = computed(() => {
 </script>
 
 <template>
-  <div class="controls" :class="{ compact }">
+  <div class="controls">
     <div class="parameters">
       <RangeSlider v-for="{ key, label, title, shortLabel, min, max } of timing" :key="key" editable tick-marks="both" :label="shortLabel" :aria-label="label" unit="µs"
         v-bind="refusedAttrs(refused, key, title)"
@@ -90,10 +88,6 @@ const timing = computed(() => {
 .controls { display: grid; align-content: start; gap: var(--sp-2); }
 /* One row, with or without the size of a batch. */
 .parameters { display: grid; grid-template-columns: repeat(4, minmax(0, var(--w-slider-min))); gap: var(--sp-4); }
-.compact {
-  grid-template-columns: max-content minmax(0, 1fr);
-  .parameters { grid-column: 1 / -1; }
-}
 .options { display: flex; gap: var(--sp-12); }
 .options > * { flex: none; }
 /* As wide as its longest state, the toggle at its end. */

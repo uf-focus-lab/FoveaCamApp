@@ -77,7 +77,6 @@ import SampleGridOverlay from "./SampleGridOverlay.vue";
 import ScanOutcome from "./ScanOutcome.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import ScanShape from "./ScanShape.vue";
-import ElementSize from "@lib/element-size";
 import CameraFault from "@src/components/CameraFault.vue";
 import PairMarks from "@src/components/PairMarks.vue";
 import { residualTitle } from "./residual";
@@ -166,8 +165,6 @@ function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
 }
 
 const drawer_height = ref(0);
-/** The least worth giving a decoder's picture. */
-const DECODER_MIN_PX = 64;
 const vergenceOpen = ref(false);
 const vergenceSettingsButton = useTemplateRef<InstanceType<typeof UiButton>>("vergenceButton");
 /** At the right of its button, over the pad: clear of the pictures and of both eyes' controls. */
@@ -206,6 +203,7 @@ function decoderKind(side: Eye): DecoderKind | null {
   return options.enabled ? options.kind ?? "pixels" : null;
 }
 const decoderOptions = [
+  { value: "off", label: "Off" },
   { value: "pixels", label: "Pixels" },
   { value: "checker", label: "Checker" },
 ] as const;
@@ -234,11 +232,7 @@ const frameHover = ref<Record<Eye, CheckerPoint | null>>({ L: null, R: null });
 watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
-/** What the window has left under the scans with the drawer shut: with enough the decoders stay there. */
-const stageElement = ref<HTMLElement | null>(null);
-const stage = new ElementSize(stageElement);
-const full = computed(() => stage.height >= DECODER_MIN_PX);
-const checkerPsfVisible = computed(() => (full.value || drawer_height.value > 0) && eyes.some(side => decoderKind(side) === "checker"));
+const checkerPsfVisible = computed(() => drawer_height.value > 0 && eyes.some(side => decoderKind(side) === "checker"));
 watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
   if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
@@ -797,8 +791,7 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div class="camera-row mirror-workspace" :class="{ full, open: drawer_height > 0 }" :style="{ '--drawer': drawer_height + 'px' }">
-    <div ref="stageElement" class="stage-room" aria-hidden="true" />
+  <div class="camera-row mirror-workspace" :class="{ open: drawer_height > 0 }" :style="{ '--drawer': drawer_height + 'px' }">
     <div class="cameras">
       <div class="view eye-view">
         <StreamView
@@ -1053,10 +1046,6 @@ const statusR = computed(() => ringStatus("R"));
             :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
             :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
         </div>
-        <div v-if="full" class="room decoders">
-          <DecoderPicture v-for="side in eyes" :key="pictureKey(side)" class="room-eye" v-bind="pictureOf(side)"
-            @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
-        </div>
       </div>
       <section class="pad-group right-pad" aria-label="Right mirror steering">
         <MirrorPad :short="telemetry.short.R">
@@ -1090,13 +1079,13 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </div>
   <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
-    <div class="drawer-fill drawer-page control-grid" :class="{ full, snake: eyes.some(hasZigzag) }">
+    <div class="drawer-fill drawer-page control-grid" :class="{ snake: eyes.some(hasZigzag) }">
       <template v-for="side in eyes" :key="side">
         <UiPanel v-if="!hasZigzag(side)" class="decoder-column" :aria-label="`${side} decoder`">
           <div class="decoder-choices">
             <UiRow inline :label="`${side} decoder`">
               <UiSegmented allow-empty :label="`${side} decoder`" :options="decoderOptions"
-                :model-value="decoderKind(side)" @update:model-value="setDecoder(side, $event)" />
+                :model-value="decoderKind(side) ?? 'off'" @update:model-value="setDecoder(side, $event === 'off' ? null : $event)" />
             </UiRow>
             <template v-if="decoderKind(side) === 'pixels'">
               <UiSegmented v-if="state.scan_profiles[side].scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
@@ -1114,12 +1103,12 @@ const statusR = computed(() => ringStatus("R"));
               @update:model-value="checkerCounts[side].value = $event"
               @update:armed="patchCheckerCapture(side, { armed: $event })" />
           </div>
-          <DecoderPicture v-if="!full" :key="pictureKey(side)" v-bind="pictureOf(side)"
+          <DecoderPicture :key="pictureKey(side)" v-bind="pictureOf(side)"
             @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
         </UiPanel>
         <UiPanel v-if="side === 'L'" class="pattern-section" aria-label="Scan timing">
           <div class="scan-profiles">
-            <ScanPatternPane v-for="eye in eyes" :key="eye" class="scan-profile" :compact="full"
+            <ScanPatternPane v-for="eye in eyes" :key="eye" class="scan-profile"
               :locked="state.snake_lock[eye]" :feedback="telemetry.snake_feedback[eye]"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [eye]: $event }"
               :state="profiles[eye]" :eye="eye" :refused="geometry.scan_refused[eye]" :max-hz="scanControlLimit(eye)"
@@ -1218,17 +1207,14 @@ const statusR = computed(() => ringStatus("R"));
 <style scoped lang="scss">
 // Three columns: a picture above, and below it an eye's pad or, in the middle, the actions.
 .mirror-workspace {
-  // The actions over their status line; the name of an eye, its two gains and its toggles; the four rows of its
+  // The actions over their status line; the name of an eye, its two gains and its toggle; the four rows of its
   // scan; the numbers of its flight. Its plot is as wide as half the actions, which the pads leave two
   // sliders at least.
-  --controls: calc(5 * var(--h-table-row) + 8 * var(--h-control) + 8 * var(--sp-2) + 5 * var(--sp-4));
+  --controls: calc(4 * var(--h-table-row) + 9 * var(--h-control) + 8 * var(--sp-2) + 5 * var(--sp-4));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
-  --under: 0px;
-  --left: calc(var(--free) - var(--beside) - var(--controls) - var(--under));
+  --left: calc(var(--free) - var(--beside) - var(--controls));
   --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, var(--left) / .94, (var(--left) - var(--plot)) * 4 / 3));
   --plot: calc(4 * var(--h-table-row) + var(--sp-4));
-  // The decoders under the scans give way with the picture, whose width sets theirs.
-  &.full { --under: calc(6 * var(--h-table-row)); }
   // An open drawer in a low window takes the plots' place, not the pictures'.
   @media (height < 800px) {
     &.open {
@@ -1247,13 +1233,6 @@ const statusR = computed(() => ringStatus("R"));
   flex-wrap: nowrap;
   align-items: center;
   row-gap: var(--sp-4);
-}
-.stage-room {
-  position: absolute;
-  visibility: hidden;
-  inline-size: calc((100vw - 4 * var(--sp-8)) / 3);
-  // As above, with the widest picture.
-  block-size: max(0px, var(--page-height) - var(--beside) - (100vw - 4 * var(--sp-8)) / 3 * .94 - var(--controls) - var(--h-caption));
 }
 .cameras, .workspace-controls {
   display: grid;
@@ -1366,22 +1345,18 @@ h4 { line-height: var(--h-table-row); }
 .join-profiles { z-index: 1; }
 
 .outcomes { min-block-size: calc(var(--sp-2) + 3 * var(--h-table-row)); }
-// What is left under the scans down to the handle of the drawer. It never makes the page higher.
-.decoders { block-size: max(var(--h-control), var(--left) + var(--under) - var(--tile) * .75 - max(var(--plot), var(--tile) * .19) - var(--h-caption)); overflow: clip; }
 
 // The drawer: a decoder an eye, its choices beside its picture, and the dials of the scans between them.
-// One height whatever the waveform and the decoder: two dials high, and one where the pictures are on the stage.
+// One height whatever the waveform and the decoder: two dials high.
 .drawer-page {
   block-size: calc(4 * var(--h-control) + var(--sp-4) + 2 * var(--sp-8));
-  &.full { block-size: calc(3 * var(--h-control) + var(--sp-2) + 2 * var(--sp-8)); }
 }
 .control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
 .decoder-column { flex: 1 1 0; display: flex; flex-direction: row; gap: var(--sp-8); min-inline-size: 0; }
-.decoder-choices { flex: 0 0 calc(var(--w-select) + var(--w-choice)); display: grid; align-content: start; gap: var(--sp-4); }
+.decoder-choices { flex: 0 1 var(--w-slider); display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; align-content: start; gap: var(--sp-4); }
 .signal-row { display: flex; justify-content: space-between; }
 .pattern-section { flex: none; }
 .snake { .scan-profile:not(.zigzag) { flex: none; } .decoder-column { flex: 0 0 calc(var(--w-slider) + var(--w-choice)); } .pattern-section { flex: 1 1 0; } }
-.full { .decoder-column { flex: none; } .pattern-section { flex: 1 1 0; } }
 .scan-profiles { flex: 1; display: flex; min-block-size: 0; gap: var(--sp-8); }
 .scan-profile {
   flex: 1 1 auto;
