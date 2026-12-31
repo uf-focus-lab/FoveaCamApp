@@ -59,7 +59,8 @@ const contract = contracts[appId] ? await contracts[appId]() : undefined;
 const state = structuredClone(contract?.state ?? {});
 if (connected && Object.hasOwn(state, 'serials')) state.serials = serials;
 const telemetry = structuredClone(contract?.telemetry ?? {});
-if ('ready' in telemetry) telemetry.ready = connected;
+// Manage Cameras opens without a camera too.
+if ('ready' in telemetry) telemetry.ready = connected || appId === 'manage-cameras';
 if ('cameras' in telemetry) telemetry.cameras = connected ? cameras : [];
 if ('list' in telemetry) telemetry.list = connected ? cameras : [];
 
