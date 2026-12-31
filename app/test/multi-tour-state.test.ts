@@ -18,7 +18,7 @@ describe("tour button", () => {
   it("marks a failed camera as a fault with its device error, and a stall as degraded", () => {
     const failed = { cameraFaults: ["Left camera failed: gone"], stalls: ["No exposures"] };
     expect(state({ phase: "running" }, failed).mark).toEqual({ state: "fault", title: "Left camera failed: gone · No exposures" });
-    expect(state({ phase: "running" }, { stalls: ["No exposures"] }).mark).toEqual({ state: "warning", title: "No exposures" });
+    expect(state({ phase: "running" }, { stalls: ["No exposures"] }).mark).toEqual({ state: "warning", icon: "hourglass", title: "No exposures" });
     expect(state({ phase: "running", fault: TOUR_STOPPED }).mark?.state).toBe("fault");
     expect(state({ phase: "running", fault: "Accel" }).mark?.state).toBe("fault");
     expect(state({ phase: "idle" }, { refused: "No target" }).mark).toEqual({ state: "fault", title: "No target" });

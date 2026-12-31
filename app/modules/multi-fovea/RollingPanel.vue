@@ -382,7 +382,7 @@ async function reseed() {
           <strong class="text-heading">Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
           <AutoSelectControls v-model:enabled="autoSelect" v-model:base-hz="baseHz" v-model:stereo="stereo" />
           <label class="auto-order" title="Reorder each pass for the fastest tour · off follows the list">
-            Auto reorder <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" title="Reorder each pass for the fastest tour · off follows the list" />
+            <span><span class="word">Auto </span>reorder</span> <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" title="Reorder each pass for the fastest tour · off follows the list" />
           </label>
           <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
             :hops="status.hops" :running="running" />
@@ -548,10 +548,10 @@ b { color: var(--tint); }
   .labelled :deep(.button-label) { display: none; }
 }
 @container roster (width < 700px) {
-  .target-actions { flex-wrap: wrap; align-content: center; row-gap: var(--sp-4); }
-}
-@container desk (width < 1050px) {
-  .scene { --actions: calc(2 * var(--h-control) + 3 * var(--sp-4)); }
+  .target-actions { gap: var(--sp-4); }
+  .recovery { margin-inline-start: 0; }
+  .auto-order > span { text-transform: capitalize; }
+  .auto-order .word { display: none; }
 }
 @container scene (aspect-ratio >= 4/3) {
   .stage { grid-row: 1 / -1; width: min(100%, var(--frame-height) * var(--frame-ratio) + 2 * var(--gutter)); }

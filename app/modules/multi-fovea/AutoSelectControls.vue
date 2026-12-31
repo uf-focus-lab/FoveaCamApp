@@ -16,7 +16,7 @@ const settingsId = useId();
 <template>
   <div class="auto-select">
     <label title="Detect LED spots and strips in Center Wide">
-      Auto select <UiToggle v-model="enabled" label="Auto select targets" title="Detect LED spots and strips in Center Wide" />
+      <span class="name"><span class="word">Auto </span>select</span> <UiToggle v-model="enabled" label="Auto select targets" title="Detect LED spots and strips in Center Wide" />
     </label>
     <UiButton variant="quiet" icon="sliders" title="Auto selection settings" aria-label="Auto selection settings"
       :popovertarget="settingsId" />
@@ -38,6 +38,10 @@ label { flex: 1; justify-content: space-between; gap: var(--sp-4); color: var(--
   margin: var(--sp-4) 0; padding: var(--sp-8); width: calc(var(--w-slider-min) + var(--w-choice)); color: var(--text); background: var(--bg-app);
   border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }
 .defaults label { margin-top: var(--sp-8); }
+@container roster (width < 700px) {
+  .name { text-transform: capitalize; }
+  .word { display: none; }
+}
 @container scene (aspect-ratio >= 4/3) {
   .auto-select { order: 1; width: 100%; }
 }

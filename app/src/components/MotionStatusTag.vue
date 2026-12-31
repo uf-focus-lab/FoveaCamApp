@@ -9,12 +9,12 @@ import type { StatusView } from "@lib/motion-status";
 import { STATUS_TONE } from "@src/ui/status";
 import StateGlyph from "./StateGlyph.vue";
 
-defineProps<{ status: Pick<StatusView, "state" | "text" | "title"> | null }>();
+defineProps<{ status: Pick<StatusView, "state" | "text" | "title"> & { icon?: string } | null }>();
 </script>
 
 <template>
   <span v-if="status" class="motion-status-tag" :style="{ color: STATUS_TONE[status.state] }" :title="status.title">
-    <StateGlyph :state="status.state" :title="status.title" /><span class="word">{{ status.text }}</span>
+    <StateGlyph :state="status.state" :icon="status.icon" :title="status.title" /><span class="word">{{ status.text }}</span>
   </span>
 </template>
 

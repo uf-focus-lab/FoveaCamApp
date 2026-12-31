@@ -38,7 +38,7 @@ const flown = computed(() => `Mean gap flown · largest predicted path distortio
 
 <style scoped>
 .tour-jump, label { display: flex; align-items: center; gap: var(--sp-4); }
-.tour-jump { flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+.tour-jump { gap: var(--sp-4) var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
 .jump { inline-size: var(--w-label); }
 .quality { inline-size: var(--w-number); }
 .achieved { width: 20ch; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -46,7 +46,7 @@ const flown = computed(() => `Mean gap flown · largest predicted path distortio
   .achieved { display: none; }
 }
 @container scene (aspect-ratio >= 4/3) {
-  .tour-jump { order: 2; width: 100%; }
+  .tour-jump { flex-wrap: wrap; order: 2; width: 100%; }
   label { width: 100%; justify-content: space-between; }
 }
 </style>

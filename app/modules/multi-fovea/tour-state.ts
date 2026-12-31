@@ -5,7 +5,7 @@ import { FAULT_REASON } from "@lib/motion-status";
 import { awaitsStart, TOUR_STOPPED, TOUR_WAITING } from "./planner/refusal";
 
 export type TourButton = { icon: "play" | "stop"; running?: boolean; pending?: boolean; title: string; action?: "play" | "stop" };
-export type TourMark = { state: "fault" | "warning" | "decide"; title: string };
+export type TourMark = { state: "fault" | "warning" | "decide"; title: string; /** Instead of the state's own. */ icon?: string };
 
 export type TourInputs = {
   rolling: Pick<RollingTelemetry, "phase" | "available" | "error" | "fault" | "faultDetail">;
@@ -35,9 +35,10 @@ export function tourState({ rolling, ready, refused, held, cameraFaults, stalls 
   if (phase === "idle")
     return { button: { icon: "play", title: "Start tour", action: "play" },
       mark: mark("fault", ...cameraFaults) ?? (fault && awaitsStart(fault) ? mark(fault === TOUR_WAITING ? "decide" : "fault", tourFaultTitle(fault, faultDetail)) : held ? undefined : mark(refused ? "fault" : "warning", reason)) };
+  const failed = cameraFaults.length || fault;
   return {
     button: { icon: "stop", running: true, title: phase === "starting" ? "Starting · Stop tour" : "Stop tour", action: "stop" },
-    mark: mark(cameraFaults.length || fault === TOUR_STOPPED || fault && fault in FAULT_REASON ? "fault" : "warning",
+    mark: !failed && stalls.length ? { state: "warning", icon: "hourglass", title: stalls.join(" · ") } : mark(cameraFaults.length || fault === TOUR_STOPPED || fault && fault in FAULT_REASON ? "fault" : "warning",
       ...cameraFaults, ...stalls, fault && tourFaultTitle(fault, faultDetail)),
   };
 }
