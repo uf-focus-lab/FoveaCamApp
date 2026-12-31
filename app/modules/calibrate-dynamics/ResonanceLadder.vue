@@ -164,7 +164,7 @@ svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .tick { stroke: var(--text-muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .clip { fill: var(--warn); }
 .x-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); grid-column: 2; }
-@container (width < 300px) { .inner { display: none; } }
+@container (width < 380px) { .inner { display: none; } }
 .x-axis span { position: absolute; white-space: nowrap; }
 /* The streak at the peak, one 4:3 frame the plot's height, its label to the left. */
 .thumb-labels, .thumbs { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; height: 100%; }
