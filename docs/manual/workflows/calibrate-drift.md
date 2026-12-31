@@ -12,7 +12,9 @@ Under the Left and Right previews are the live readouts:
 
 - **Derived Drift** — the offset the app currently measures for that eye (what an update would commit).
 - **Δ vs Saved** — how far that live measurement sits from the drift already saved.
-- A position pad for the mirror, which you can drag to override the servo.
+- A position pad for the mirror, which you can drag to override the servo. An empty pad says why in its corner: **no intrinsic** when the wide camera has no intrinsic calibration.
+
+The middle column has a group for each way to a correction: **Markers**, with its three save buttons and the saved values, and **Scene**, with **Measure** and **Apply**.
 
 The center column carries the currently committed values: **Saved Drift (L)** and **Saved Drift (R)**.
 
@@ -39,7 +41,7 @@ If the mirror output goes off, the mirrors stay at rest when it comes back. Pres
 
 ## Measure without markers
 
-**Measure**, below the saved values, finds the drift of both eyes from the scene itself. The mirrors look at a 5 × 5 grid of directions, the app finds each fovea image in the wide view, and one correction is solved for all of them. It also finds the **roll**: a small turn of a camera and its mirror about the view axis, which markers cannot show.
+**Measure**, under **Scene**, finds the drift of both eyes from the scene itself. The mirrors look at a 5 × 5 grid of directions, the app finds each fovea image in the wide view, and one correction is solved for all of them. It also finds the **roll**: a small turn of a camera and its mirror about the view axis, which markers cannot show.
 
 ### What to point at
 

@@ -324,6 +324,7 @@ Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts
 - Residuals lie over the wide view from each match, before the solve (gray) and after it (in the
   eye's color), all drawn at the scale of the bar in the corner; rings are rejected matches. At most
   400 are drawn.
+- The group stands under a line with the glyph of its way, as the marker group above it does; the status is in its title row.
 - The status says in words how many poses were skipped or why it ended; the code is in its tooltip.
 - Apply works only for a finished estimate without a fault.
 

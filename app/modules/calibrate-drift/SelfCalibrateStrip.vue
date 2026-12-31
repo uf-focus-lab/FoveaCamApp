@@ -3,10 +3,12 @@
   spec: docs/spec/application/calibration.md#self-calibration-strip
 -->
 <script setup lang="ts">
+import "@src/layouts/camera-row.css";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import { connectorError } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
@@ -65,9 +67,17 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 
 <template>
   <section class="self-calibrate ui-controls native-controls" aria-label="Self-calibration">
+    <div class="line status" :class="status.state">
+      <h3 class="way text-subheading" title="From what the pictures show of the scene, without markers"><UiIcon name="crosshair" :size="12" />Scene</h3>
+      <StateGlyph :state="status.state" :title="status.title" />
+      <span class="progress" title="Pose">{{ progress }}</span>
+      <span class="count" title="Matches">{{ measured.samples || "—" }}</span>
+      <span class="count" title="Matches that agree with one drift">{{ inliers }}</span>
+      <span class="words" :title="status.title">{{ status.text }}</span>
+    </div>
     <div class="strip">
       <SequenceMap class="map" :box="box" :points="points" :cols="grid.cols" :rows="grid.rows" />
-      <div class="line controls">
+      <div class="action-row">
         <!-- One button for both, so that the keyboard focus stays on it. -->
         <UiButton class="run" :variant="running ? 'running' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
           :title="running ? 'Stop and keep what was measured' : blocked ?? 'Measure the drift from the scene, without markers'"
@@ -76,13 +86,6 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
           unit="m" :min="1" :max="1000" :step="0.5" :digits="2" :empty-value="0" placeholder="—" :disabled="running" />
         <UiButton class="run" icon="check" :variant="applyBlocked ? 'default' : 'primary'" :title="applyBlocked ?? applyTitle(rows)" :disabled="!!applyBlocked"
           :pending="applying" @click="apply">Apply</UiButton>
-      </div>
-      <div class="line status" :class="status.state">
-        <StateGlyph :state="status.state" :title="status.title" />
-        <span class="progress" title="Pose">{{ progress }}</span>
-        <span class="count" title="Matches">{{ measured.samples || "—" }}</span>
-        <span class="count" title="Matches that agree with one drift">{{ inliers }}</span>
-        <span class="words" :title="status.title">{{ status.text }}</span>
       </div>
       <div class="parameters">
         <div v-for="row in rows" :key="row.key" class="parameter" :title="row.title">
@@ -106,13 +109,15 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 </template>
 
 <style scoped>
-.self-calibrate { container-type: inline-size; margin-block-start: var(--sp-2); border-block-start: 1px solid var(--border); padding-block-start: var(--sp-4); font-size: var(--fs-body); }
-.strip { display: grid; grid-template: auto auto 1fr / var(--w-choice) minmax(0, 1fr); gap: var(--sp-2) var(--sp-8); align-items: start; }
+.self-calibrate { container-type: inline-size; margin-block-start: var(--sp-2); border-block-start: 1px solid var(--border); padding-block-start: var(--sp-2); font-size: var(--fs-body); }
+.strip { display: grid; grid-template: auto 1fr / var(--w-choice) minmax(0, 1fr); gap: var(--sp-2) var(--sp-8); align-items: start; }
 .map { inline-size: 100%; grid-row: 1 / -1; }
 .parameters { display: grid; min-inline-size: 0; }
 .line { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; }
-.run { inline-size: var(--w-label); padding-inline: var(--sp-6); justify-content: start; }
-.range { flex: 0 1 var(--w-number); min-inline-size: 0; }
+.way { display: flex; align-items: center; gap: var(--sp-4); inline-size: var(--w-label); font-family: var(--font-mono); }
+.run { padding-inline: var(--sp-6); }
+.range { min-inline-size: 0; }
+.status { block-size: var(--h-row); }
 .status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; font-variant-numeric: tabular-nums; }
 .progress { inline-size: 7ch; }
 .count { inline-size: 5ch; text-align: end; color: var(--text-muted); }
@@ -145,10 +150,9 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 @container (max-width: 380px) { .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); } }
 @container (max-width: 352px) {
   .strip { grid-template-columns: var(--w-number) minmax(0, 1fr); gap: var(--sp-2) var(--sp-6); }
-  .map { grid-row: 3; }
-  .controls, .status { grid-column: 1 / -1; }
+  .map { grid-row: 2; }
+  .action-row { grid-column: 1 / -1; }
   .run { gap: var(--sp-4); }
-  .range { flex: 1 1 var(--w-number); }
   .parameter { grid-template-columns: 8ch minmax(0, 1fr) 6ch 5ch 12px; gap: var(--sp-2); }
   .unit { display: none; }
 }

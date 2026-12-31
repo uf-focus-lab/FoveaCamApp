@@ -31,6 +31,8 @@ import MarkerSliders from "@modules/calibrate-extrinsic/MarkerSliders.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
 import { NO_FIELD } from "./self-calibrate-view";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 import { driftUpdatable, noMarker } from "./drift-gate";
 import type { Point2d } from "core/Geometry";
 
@@ -79,9 +81,10 @@ const pendingWrites = usePendingWrites();
 const FALLBACK_HALF_FIELD_RAD = 0.35;
 /** Pad half extent (°): the wide camera's half field. */
 const padLim = computed(() => (telemetry.field ?? FALLBACK_HALF_FIELD_RAD) * DEG);
-/** Why the pads are off. */
 const servoPercent = computed({ get: () => Math.round(state.servoGain * 100), set: (percent: number) => { state.servoGain = percent / 100; } });
+/** Why the pads are off, and the tag that says it on them. */
 const padBlock = computed(() => waitingForCameras(telemetry) ?? (telemetry.field ? undefined : NO_FIELD));
+const padTag = computed(() => telemetry.ready ? { state: "warning" as const, text: "no intrinsic" } : { state: "pending" as const, text: "cameras" });
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
 
@@ -100,16 +103,17 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
           <MirrorPad :refused="refusalOf(telemetry.motion_status, role)" :short="null" :waiting="padBlock">
             <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"
               :color="THEME[role]" :aria-label="`${role === 'L' ? 'Left' : 'Right'} mirror angle`" @select="(p) => (override[role].value = radians(p))" />
+            <span v-if="padBlock" class="why" :class="padTag.state" :title="padBlock"><StateGlyph :state="padTag.state" :title="padBlock" />{{ padTag.text }}</span>
           </MirrorPad>
         </div>
       </template>
       <template v-else>
+        <h3 class="way text-subheading" title="From the markers in the three pictures"><UiIcon name="grid" :size="12" />Markers<PendingWrites class="pending" :count="pendingWrites" /></h3>
         <div class="action-row">
           <UiButton :disabled="!updatable.L" :title="noMarker('L', telemetry.detection) ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
           <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
           <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
-          <PendingWrites class="pending" :count="pendingWrites" />
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
@@ -133,5 +137,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 <style scoped>
 .stage { --under: calc(var(--h-control) + 2 * var(--h-row) + var(--sp-2)); }
 .pad { align-self: center; inline-size: max(var(--w-picture-min), var(--pad)); }
-.pending { position: absolute; inset: 0 var(--sp-4) 0 auto; }
+.why { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); position: absolute; inset: var(--sp-12) var(--sp-12) auto auto; margin: var(--sp-12); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
+.why.warning { color: var(--warn); }
+.way { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-row); padding-block-start: var(--sp-2); border-block-start: 1px solid var(--border); }
+.pending { margin-inline-start: auto; }
 </style>
