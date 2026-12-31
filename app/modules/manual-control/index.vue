@@ -14,6 +14,7 @@ import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import { triggerWaiting } from "@lib/trigger-sync";
 import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
@@ -24,6 +25,7 @@ import Recording from "@src/record";
 import { manualControl } from "./contract";
 import { sliceRect } from "./slice";
 import { useSetpointVolts } from "./setpoint-volts";
+import InlineSelect from "@src/components/InlineSelect.vue";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/layouts/camera-row.css";
 import "@src/ui/native-controls.css";
@@ -210,8 +212,7 @@ const captureStatus = computed<{ text: string; tone: string; title?: string }>(
             title,
           };
     }
-    const reason = telemetry.trigger_blocked ?? "waiting to engage";
-    return { text: "free-run — waiting", tone: "warn", title: reason };
+    return triggerWaiting(telemetry.trigger_blocked);
   },
 );
 const stroke = computed(
@@ -334,12 +335,13 @@ window.addEventListener("keydown", (e) => {
       </MirrorPad>
     </div>
     <div class="view">
-      <StreamView
-        class="stream"
-        :title="ROLE.C + ' (' + state.view + ')'"
-        v-bind="center"
-        :theme="THEME.C"
-      />
+      <StreamView class="stream" v-bind="center" :theme="THEME.C">
+        <template #title>
+          <InlineSelect v-model="state.view" aria-label="View">
+            <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
+          </InlineSelect>
+        </template>
+      </StreamView>
       <StreamView
         class="stream"
         :title="ROLE.C"
@@ -389,9 +391,7 @@ window.addEventListener("keydown", (e) => {
       </StreamView>
       <div class="view-row ui-controls native-controls">
         <UiRow label="Zoom" inline><UiNumberField v-model="state.zoom" label="Zoom" bounded :min="1" /></UiRow>
-        <UiRow class="view-choice" label="View" inline>
-          <UiSelect v-model="state.view" class="view-select" label="View" :options="VIEW_OPTIONS" :title="VIEW_OPTIONS.find((o) => o.value === state.view)?.title" />
-        </UiRow>
+        <UiButton class="capture" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
       </div>
     </div>
     <div class="view">
@@ -466,14 +466,11 @@ window.addEventListener("keydown", (e) => {
         <span>Capture Stack</span>
         <span>{{ state.cap_stack }}</span>
       </RangeSlider>
-      <div class="shots">
-        <UiButton :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
-        <UiButton
-          :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
-          :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
-          @click="runRaster"
-        >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
-      </div>
+      <UiButton
+        :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
+        :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
+        @click="runRaster"
+      >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
     </UiPanel>
     <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
     <UiPanel title="Capture Mode">
@@ -528,11 +525,9 @@ window.addEventListener("keydown", (e) => {
   --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + var(--sp-4) + var(--h-control) + var(--sp-12)); /* the closed drawer's handle is 12 px higher than the margin */
 }
 .view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
-.view-choice { flex: 1; }
-.view-select { flex: 1; min-inline-size: 0; }
+.capture { flex: 1; }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
-.shots { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
 .remote { inline-size: var(--w-choice); }
 .muted { color: var(--text-muted); }
 .warn { color: var(--warn); }

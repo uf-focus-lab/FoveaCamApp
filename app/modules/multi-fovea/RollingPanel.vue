@@ -74,6 +74,10 @@ const region = computed(() => frameWidth.value && frameHeight.value ? telemetry.
 const selectedId = ref<string | null>(targets.value[0]?.id ?? null);
 const selected = computed(() => targets.value.findIndex(t => t.id === selectedId.value));
 const current = computed(() => targets.value[selected.value]);
+/** The settings of the last target keep their place while none is selected. */
+const placeholder = shallowRef(targets.value[0] ?? defaultTarget());
+watch(current, (target) => { if (target) placeholder.value = target; }, { immediate: true });
+const shown = computed(() => current.value ?? placeholder.value);
 const steeringEyes = computed(() => current.value?.autoEye && current.value.eyes !== "stereo" ? "either" : current.value?.eyes);
 const drag = ref<Rect>();
 const dragAngle = computed(() => {
@@ -87,7 +91,7 @@ const steeringInput = computed(() => {
   const id = current.value.id;
   return { id, revision: status.revisions[id], angle: dragAngle.value };
 });
-const seed = computed(() => current.value?.location.kind === "track" ? current.value.location.roi : null);
+const seed = computed(() => shown.value.location.kind === "track" ? shown.value.location.roi : null);
 const tracks = computed(() => targets.value.map(({ id, location, enabled }) => {
   if (!running.value || !enabled || location.kind !== "track") return;
   const applied = status.targets.find(t => t.id === id);
@@ -414,56 +418,53 @@ async function reseed() {
             :disabled="!recovering" @click="retry" />
         </span>
         </span>
-        <template v-if="current">
-          <strong><span class="word">Target </span><b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
-          <span v-if="current.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
-          <div class="assignment-controls">
-            <UiSegmented wide label="Fovea assignment" :options="assignmentOptions" :model-value="assignment(current)"
-              @update:model-value="selectAssignment" />
-            <label class="assignment-auto" title="Let the tour choose the fovea for this target">
-              Auto <UiToggle label="Automatic mono fovea assignment" title="Let the tour choose the fovea for this target" :model-value="isAutoMono(current)"
-                :disabled="assignment(current) !== 'mono'" @update:model-value="setAutoMono(current, $event)" />
-            </label>
-          </div>
-        </template>
+        <strong><span class="word">Target </span><b :style="{ '--tint': rows[selected]?.color }">#{{ rows[selected]?.number ?? "–" }}</b></strong>
+        <span v-if="current?.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
+        <fieldset class="assignment-controls" :disabled="!current">
+          <UiSegmented wide label="Fovea assignment" :options="assignmentOptions" :model-value="current ? assignment(current) : null"
+            @update:model-value="selectAssignment" />
+          <label class="assignment-auto" title="Let the tour choose the fovea for this target">
+            Auto <UiToggle label="Automatic mono fovea assignment" title="Let the tour choose the fovea for this target" :model-value="!!current && isAutoMono(current)"
+              :disabled="!current || assignment(current) !== 'mono'" @update:model-value="current && setAutoMono(current, $event)" />
+          </label>
+        </fieldset>
       </header>
       <div class="config-scroll">
         <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
-        <fieldset v-if="current" :key="current.id" class="details">
-          <TargetModes :target="current" :can-track="!!region" :field="region" @motion="setMotion" />
-          <TargetVergence :target="current" :reason="vergence?.reason ?? undefined"
+        <fieldset :key="shown.id" class="details" :class="{ hidden: !current }" :disabled="!current">
+          <TargetModes :target="shown" :can-track="!!region" :field="region" @motion="setMotion" />
+          <TargetVergence :target="shown" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
-          <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region"
-            :refusal="status.faults[current.id]" :hop="running ? status.hops?.[current.id] : undefined" :settling="rows[selected].pending || rows[selected].steering">
+          <VisitInspector :model-value="shown" :base-hz="baseHz" rolling :field="region"
+            :refusal="status.faults[shown.id]" :hop="running ? status.hops?.[shown.id] : undefined" :settling="rows[selected]?.pending || rows[selected]?.steering">
             <template #tracking>
-              <UiSegmented v-if="current.location.kind === 'track'" wide label="Tracking kernel"
-                :options="kernels" :model-value="current.location.kernel ?? 'auto'" @update:model-value="setKernel" />
+              <UiSegmented v-if="shown.location.kind === 'track'" wide label="Tracking kernel"
+                :options="kernels" :model-value="shown.location.kernel ?? 'auto'" @update:model-value="setKernel" />
               <div v-if="seed" class="info">
                 <span>{{ seed.width }} × {{ seed.height }} px</span>
                 <span v-if="track?.ageMs != null">{{ Math.round(track.ageMs) }} ms</span>
                 <UiButton icon="crosshair" title="Center tracking patch" aria-label="Center tracking patch"
                   :disabled="!region" @click="region && place(centeredBox(region.center, seed, frame))" />
                 <UiButton v-if="running" icon="refresh" :title="reseedTitle" aria-label="Reseed track"
-                  :disabled="!track || reseeding || rows[selected].pending" @click="reseed" />
+                  :disabled="!track || reseeding || rows[selected]?.pending" @click="reseed" />
               </div>
             </template>
           </VisitInspector>
         </fieldset>
-        <div v-else class="empty">{{ targets.length ? 'No target selected' : 'No targets' }}</div>
       </div>
     </aside>
   </section>
 </template>
 
 <style scoped>
-.desk { --header: calc(var(--h-control) + var(--sp-8)); background: var(--bg-panel-alt); color: var(--text-strong); font-size: var(--fs-title);
+.desk { --header: calc(var(--h-control) + var(--sp-8)); background: var(--bg-panel-alt); color: var(--text-strong); font-size: var(--fs-body);
   height: 100%; min-height: calc(24 * var(--h-row)); display: flex; container: desk / size; }
 .scene {
   --gutter: var(--sp-8);
   --footer: var(--sp-8);
   --roster-scrollbar: var(--sp-8);
   --actions: calc(var(--h-control) + var(--sp-8));
-  --tile-width: var(--w-slider-min);
+  --tile-width: var(--w-label); /* all of a full tour in one row */
   --tile-height: calc(var(--tile-width) * 3 / 4);
   --frame-height: calc(100cqh - var(--header) - var(--footer));
   --row-width: min(100%, (var(--frame-height) - var(--actions) - var(--tile-height) - var(--roster-scrollbar)) * var(--frame-ratio) + 2 * var(--gutter));
@@ -529,14 +530,15 @@ b { color: var(--tint); }
 .hidden { visibility: hidden; }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--fs-label); }
 .assignment-controls, .assignment-auto { display: flex; align-items: center; gap: var(--sp-4); }
-.assignment-controls { margin-left: auto; font-size: var(--fs-label); }
+.assignment-controls { margin: 0 0 0 auto; border: 0; padding: 0; min-width: 0; font-size: var(--fs-label); }
 @container config (width < 380px) { .word { display: none; } }
-.config-scroll { flex: 1; overflow-y: auto; padding: var(--sp-8); }
-.config-scroll > * { max-width: 80ch; margin-inline: auto; }
+.config-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-8); display: flex; flex-direction: column; }
+/* The plots over time take what is left. */
+.config-scroll > :deep(*) { flex: none; }
+.config-scroll > :deep(.paths:has(.time)) { flex: 1 0 auto; }
 .info { color: var(--text-muted); }
 .info > :first-child { margin-right: auto; }
 .details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; gap: var(--sp-4); }
-.empty { color: var(--text-muted); text-align: center; padding: var(--sp-12); }
 .warning { color: var(--warn); }
 @container roster (width < 850px) {
   .labelled { padding-inline: 0; width: var(--h-control); flex: none; }
@@ -556,14 +558,5 @@ b { color: var(--tint); }
   .auto-order { order: 1; width: 100%; justify-content: space-between; }
   .target-actions strong { font-size: var(--fs-title); }
   .targets { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); min-height: 0; }
-}
-@media (max-width: 900px) {
-  .desk { display: block; container-type: normal; height: auto; }
-  .scene { container-type: normal; display: block; }
-  /* No narrower than the picture's header needs. */
-  .stage { width: min(100%, max(80ch, (var(--page-height, 100vh) * .55 - var(--header)) * var(--frame-ratio) + 2 * var(--gutter))); margin-inline: auto; }
-  .roster { width: 100%; }
-  .targets { max-height: calc(2 * var(--tile-height) + var(--sp-6)); }
-  .config { display: block; border: 0; border-top: 1px solid var(--border-strong); }
 }
 </style>

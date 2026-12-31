@@ -201,7 +201,7 @@ function place(point: Point2d | null) {
 @container wide (width < 700px) {
   .wide :deep(> .title > .title-text) { display: none; }
   .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
-  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
+  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); }
   .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
   /* It is in the menu. Project stays: it is the drag handle. */
   .wide :deep(> .title > .fullscreen) { display: none; }

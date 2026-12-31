@@ -36,6 +36,8 @@ const armed = defineModel<boolean>("armed", { required: true });
 <style scoped>
 .checker-capture { display: grid; gap: var(--sp-2); min-width: 0; font-size: var(--fs-label); }
 .capture-row, .arm-checker { display: flex; align-items: center; gap: var(--sp-4); }
+.capture-row { flex-wrap: wrap; }
+.capture-row > :first-child { flex: 1 1 13ch; }
 .arm-checker { flex: none; }
 .progress { font-variant-numeric: tabular-nums; }
 .hidden { visibility: hidden; }

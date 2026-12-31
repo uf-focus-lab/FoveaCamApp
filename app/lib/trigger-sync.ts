@@ -58,6 +58,20 @@ export function triggerBlockReason(p: TriggerPreconditions): string | null {
   return null;
 }
 
+const BLOCK_TEXT: Record<string, string> = {
+  "no camera triple leased": "no cameras",
+  "no controller connected": "no controller",
+  "mirror output is disabled": "output off",
+  "mirror pose input is not ready": "no mirror pose",
+  "Exposure Auto is on": "auto exposure",
+  "Left and Right exposures differ": "L ≠ R exposure",
+};
+/** What the status row says while engagement waits: the reason in a few words, whole in the tooltip. */
+export function triggerWaiting(reason: string | null): { text: string; tone: string; title: string } {
+  const text = reason === null ? "waiting" : BLOCK_TEXT[reason] ?? reason.split(/ ?[:(]/, 1)[0]!.replace("hardware ", "");
+  return { text, tone: "warn", title: `Free-run, waiting to engage${reason === null ? "" : ` · ${reason}`}` };
+}
+
 type EyeExposure = { us: number; auto: boolean };
 /** The controller calls a frame short of its pulse from 250 µs on; the rest is for the strobe's jitter. */
 export const PAIR_PULSE_TOLERANCE_US = 200;

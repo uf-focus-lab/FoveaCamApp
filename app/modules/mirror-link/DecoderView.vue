@@ -1,7 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
-import UiButton from "@src/ui/UiButton.vue";
 import type { RingReadout } from "@lib/ring-code";
 import type { DecoderCellId } from "@lib/decoder-inspection";
 import DecoderEmptyState from "./DecoderEmptyState.vue";
@@ -14,11 +13,11 @@ const props = defineProps<{
   scanning: boolean;
   frozen?: boolean;
   previewInverted: boolean;
-  sampleGridLabel?: string;
+  /** As high as its place, and its legend in the tooltip. */
+  fill?: boolean;
   selectedCell?: DecoderCellId | null;
   hoveredCell?: DecoderCellId | null;
 }>();
-const showSampleGrid = defineModel<boolean>("showSampleGrid", { default: false });
 const emit = defineEmits<{ hover: [cell: DecoderCellId | null]; inspect: [cell: DecoderCellId | null, event: MouseEvent] }>();
 const hovered = ref<DecoderCellId | null>(null);
 const click = decoderClick();
@@ -67,6 +66,7 @@ const matrixTitle = computed(() => {
   if (!hasGrid.value || !readout) return undefined;
   const minPitch = Math.min(...rows.value.map(row => row.minChipPx).filter(value => Number.isFinite(value) && value > 0));
   return [
+    props.fill && "Black 0 · white 1 · hatched excluded",
     readout.geometry?.kind === "annular" ? "Visible annular cells" : "Camera-oriented cells",
     readout.status !== "resolved" && (readout.reason || "Grid uncertain"),
     rows.value.some(row => row.clipped) && "Clipped at camera bounds",
@@ -107,7 +107,7 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
 </script>
 
 <template>
-  <div class="decoder">
+  <div class="decoder" :class="{ fill }">
     <div class="matrix" :title="matrixTitle"
       @pointerdown="click.down" @pointermove="click.move" @pointerup="click.end"
       @pointerleave="click.cancel" @pointercancel="click.cancel"
@@ -120,10 +120,8 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
       </div>
       <DecoderEmptyState v-if="!hasGrid" :reason="caption" />
     </div>
-    <div class="legend">
-      <span title="Hatched cells are excluded" :style="{ visibility: hasGrid ? 'visible' : 'hidden' }"><i class="black" /> 0 black <i class="white" /> 1 white</span>
-      <UiButton v-if="sampleGridLabel" class="sample-grid-button" icon="grid" :aria-label="sampleGridLabel"
-        :title="sampleGridLabel" :pressed="showSampleGrid" @click="showSampleGrid = !showSampleGrid" />
+    <div v-if="!fill" class="legend" title="Hatched cells are excluded" :class="{ hidden: !hasGrid }">
+      <i class="black" /> 0 black <i class="white" /> 1 white
     </div>
   </div>
 </template>
@@ -144,12 +142,11 @@ watch([grid, () => props.scanning, canvas], draw, { immediate: true, flush: "syn
 .cell-marker { position: absolute; pointer-events: none; box-shadow: inset 0 0 0 2px #ffce4b; background: #ffce4b40; }
 .preview { box-shadow: inset 0 0 0 1px #7bc5f2; background: #7bc5f230; }
 canvas { display: block; width: 100%; height: 100%; margin: 0; image-rendering: pixelated; }
-.legend {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); min-height: var(--h-control);
-  color: var(--text-muted); font-size: var(--fs-label);
-}
+.fill, .fill .matrix { block-size: 100%; }
+.fill .matrix { aspect-ratio: auto; }
+.hidden { visibility: hidden; }
+.legend { color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-control); }
 .legend i { display: inline-block; width: 8px; height: 8px; border: 1px solid #888; vertical-align: baseline; }
 .black { background: #000; }
 .white { background: #fff; margin-left: var(--sp-4); }
-.sample-grid-button { margin-left: auto; }
 </style>

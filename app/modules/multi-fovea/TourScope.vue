@@ -25,7 +25,8 @@ onMounted(() => {
 onUnmounted(() => { observer?.disconnect(); document.removeEventListener("visibilitychange", pageVisibility); });
 const limit = computed(() => scopeLimit(scope.value));
 const origin = { x: 0, y: 0 };
-const box: Box = { x: 38, y: 18, width: 332, height: 88 };
+/** The drawing's own units: it is stretched to its place. */
+const box: Box = { x: 0, y: 0, width: 332, height: 88 };
 const axes = [{ key: "x", color: "#68b8f7" }, { key: "y", color: "#efb763" }] as const;
 const plots = computed(() => mirrors.map(({ eye, color, label }) => {
   const s = scope.value;
@@ -60,71 +61,77 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
     <div class="path-tools">
       <UiButton class="disclosure" variant="quiet" :icon="showTime ? 'chevron-down' : 'chevron-right'" title="Volts over time"
         :aria-expanded="showTime" @click="showTime = !showTime">V / t</UiButton>
+      <span v-if="showTime" class="legend">
+        <span v-for="{ key, color } in axes" :key="key"><i :style="{ color }" />{{ key.toUpperCase() }}</span>
+        <i class="dashed" title="Commanded" /><i title="Modelled mirror" />
+      </span>
       <small title="Full scale · tour loop">{{ scope ? "±" + limit + " V · " + ms(scope.spanUs) + " ms" : "—" }}</small>
     </div>
-    <template v-if="showTime">
-      <svg v-for="{ eye, color, label, time } in plots" :key="eye" viewBox="0 0 384 128" role="img"
-        :aria-label="label + ' over time'" :data-eye="eye">
-        <text x="5" y="12" class="eye" :fill="color">{{ eye }}</text>
-        <text x="30" y="12" text-anchor="end">V</text>
-        <g v-for="({ key, color: axisInk }, i) in axes" :key="key" :transform="'translate(' + (40 + 35 * i) + ' 8)'">
-          <path d="M0 0h12" :stroke="axisInk" stroke-width="2" />
-          <text x="16" y="4">{{ key.toUpperCase() }}</text>
-        </g>
-        <g transform="translate(118 8)" class="key"><title>Commanded</title>
-          <rect x="-2" y="-5" width="16" height="10" fill="transparent" />
-          <path d="M0 0h12" stroke="currentColor" stroke-dasharray="2 2" /></g>
-        <g transform="translate(136 8)" class="key"><title>Modelled mirror</title>
-          <rect x="-2" y="-5" width="16" height="10" fill="transparent" />
-          <path d="M0 0h12" stroke="currentColor" stroke-width="2" /></g>
-        <rect :x="box.x" :y="box.y" :width="box.width" :height="box.height" rx="2" fill="var(--bg-canvas)" />
-        <g v-for="i in 5" :key="i">
-          <path :d="'M38 ' + (18 + (i-1)*22) + 'h332'" :stroke="i === 3 ? '#ffffff42' : '#ffffff1a'" />
-          <path :d="'M' + (38 + (i-1)*83) + ' 18v88'" stroke="#ffffff1a" />
-          <text v-if="scope && i % 2" x="32" :y="22 + (i-1)*22" text-anchor="end">{{ (3-i) * limit / 2 }}</text>
-          <text v-if="scope" :x="38 + (i-1)*83" y="121" :text-anchor="i === 5 ? 'end' : 'middle'">{{ +(scope.spanUs * (i-1) / 4000).toFixed(1) }}</text>
-        </g>
-        <text x="8" y="121">ms</text>
-        <g v-if="time">
-          <rect v-for="(w, i) in time.windows" :key="i" class="window" :class="{ focus: w.focus, failed: !w.ok }" :color="ink(w)"
-            :x="w.x" :y="box.y" :width="w.width" :height="box.height">
-            <title>{{ windowTitle(w) }}</title>
-          </rect>
-          <template v-for="axis in axes" :key="axis.key">
-            <path class="command" :d="time.command[axis.key]" :stroke="axis.color" />
-            <path class="mirror" :d="time.mirror[axis.key]" :stroke="axis.color" />
-            <template v-for="(w, i) in time.windows" :key="i">
-              <path v-if="w.intended" class="intended" :d="'M' + w.x + ' ' + w.intended[axis.key] + 'h' + w.width"
-                :stroke="axis.color" />
+    <div v-if="showTime" class="time">
+      <div v-for="{ eye, color, label, time } in plots" :key="eye" class="plot" :data-eye="eye">
+        <span class="volts"><i v-for="i in 3" :key="i">{{ scope ? (2 - i) * limit : "" }}</i></span>
+        <svg :viewBox="`0 0 ${box.width} ${box.height}`" preserveAspectRatio="none" role="img" :aria-label="label + ' over time'">
+          <g v-for="i in 5" :key="i">
+            <path :d="`M0 ${(i - 1) * box.height / 4}h${box.width}`" :stroke="i === 3 ? '#ffffff42' : '#ffffff1a'" />
+            <path :d="`M${(i - 1) * box.width / 4} 0v${box.height}`" stroke="#ffffff1a" />
+          </g>
+          <g v-if="time">
+            <rect v-for="(w, i) in time.windows" :key="i" class="window" :class="{ focus: w.focus, failed: !w.ok }" :color="ink(w)"
+              :x="w.x" :y="box.y" :width="w.width" :height="box.height">
+              <title>{{ windowTitle(w) }}</title>
+            </rect>
+            <template v-for="axis in axes" :key="axis.key">
+              <path class="command" :d="time.command[axis.key]" :stroke="axis.color" />
+              <path class="mirror" :d="time.mirror[axis.key]" :stroke="axis.color" />
+              <template v-for="(w, i) in time.windows" :key="i">
+                <path v-if="w.intended" class="intended" :d="'M' + w.x + ' ' + w.intended[axis.key] + 'h' + w.width"
+                  :stroke="axis.color" />
+              </template>
             </template>
-          </template>
-        </g>
-      </svg>
-    </template>
+          </g>
+        </svg>
+        <b :style="{ color }">{{ eye }}</b>
+      </div>
+      <div class="plot-row"><span class="volts" /><div class="ticks"><span v-for="i in 5" :key="i">{{ scope ? +(scope.spanUs * (i - 1) / 4000).toFixed(1) : "" }}{{ i === 5 ? " ms" : "" }}</span></div></div>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.paths { border-bottom: 1px solid var(--border-strong); padding-top: var(--sp-4); }
+.paths { display: flex; flex-direction: column; border-bottom: 1px solid var(--border-strong); padding-top: var(--sp-4); }
 .pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .pad { position: relative; }
-b { position: absolute; top: var(--sp-4); left: var(--sp-4); z-index: 1; }
-b, .eye { font: 600 var(--fs-body) var(--font-mono); }
-svg[data-eye] { display: block; width: 100%; font: var(--fs-label) var(--font-mono); fill: var(--text-muted); color: var(--text-muted); }
+b { position: absolute; z-index: 1; font: 600 var(--fs-body) var(--font-mono); pointer-events: none; }
+/* Inside the corner of the pad, whose reading lanes are a table row high. */
+.pad > b { inset: calc(var(--h-table-row) + var(--sp-6)) auto auto calc(var(--h-table-row) + var(--sp-6)); }
+.plot > b { inset-inline-end: var(--sp-4); }
+/* Both share one axis of time, and the height that the panel has left. */
+.time { flex: 1 1 calc(4 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-2);
+  color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; }
+.plot, .plot-row { display: flex; gap: var(--sp-4); }
+.plot { position: relative; flex: 1 1 0; min-height: 0; }
+.plot svg { flex: 1; min-width: 0; height: 100%; background: var(--bg-canvas); }
+.volts, .ticks { display: flex; justify-content: space-between; }
+.volts { flex: none; flex-direction: column; width: 4ch; text-align: end; line-height: 1; }
+.volts i { font-style: normal; }
+.ticks { flex: 1; min-height: var(--h-table-row); }
 path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .command { stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
 .pad .mirror { opacity: .65; }
 .exposure path { stroke-width: 3.5; opacity: .55; }
 .exposure.focus path { opacity: 1; }
-.window { fill: currentColor; fill-opacity: .1; stroke: currentColor; stroke-opacity: .35; stroke-width: .8; }
+.window { fill: currentColor; fill-opacity: .1; stroke: currentColor; stroke-opacity: .35; stroke-width: .8; vector-effect: non-scaling-stroke; }
 .window.focus { fill-opacity: .24; stroke-opacity: 1; }
 .window.failed { fill-opacity: .2; stroke-opacity: 1; stroke-dasharray: 3 2; }
 .exposure.failed path { opacity: 1; stroke-dasharray: .5 5; }
 .intended { stroke-width: 2.5; stroke-linecap: butt; opacity: .9; }
 .pad :deep(.pos-marker) { display: none; }
 .blank .pad :deep(.pos-rail) { visibility: hidden; }
-.path-tools { display: flex; align-items: center; gap: var(--sp-6); }
-.path-tools { justify-content: space-between; min-height: var(--h-control); }
+.path-tools { flex: none; display: flex; align-items: center; gap: var(--sp-12); min-height: var(--h-control); }
 .disclosure { padding: 0 var(--sp-2); font-size: var(--fs-label); font-weight: 600; color: var(--text-strong); }
-small { color: var(--text-muted); font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
+.legend { display: flex; align-items: center; gap: var(--sp-8); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
+.legend > span { display: flex; align-items: center; gap: var(--sp-4); }
+.legend i { width: 12px; border-block-start: 2px solid currentColor; }
+.legend .dashed { border-block-start: 1px dashed currentColor; }
+small { margin-inline-start: auto; color: var(--text-muted); font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
 </style>

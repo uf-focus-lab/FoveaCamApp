@@ -25,6 +25,7 @@ import {
   triggerBlockReason,
   triggerFaultBlocked,
   triggerFaultMessage,
+  triggerWaiting,
   TriggerFaultDetector,
   TriggerRateWindow,
   TriggerSpanSampler,
@@ -303,4 +304,10 @@ it("one pulse times a pair that is set by hand to one exposure, within what the 
   expect(pairExposureReason(eye(8000), eye(8190))).toBeNull();
   expect(pairExposureReason(eye(8000), eye(8260))).toBe("Left and Right exposures differ");
   expect(pairExposureReason(eye(8000), eye(8000, true))).toBe("Exposure Auto is on");
+});
+
+it("the status row gives the reason in a few words and all of it in the title", () => {
+  expect(triggerWaiting("Left and Right exposures differ")).toMatchObject({ text: "L ≠ R exposure", tone: "warn", title: "Free-run, waiting to engage · Left and Right exposures differ" });
+  expect(triggerWaiting("engage failed: the camera answered nothing").text).toBe("engage failed");
+  expect(triggerWaiting(null).text).toBe("waiting");
 });

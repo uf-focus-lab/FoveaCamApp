@@ -180,8 +180,8 @@ compact:
   measurement is still maturing.
 - **≈ 12.5 Hz · pulse 5.0 ms** — engaged, showing the live trigger rate and
   pulse width (hover for the frame/reject/timeout counters).
-- **free-run — waiting** — not yet engaged: the cameras are still
-  free-running; hover for the reason, or open the error tray for the detail.
+- **a reason**, such as *L ≠ R exposure* or *output off* — not yet engaged: the
+  cameras are still free-running; hover for the whole of it.
 
 Flipping the selector before the controller connects — or a controller detach
 mid-session — needs no re-toggle; the mode engages (or re-engages) by itself

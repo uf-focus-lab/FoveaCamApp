@@ -36,6 +36,9 @@ function setParameter(key: keyof VergenceSettings, value: number) {
     <div class="bar">
       <UiButton class="disclosure" variant="quiet" :icon="expanded ? 'chevron-down' : 'chevron-right'"
         :aria-expanded="expanded" :aria-controls="bodyId" @click="expanded = !expanded">Vergence</UiButton>
+      <span class="status" :class="{ hidden: !target.enabled || !target.autoVergence }" :title="reason">
+        {{ status }}<template v-if="distanceMm != null"> · {{ (distanceMm / 1000).toFixed(2) }} m</template>
+      </span>
       <label>Auto
         <UiToggle label="Auto vergence" :model-value="!!target.autoVergence" :disabled="!!autoBlocked && !target.autoVergence"
           :title="!target.autoVergence && autoBlocked || 'Auto vergence'" @update:model-value="target.autoVergence = $event" />
@@ -54,10 +57,6 @@ function setParameter(key: keyof VergenceSettings, value: number) {
         <UiNumberField :class="{ hidden: target.distanceMm === null }" :model-value="target.distanceMm ?? FINITE_DISTANCE_MM" label="Distance"
           :min="1" :max="1000000" :digits="0" :step="100" unit="mm" :disabled="manualDisabled || target.distanceMm === null"
           @update:model-value="target.distanceMm = $event" />
-      </div>
-      <div class="row status" :class="{ hidden: !target.enabled || !target.autoVergence }" :title="reason">
-        <span>{{ status }}&nbsp;</span>
-        <span v-if="distanceMm != null">{{ (distanceMm / 1000).toFixed(2) }} m</span>
       </div>
     </div>
     <div :id="settingsId" class="parameters" popover="auto" role="group" aria-label="Auto vergence settings">
@@ -81,7 +80,7 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 .row > :first-child { margin-right: auto; }
 .row :deep(.number) { width: var(--w-select); }
 .distance > span { color: var(--text-muted); font-size: var(--fs-title); }
-.status { color: var(--text-muted); }
+.status { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Beside the column, where it covers no other row of it; over it where the column takes the whole width. */
 .parameters { position: fixed; inset: auto; position-anchor: --vergence; position-area: left span-bottom;
   position-try-fallbacks: flip-block, bottom span-left, top span-left;

@@ -166,19 +166,19 @@ function toggleLink() {
           </UiButton>
           <b v-if="tile && target" :style="{ color: target.color }">#{{ target.number }}</b>
         </div>
-        <div v-if="definition" class="settings">
-          <VisitSlider caption="Exposure" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
+        <div class="settings">
+          <VisitSlider caption="Exposure" :empty="!definition" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
             :title="program?.kind !== 'object' ? 'Set by the scan window' : linked ? 'Both eyes share one exposure' : eye + ' exposure'"
             :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
             :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
             :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
-          <VisitSlider caption="Gain" :label="eye + ' gain'"
+          <VisitSlider caption="Gain" :empty="!definition" :label="eye + ' gain'"
             title="Every target uses the lowest active physical gain for this eye. The remaining gain is applied to the preview."
             :disabled="!enabled || !gains || cameraSetting(eye).autoGain || gainBounds(eye).min >= gainBounds(eye).max"
             :model-value="cameraSetting(eye).gainDb" :min="gainBounds(eye).min"
             :max="Math.max(gainBounds(eye).min + 0.1, gainBounds(eye).max)"
             :digits="1" :step="0.5" unit="dB" @update:model-value="setGain(eye, { gainDb: $event })" />
-          <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
+          <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!definition || !enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
             :aria-label="eye + ' auto gain'" title="Adjusts digital gain from this eye’s recent preview. Physical gain uses the camera minimum."
             @click="setGain(eye, { autoGain: !cameraSetting(eye).autoGain })">
             Auto gain
@@ -186,9 +186,9 @@ function toggleLink() {
         </div>
       </div>
     </div>
-    <div v-if="definition" class="link">
-      <UiButton :pressed="linked" :icon="linked ? 'link' : 'unlink'" :disabled="!definition.enabled"
-        :title="!definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
+    <div class="link">
+      <UiButton :pressed="linked" :icon="linked ? 'link' : 'unlink'" :disabled="!definition?.enabled"
+        :title="!definition ? 'No target selected' : !definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
         aria-label="Link fovea camera settings" @click="toggleLink" />
     </div>
   </section>
@@ -212,7 +212,7 @@ function toggleLink() {
 </template>
 
 <style scoped>
-.monitor { padding-bottom: var(--sp-4); }
+.monitor { position: relative; padding-bottom: var(--sp-4); }
 .feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: var(--radius); }
 .feed :deep(.container) { position: absolute; inset: 0; z-index: 0; margin: 0 !important; }
@@ -227,7 +227,9 @@ function toggleLink() {
 .settings { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); }
 .settings > button { justify-self: start; font-size: var(--fs-label); }
 [data-eye="R"] .settings > button { justify-self: end; }
-.link { display: flex; align-items: center; justify-content: center; gap: var(--sp-6); margin-top: var(--sp-2); }
+/* Between the auto gains, on their row. */
+.link { position: absolute; inset: auto 0 var(--sp-4); display: flex; justify-content: center; pointer-events: none; }
+.link > * { pointer-events: auto; }
 .rates { display: flex; gap: var(--sp-12); align-items: center; min-height: var(--h-control); font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
 .rates b { color: var(--text-strong); font-weight: 600; }

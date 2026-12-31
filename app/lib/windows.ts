@@ -74,6 +74,8 @@ export interface AppMeta {
   /** This app owns a `debug`-class sub-window (Debugger.vue) — AppWindow shows
    *  a title-bar toggle for it. Value = the tooltip label for the toggle. */
   debugWindow?: string;
+  /** The smallest window that shows all of it, where that is larger than the class's minimum. */
+  smallest?: { minWidth: number; minHeight: number };
   /** Entire app-owned preference namespaces, including any legacy roots or prefixes. */
   preferences?: {
     storeNamespaces?: readonly (readonly string[])[];
@@ -95,6 +97,7 @@ export const APP_REGISTRY = {
     title: "Tracking - Multi",
     session: "multi-fovea",
     group: "application",
+    smallest: { minWidth: 1000, minHeight: 720 },
   },
   "manual-control": {
     title: "Manual Control",
@@ -106,6 +109,7 @@ export const APP_REGISTRY = {
     title: "MirrorLink",
     session: "mirror-link",
     group: "application",
+    smallest: { minWidth: 1100, minHeight: 720 },
     preferences: { storeNamespaces: [["mirror-link"]] },
   },
   "single-capture": {

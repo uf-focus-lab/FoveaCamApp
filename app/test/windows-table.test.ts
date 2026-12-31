@@ -92,6 +92,16 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
+  it("opens every app no smaller than its smallest window", () => {
+    const { width, height, minWidth, minHeight } = WINDOWS.app.bounds;
+    for (const { smallest } of APPS) if (smallest) {
+      expect(smallest.minWidth).toBeGreaterThanOrEqual(minWidth!);
+      expect(smallest.minHeight).toBeGreaterThanOrEqual(minHeight!);
+      expect(smallest.minWidth).toBeLessThanOrEqual(width);
+      expect(smallest.minHeight).toBeLessThanOrEqual(height);
+    }
+  });
+
   it("gives every non-app class a static entry; app derives per id", () => {
     for (const cls of CLASSES) {
       if (cls === "app") expect(WINDOWS[cls].entry).toBeUndefined();

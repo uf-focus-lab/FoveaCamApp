@@ -389,7 +389,7 @@ is off.
 
 `trigger_blocked` publishes on TRANSITIONS only (the retry tick re-evaluates every
 interval; the UI needs edges, not spam): the drawer shows the warn-tinted mode selector
-and a compact "free-run — waiting" status with the reason as its title. Only an engage
+and the reason in a few words as its status (`triggerWaiting`), whole in the title. Only an engage
 that fails, and a refused or missed exposure, also go to the title-bar error tray, as
 warnings (`report("trigger-sync", reason, "warning")`). Tray warnings coalesce BY SCOPE (one "trigger-sync" row tracking the latest
 reason) — a flapping precondition or a varying engage-failure message must never flood
