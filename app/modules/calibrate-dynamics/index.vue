@@ -22,6 +22,7 @@ import ResponseFigures from "./ResponseFigures.vue";
 import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
+import RecordResponse from "./RecordResponse.vue";
 import { calibrateDynamics, cutText, type Record2 } from "./contract";
 import { unresolvedAxes, type AxisChoice, type RecordsSlot } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
@@ -333,7 +334,7 @@ function exportDraft() {
       </div>
       <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
-      <div class="stage" :class="{ sim }">
+      <div class="stage" :class="{ sim, aim: viewing === 'aim' }" :style="{ '--pictures': eyes.length + 1 }">
         <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" :frozen="!!telemetry.cut" />
         <PatternPicture v-else-if="viewing === 'pattern'" :session="session" :picture="telemetry.pattern" :eyes="eyes"
           :hz="shown.hz" :duty-pct="shown.dutyPct" />
@@ -366,6 +367,7 @@ function exportDraft() {
         <UiButton icon="file-export" class="export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           aria-label="Export" @click="exportDraft" />
       </footer>
+      <RecordResponse v-if="viewing === 'aim'" class="response" :stored="telemetry.stored" />
     </main>
   </section>
 </template>
@@ -375,7 +377,7 @@ function exportDraft() {
 .offline { flex: 1; min-height: 0; overflow: auto; }
 .modes, .actions { display: flex; align-items: center; gap: var(--sp-6); }
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); inline-size: var(--w-short); margin-left: auto; }
-.modes { gap: var(--sp-12); font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-12); border-bottom: 1px solid var(--border-strong); }
+.modes { gap: var(--sp-12); font-size: var(--fs-body); flex-wrap: wrap; padding: var(--sp-6) var(--sp-8); border-bottom: 1px solid var(--border-strong); }
 .live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-6); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
@@ -384,7 +386,7 @@ function exportDraft() {
 .controls { gap: var(--sp-12); flex-wrap: wrap; }
 .switches { display: flex; gap: var(--sp-8); }
 .field { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; color: var(--text-muted); }
-.amount { inline-size: var(--ui-number-width); }
+.amount { inline-size: var(--ui-number-width); font-size: var(--fs-body); color: var(--text-strong); }
 .actions { flex: none; margin-inline-start: auto; }
 .command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font: var(--fs-label) var(--font-mono);
   font-variant-numeric: tabular-nums; }
@@ -406,6 +408,9 @@ footer > :first-child { flex: 1; min-inline-size: 0; }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin-inline: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
+/* As high as its pictures; what they leave shows the records' response. */
+.stage.aim { flex: 10000 1 0; max-block-size: calc((100vw - 2 * var(--sp-8) - (var(--pictures) - 1) * var(--sp-8)) / var(--pictures) * 3 / 4 + var(--h-caption) + var(--sp-6) + 2 * var(--sp-4) + 2px); }
+.response { flex: 1 1 0; min-block-size: 0; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
 .scan-column { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-8); min-height: 0; overflow: hidden; }

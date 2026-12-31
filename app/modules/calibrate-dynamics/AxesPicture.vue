@@ -96,9 +96,7 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
 <style scoped>
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
 .axes { --beside: calc(var(--h-caption) + 2 * var(--sp-6) + var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
-  display: grid; justify-content: start; align-content: start; gap: var(--sp-12); }
-figure + figure { position: relative; }
-figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
+  display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .n1 { grid-template-columns: minmax(0, var(--picture)); }
 .n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
