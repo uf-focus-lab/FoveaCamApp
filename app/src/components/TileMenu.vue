@@ -24,11 +24,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 
+/** Its rows' labels and sliders at their least (`--w-label`, `--w-slider-min`). */
+const NARROWEST = 240;
 /** No wider than its tile where that is enough, so that it stays off the picture beside the pad. */
 const width = { "--tile-width": `${props.tile.clientWidth}px` };
 /** Off the other pictures, and off the actions: the primary ones, and what a page marks `data-keep-clear`. */
 const place = (panel: Size, viewport: Size) => placeByTile(props.tile.getBoundingClientRect(),
-  Array.from(document.querySelectorAll(".frame-view, .ui-button--primary, [data-keep-clear]"), (picture) => picture.getBoundingClientRect()), panel, viewport);
+  Array.from(document.querySelectorAll(".frame-view, .ui-button--primary, [data-keep-clear]"), (picture) => picture.getBoundingClientRect()), panel, viewport, NARROWEST);
 
 const cameraRows = inject(CAMERA_ROWS, null);
 const body = useTemplateRef<HTMLElement>("body");
@@ -93,7 +95,7 @@ function run(action: { run(): void }) {
 </template>
 
 <style scoped>
-.tile-menu { --w-slider: 100%; inline-size: calc(clamp(var(--w-label) + var(--w-slider-min), var(--tile-width), var(--w-slider-min) + var(--w-choice)) - 2 * var(--sp-8)); font-size: var(--fs-body); }
+.tile-menu { --w-slider: 100%; max-inline-size: 100%; inline-size: calc(clamp(var(--w-label) + var(--w-slider-min), var(--tile-width), var(--w-slider-min) + var(--w-choice)) - 2 * var(--sp-8)); font-size: var(--fs-body); }
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }

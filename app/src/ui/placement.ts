@@ -25,8 +25,9 @@ const REACH = 48;
 
 /** Under or beside its own `tile`: start-aligned under it where that covers nothing. It never
  *  covers another of the `kept` (pictures, actions) where a place without them exists; only then the least of
- *  its own picture, which for a low window is the lower edge. Always inside the viewport. */
-export function placeByTile(tile: Box, kept: readonly Box[], panel: Size, viewport: Size, gap = 4, margin = 4): { left: number; top: number } {
+ *  its own picture, which for a low window is the lower edge. Before that it takes its `narrowest` width where
+ *  that stands on free ground. Always inside the viewport. */
+export function placeByTile(tile: Box, kept: readonly Box[], panel: Size, viewport: Size, narrowest = panel.width, gap = 4, margin = 4): { left: number; top: number; width?: number } {
   const others = kept.filter((box) => box.left !== tile.left || box.top !== tile.top || box.right !== tile.right || box.bottom !== tile.bottom);
   const within = (at: number, size: number, room: number) => Math.max(margin, Math.min(at, room - size - margin));
   const lefts = [tile.left, tile.right - panel.width, tile.left - gap - panel.width, tile.right + gap,
@@ -40,5 +41,8 @@ export function placeByTile(tile: Box, kept: readonly Box[], panel: Size, viewpo
     const foreign = others.reduce((sum, other) => sum + area(box, other), 0), own = depth(box, tile);
     if (foreign < least[0]! || foreign === least[0] && own < least[1]!) { best = { left, top }; least = [foreign, own]; }
   }
-  return best;
+  if (least[0]! + least[1]! === 0 || narrowest >= panel.width) return best;
+  const narrow = placeByTile(tile, kept, { width: narrowest, height: panel.height }, viewport, narrowest, gap, margin);
+  const box = { ...narrow, right: narrow.left + narrowest, bottom: narrow.top + panel.height };
+  return kept.some((other) => area(box, other) > 0) || area(box, tile) > 0 ? best : { ...narrow, width: narrowest };
 }

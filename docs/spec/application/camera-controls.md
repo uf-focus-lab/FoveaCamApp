@@ -85,6 +85,7 @@ an app window provides them (`CAMERA_ROWS`), so a projection or a recording has 
 A right click on the tile and the button in its caption open it in one place: under the picture, at its
 left edge, over the pad or the controls. It always stands by its own tile, under it or beside it, and never
 covers another picture, a primary button or what a page marks `data-keep-clear` (MirrorLink's Start and Stop);
+free ground comes before its own picture, also where only its least width (240) fits there;
 where no such place is free it covers the least of its own picture, in a low window the lower edge
 (`placeByTile`). Its header names the camera that its rows set, with the
 view where the tile shows a part or a mix, and the tile keeps its outline while its menu is open. It lists:

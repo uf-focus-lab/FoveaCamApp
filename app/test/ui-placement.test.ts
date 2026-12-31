@@ -56,6 +56,11 @@ describe("the menu of a tile", () => {
     expect(placeByTile(tiles[1]!, [...tiles, actions], menu, viewport)).toEqual({ left: 66, top: 316 });
   });
 
+  it("takes its least width where that fits the free ground beside a tall picture", () => {
+    const tile = box(8, 40, 836, 647), at = placeByTile(tile, [tile], { width: 272, height: 162 }, viewport, 240);
+    expect(at).toEqual({ left: 848, top: 554, width: 240 });
+  });
+
   it("covers its own picture before an action", () => {
     const tile = box(0, 0, 400, 300), action = box(0, 304, 400, 22);
     const at = placeByTile(tile, [tile, action], menu, { width: 400, height: 330 });

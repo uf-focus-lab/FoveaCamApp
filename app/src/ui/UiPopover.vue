@@ -6,7 +6,7 @@ const props = defineProps<{
   anchor: HTMLElement | null | undefined;
   label: string;
   /** Where it stands in the window, instead of below the anchor. */
-  placed?: (panel: Size, viewport: Size) => { left: number; top: number };
+  placed?: (panel: Size, viewport: Size) => { left: number; top: number; width?: number };
 }>();
 const open = defineModel<boolean>("open", { default: false });
 const panel = useTemplateRef<HTMLElement>("panel");
@@ -21,10 +21,11 @@ watch(() => [props.anchor, panel.value] as const, ([anchor, el]) => {
 function place() {
   const el = panel.value, from = props.anchor?.getBoundingClientRect();
   if (!el || !(props.placed || from)) return;
+  el.style.width = "";
   const size = { width: el.offsetWidth, height: el.offsetHeight };
   const viewport = { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
-  const { left, top } = props.placed?.(size, viewport) ?? placeBelow(from!, size, viewport);
-  Object.assign(el.style, { left: `${left}px`, top: `${top}px` });
+  const { left, top, width }: { left: number; top: number; width?: number } = props.placed?.(size, viewport) ?? placeBelow(from!, size, viewport);
+  Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: width ? `${width}px` : "" });
 }
 
 watch(open, async (value) => {
