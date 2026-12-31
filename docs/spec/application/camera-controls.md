@@ -14,7 +14,7 @@ until asked. It takes no camera lease: it reaches a camera only while the app ho
 
 | Command | Answer |
 |---|---|
-| `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `autoBlocked` (why Auto cannot be switched on), `holder`; also `synced` and the pixel `format`; null for a value with no row here, and for a camera that is not open |
+| `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `timedBy` (what is timed by it now), `holder`; also `synced` and the pixel `format`; null for a value with no row here, and for a camera that is not open |
 | `setCameraValue({ serial, key, value?, auto? })` | writes the running camera, saves it, answers as above; refused while the app sets the value |
 | `setFoveaSync({ on })` | saves the setting; writes no camera |
 
@@ -25,13 +25,22 @@ pending edits before it copies; Reset Config drops those of its camera.
 
 ### Under trigger sync {#trigger-sync}
 
+One pulse times both foveas, so meanwhile their exposure is one value, set by hand.
+
 While trigger sync is engaged it is the one that changes the exposure of its two cameras (`followExposure`):
 it stops the repeating exposure, writes the cameras, and asks once for exposures with the pulse that fits.
-The command answers two periods later, when the edit has settled, so of a drag only the newest value
+The command answers two periods later (of the longer, old or new), when the edit has settled, so of a drag only the newest value
 follows. A gain edit, and the save of an exposure, restart nothing: the request is the same. Failures
 while an edit settles are not counted, and none is a wiring fault before ten periods without a good
-exposure since (`isSilent`, MirrorLink's rule too). Auto and Auto once cannot be switched on: the pulse
-is as long as the exposure, so it must be a set one. Auto that was on can be switched off.
+exposure since (`isSilent`, MirrorLink's rule too). Auto and Auto once cannot be switched on.
+
+- An edit sets both foveas whatever `fovea_sync` says, which stays as saved and still decides for the
+  gain; the menu shows the exposure as linked beside the button.
+- If one camera refuses, the other gets its exposure back (`writeOneExposure`) and the pulse stays; the glyph
+  names the camera.
+- Over a pair more than 200 µs apart (the controller calls a frame short from 250 µs on), or with Auto on, trigger sync
+  does not begin, and one that finds itself so ends: "Left and Right exposures differ" or "Exposure Auto
+  is on" (`pairExposureReason`), in the tray once and in the capture status. It begins once that is mended.
 
 ### Both foveas {#sync}
 

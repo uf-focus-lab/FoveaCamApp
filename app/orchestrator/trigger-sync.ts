@@ -7,6 +7,7 @@ import {
   firstErrorLine,
   frameRequestFromBudget,
   isSilent,
+  pairExposureReason,
   triggerBlockReason,
   triggerFaultBlocked,
   triggerFaultMessage,
@@ -17,7 +18,7 @@ import {
 } from "@lib/trigger-sync";
 import type { CalibratedTriple } from "./calibration.js";
 import { cameraConfigPath } from "./camera.js";
-import { followExposure, type ExposureChange } from "./camera-settings.js";
+import { followExposure, type ExposureFollower } from "./camera-settings.js";
 import {
   armTrigger,
   disarmTrigger,
@@ -32,7 +33,7 @@ import { subscribe } from "./store-hub.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const eyes = ["L", "R"] as const;
-/** An edit has settled this many periods after the new pulse is asked for: the frame under way
+/** An edit has settled this many of the longer period, old or new, after the new pulse is asked for: the frame under way
  *  and the next one may still have the old exposure. */
 const SETTLE_PERIODS = 2;
 const DETACHED = "controller or camera pair detached";
@@ -50,6 +51,16 @@ interface TriggerSyncOptions {
   intent(): boolean;
   now(): number;
   publish(patch: { trigger?: TriggerTelemetry | null; trigger_blocked?: string | null }): void;
+}
+
+function pairReason({ leases }: CalibratedTriple): string | null {
+  const eye = ({ camera }: CalibratedTriple["leases"]["L"]) =>
+    ({ us: camera.exposure, auto: !!camera.exposure_auto_available && camera.exposure_auto !== "Off" });
+  try {
+    return pairExposureReason(eye(leases.L), eye(leases.R));
+  } catch {
+    return null; // the budget and the fault gate tell of a camera that does not answer
+  }
 }
 
 function budgetFor(triple: CalibratedTriple): PairTriggerBudget {
@@ -139,20 +150,25 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     const held = live;
     if (!held || held.generation !== generation) return write();
     held.settledNs = null;
-    held.stopExposures();
+    const before = held.budget.minIntervalMs;
     try {
+      held.stopExposures();
       return write();
     } finally {
-      held.budget = budgetFor(held.triple);
-      held.stopExposures = opts.expose(frameRequestFromBudget(held.budget, held.triple.settleTimeUs));
-      await sleep(SETTLE_PERIODS * held.budget.minIntervalMs);
-      held.settledNs = nowNs();
-      if (live === held) fault.reset();
+      const reason = pairReason(held.triple);
+      if (reason) refuse(reason, true);
+      else {
+        held.budget = budgetFor(held.triple);
+        held.stopExposures = opts.expose(frameRequestFromBudget(held.budget, held.triple.settleTimeUs));
+        await sleep(SETTLE_PERIODS * Math.max(before, held.budget.minIntervalMs));
+        held.settledNs = nowNs();
+        if (live === held) fault.reset();
+      }
     }
   }
-  const change: ExposureChange = (write) => inTurn(() => retime(write));
+  const follower: ExposureFollower = { name: "Trigger sync", change: (write) => inTurn(() => retime(write)) };
 
-  /** A saved setting may have changed the timing; an edit through `change` has set the pulse already. */
+  /** A saved setting may have changed the timing; an edit through the follower has set the pulse already. */
   const refresh = () => void inTurn(async () => {
     if (live && JSON.stringify(budgetFor(live.triple)) !== JSON.stringify(live.budget)) await retime(() => {});
   }).catch(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
@@ -161,6 +177,13 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     if (reason === blocked) return;
     blocked = reason;
     opts.publish({ trigger_blocked: reason });
+  }
+
+  /** One pulse does not fit the pair: told once, and tried again until the operator has mended it. */
+  function refuse(reason: string, engaged = false): void {
+    if (reason !== blocked) report("trigger-sync", `Trigger sync is off: ${reason}`, "error");
+    if (engaged) void stop(reason);
+    publishBlocked(reason);
   }
 
   function publishTelemetry(): void {
@@ -203,6 +226,8 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     const reason = triggerBlockReason({ tripleLeased: triple !== null, controller, poseReady: opts.poseReady() });
     if (!triple || !controller || reason) return publishBlocked(reason);
     if (!motion) return publishBlocked("no motion lease");
+    const unfit = pairReason(triple);
+    if (unfit) return refuse(unfit);
     const attempt = generation;
     let budget: PairTriggerBudget;
     const meta: Record<string, unknown> = { settleUs: triple.settleTimeUs };
@@ -225,7 +250,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     }
     if (attempt !== generation || !active || !opts.intent() ||
         triple !== opts.triple() || controller !== opts.controller() || motion !== opts.motion() ||
-        !controller.connected || !controller.enabled || !opts.poseReady()) {
+        !controller.connected || !controller.enabled || !opts.poseReady() || pairReason(triple)) {
       await restore(triple);
       return;
     }
@@ -279,7 +304,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       stopExposures: () => {},
       frames: 0, rejects: 0, timeouts: 0,
       generation: attempt, seenNs: nowNs(), settledNs: 0n,
-      unsubs: [onExposure, onFault, followExposure(eyes.map(eye => triple.leases[eye].camera.serial), change), ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
+      unsubs: [onExposure, onFault, followExposure(eyes.map(eye => triple.leases[eye].camera.serial), follower), ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
     };
     live.stopExposures = opts.expose(frameRequestFromBudget(budget, triple.settleTimeUs));
     publishBlocked(null);

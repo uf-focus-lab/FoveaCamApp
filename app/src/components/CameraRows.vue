@@ -4,7 +4,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, shallowRef } from "vue";
 import { useSession } from "@lib/orchestrator/client";
-import { cameras, type CameraValueKey, type CameraValues } from "@lib/orchestrator/camera-contract";
+import { cameras, type CameraValue, type CameraValueKey, type CameraValues } from "@lib/orchestrator/camera-contract";
 import type { AutoMode } from "@lib/camera-config";
 import { errorLine } from "@lib/util/errors";
 import { newestInTurn, useLocalEcho } from "@src/composables/liveInput";
@@ -70,7 +70,7 @@ function row(key: CameraValueKey, label: string, units: string, digits: number, 
     const text = (value: number) => `${(value / perUnit).toFixed(digits)} ${units}`, other = now?.other;
     return {
       key, label, now, step, manual,
-      difference: now && other && differs(key, now) ? `${other.role === "L" ? "Left" : "Right"}: ${text(other.value)}${
+      difference: now && other && (differs(key, now) || refusals.value[key]) ? `${other.role === "L" ? "Left" : "Right"}: ${text(other.value)}${
         (other.auto ?? "Off") === "Off" ? "" : ` (${other.auto === "Once" ? "auto once" : "auto"})`}${refusals.value[key] ? `\n${refusals.value[key]}` : ""}\nThe next edit sets both` : null,
       at: track.to(value.value), min: now ? track.to(now.min) : 0, max: now ? track.to(now.max) : 1,
       detents: now ? detents?.(now) : undefined,
@@ -83,6 +83,7 @@ function row(key: CameraValueKey, label: string, units: string, digits: number, 
     };
   });
 }
+const autoBlocked = ({ timedBy }: CameraValue) => timedBy ? `Not now: ${timedBy} needs a set exposure` : undefined;
 const same = (value: number) => value;
 const rows = [
   row("exposure", "Exposure", "ms", 2, 0.001, { to: toTrack, from: fromTrack }, 1000, exposureDetents),
@@ -90,7 +91,9 @@ const rows = [
 ];
 const shown = computed(() => rows.map(({ value }) => value).filter(({ now }) => now));
 const differing = computed(() => shown.value.filter(({ difference }) => difference));
-const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase()).join(" and "));
+const timed = computed(() => shown.value.find(({ now }) => now!.timedBy));
+/** What the link button decides; a value that something is timed by is always one for both. */
+const governed = computed(() => shown.value.filter(({ now }) => !now!.timedBy).map(({ label }) => label.toLowerCase()).join(" and "));
 </script>
 
 <template>
@@ -98,6 +101,7 @@ const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase
     <UiButton :pressed="values.synced" :icon="values.synced ? 'link' : 'unlink'"
       aria-label="Sync the fovea cameras" :title="`An edit of ${governed} sets ${values.synced ? 'both fovea cameras' : 'this camera only'}`"
       @click="sync(!values.synced)">L + R</UiButton>
+    <UiButton v-if="timed && !values.synced" pressed disabled icon="link" :title="`${timed.now!.timedBy} needs one ${timed.label.toLowerCase()} for both foveas: an edit sets both`">{{ timed.label }}</UiButton>
     <span v-for="r in differing" :key="r.key" class="difference" :title="r.difference!"><StateGlyph state="warning" :title="r.difference!" />{{ r.label }}</span>
   </div>
   <div v-for="r in shown" :key="r.key" class="value-row">
@@ -106,11 +110,11 @@ const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase
     <span class="who">
       <span v-if="r.now!.auto" class="modes" :class="{ hidden: r.now!.holder }">
         <UiButton :pressed="r.now!.auto === 'Continuous'" :aria-label="`Auto ${r.label.toLowerCase()}`"
-          :title="r.now!.auto === 'Continuous' ? 'Auto: press to keep this value' : r.now!.autoBlocked ?? 'Auto: the camera sets it all the time'"
-          :disabled="!!r.now!.holder || !!r.now!.autoBlocked && r.now!.auto === 'Off'"
+          :title="r.now!.auto === 'Continuous' ? 'Auto: press to keep this value' : autoBlocked(r.now!) ?? 'Auto: the camera sets it all the time'"
+          :disabled="!!r.now!.holder || !!r.now!.timedBy && r.now!.auto === 'Off'"
           @click="set(r.key, { auto: r.now!.auto === 'Continuous' ? 'Off' : 'Continuous' })">Auto</UiButton>
-        <UiButton :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder || !!r.now!.autoBlocked"
-          :title="r.now!.autoBlocked ?? 'Auto once: the camera sets it now, then leaves it'" @click="set(r.key, { auto: 'Once' })">1×</UiButton>
+        <UiButton :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder || !!r.now!.timedBy"
+          :title="autoBlocked(r.now!) ?? 'Auto once: the camera sets it now, then leaves it'" @click="set(r.key, { auto: 'Once' })">1×</UiButton>
       </span>
       <StateGlyph v-if="r.now!.holder" state="idle" icon="lock" :title="r.title" />
     </span>

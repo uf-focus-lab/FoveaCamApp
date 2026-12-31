@@ -5,7 +5,7 @@ const update = vi.hoisted(() => vi.fn(async (_path: string[], _patch: object) =>
 vi.mock("@orchestrator/store-hub", () => ({ update }));
 
 import { cameraSettingsRestored, holdsCameraValue, ownCameraValues, ownsCameraValue, recordCameraSettings } from "@orchestrator/camera-settings";
-import { dropCameraValues, editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue, writeCameraValues, type ValuesCamera } from "@orchestrator/camera-values";
+import { dropCameraValues, editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue, writeCameraValues, writeOneExposure, type ValuesCamera } from "@orchestrator/camera-values";
 
 const camera = (over: Partial<ValuesCamera> = {}) => ({
   exposure: 5000, exposure_range: { min: 20, max: 30_000 }, exposure_auto: "Continuous", exposure_auto_available: true, exposure_time_available: true,
@@ -109,6 +109,13 @@ describe("one edit on two cameras", () => {
     const { taken, refused } = writeCameraValues([l!, r!], "gain", { auto: "Once" });
     expect(taken).toEqual([{ camera: l, patch: { gain_auto: "Once" } }]);
     expect(refused).toEqual([expect.stringContaining("Camera r did not take the gain")]);
+  });
+
+  it("of an exposure that must be one for both, puts the first back when the second refuses", () => {
+    const [l, r] = two({ exposure: 8000, exposure_auto: "Off" }, { exposure: 8000, exposure_auto: "Off" });
+    Object.defineProperty(r!, "exposure", { get: () => 8000, set: () => { throw new Error("access-denied"); } });
+    expect(writeOneExposure([l!, r!], { value: 5000 })).toEqual({ taken: [], refused: [expect.stringContaining("Camera r did not take the exposure")] });
+    expect([l!.exposure, r!.exposure]).toEqual([8000, 8000]);
   });
 });
 
