@@ -1,17 +1,13 @@
 <script setup lang="ts" generic="T extends string | number">
-// An inline, text-styled <select>. Renders like surrounding text with a small
-// triangle affordance before it (pointing left when idle, down when the picker
-// is open). The native picker still opens on click. Pass <option> children
-// through the default slot, e.g.:
+// An inline, text-styled <select>: the text and the chevron of a menu. The native picker
+// still opens on click. Pass <option> children through the default slot, e.g.:
 //   <InlineSelect v-model="view">
 //     <option value="sliced">Sliced</option>
 //   </InlineSelect>
 import { ref } from "vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faCaretRight, faCaretDown } from "@fortawesome/free-solid-svg-icons";
+import UiIcon from "@src/ui/UiIcon.vue";
 
 const model = defineModel<T>();
-const active = ref(false);
 const select = ref<HTMLSelectElement>();
 
 // Make the whole span interactive: a click anywhere opens the native picker.
@@ -29,19 +25,10 @@ function open(e: MouseEvent) {
 
 <template>
   <span class="inline-select" @click="open">
-    <Icon
-      class="affordance"
-      :icon="active ? faCaretDown : faCaretRight"
-      aria-hidden="true"
-    />
-    <select
-      ref="select"
-      v-model="model"
-      @focus="active = true"
-      @blur="active = false"
-    >
+    <select ref="select" v-model="model">
       <slot />
     </select>
+    <UiIcon class="affordance" name="chevron-down" :size="12" />
   </span>
 </template>
 
@@ -50,7 +37,7 @@ function open(e: MouseEvent) {
   display: inline-flex;
   align-items: center;
   cursor: pointer;
-  padding: 0 var(--sp-6) 0 var(--sp-4);
+  padding: 0 var(--sp-4);
   border-radius: var(--radius);
   transition: background-color 0.1s ease;
 
@@ -60,8 +47,7 @@ function open(e: MouseEvent) {
 
   .affordance {
     pointer-events: none;
-    margin-right: var(--sp-4);
-    font-size: var(--fs-label);
+    margin-inline-start: var(--sp-4);
     opacity: 0.6;
     transition: opacity 0.1s ease;
   }

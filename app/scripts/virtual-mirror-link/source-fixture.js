@@ -121,7 +121,7 @@ if (wide && appId === 'disparity-scope') {
   registerPipe(nodeId.slice(serials.C, 'scope-tile'), centerPreviews.sliced);
   registerPipe(nodeId.slice(serials.C, 'scope-strip'), centerPreviews.sliced);
   registerPipe(nodeId.stereo('scope'), disparityOf(centerPreviews.sgbm));
-  telemetry.status = 'Tracking';
+  telemetry.status = 'locked';
   telemetry.vergence_lock = query.get('lock');
 }
 if (wide && appId === 'manual-control') {

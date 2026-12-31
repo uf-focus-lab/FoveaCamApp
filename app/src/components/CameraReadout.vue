@@ -1,0 +1,45 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<!-- The exposure and gain in force, in the caption of a camera's tile. A value that has no room leaves
+     whole, the gain first; a press opens the tile's menu.
+     spec: docs/spec/application/camera-controls.md#caption -->
+<script setup lang="ts">
+import { computed } from "vue";
+import { captionValues, useCameraValues } from "./camera-values";
+
+const props = defineProps<{ serial: string }>();
+const values = useCameraValues(() => props.serial);
+const shown = computed(() => captionValues(values.value));
+</script>
+
+<template>
+  <button v-if="shown.texts.length" type="button" class="camera-readout" tabindex="-1" :title="`${shown.title}\nClick to set`">
+    <span v-for="text in shown.texts" :key="text">{{ text }}</span>
+  </button>
+</template>
+
+<style scoped>
+.camera-readout {
+  flex: 0 1000000 auto;
+  min-inline-size: 0;
+  block-size: var(--h-caption);
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-label);
+  line-height: var(--h-caption);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+/* Holds the first line, so that a value wider than the room wraps out of sight. */
+.camera-readout::before { content: ""; block-size: var(--h-caption); }
+.camera-readout > span { flex: none; }
+.camera-readout > span + span::before { content: "·"; margin-inline: var(--sp-4); }
+.camera-readout:hover { color: var(--text); }
+</style>

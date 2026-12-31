@@ -77,6 +77,18 @@ Two controls never set the same value. One rule, in `app/orchestrator/camera-set
 | Whole Rig, Mirror Dynamics | row; held while a run holds the camera | the same | the same |
 | every other app, trigger sync included | row | row | rows |
 
+## Tile caption {#caption}
+
+Source: `CameraReadout.vue`, `PairMarks.vue`, `camera-values.ts`, `trigger-status.ts` in `app/src/components/`.
+
+- The caption of a camera's tile shows the exposure and gain in force. In a narrow tile a value goes as a
+  whole, the gain first, before any icon does. A click opens the tile's menu. The `title` says who else sets
+  a value.
+- Between the foveas' tiles stand the marks of the pair: a chain while an edit of one sets both, and in the
+  apps with trigger sync its state: a ring in free-run, a warning while it waits, a check while paired. The
+  rate or the reason is in the `title`, and in the drawer's line (`triggerStatus`).
+- The values are read every 2 s, once for all that show a camera, and at once after an edit in the menu.
+
 ## Tile menu {#tile-menu}
 
 Source: `app/src/components/TileMenu.vue`, opened by `FrameView`. The rows are `CameraRows.vue`; only

@@ -75,7 +75,7 @@ calibration — the drag itself still moves the mirror.)
 
 ### To aim with saved set-points
 
-The left of the drawer holds the set-points editor and list. Each set-point is an angle
+The drawer holds the set-points editor and list. Each set-point is an angle
 (with optional per-point distance and vertical-shift overrides).
 
 1. Open the drawer and use the **set-points editor** to add or edit points, or
@@ -135,9 +135,10 @@ The rest of the drawer holds:
   together once the mirrors have settled, so every frame pair is a true simultaneous stereo pair at a uniform
   rate set by the pair's exposure — the per-camera frame-rate setting no longer
   applies (shorten the exposure to go faster). The selector is always available;
-  while it is waiting to engage the active option tints amber and the **Status**
-  line names the reason, such as *L ≠ R exposure*.
-  Once engaged the Status line shows the achieved rate and pulse width.
+  while it is waiting to engage the active option tints amber and the line under it
+  names the reason, such as *L ≠ R exposure*.
+  Once engaged that line shows the achieved rate and pulse width. The **Sync** mark between the
+  pictures shows the same while the drawer is closed.
 - The title-bar record button (or `Cmd/Ctrl-R`) writes raw left/center/right
   streams to disk. See [Recording and Capture](./recording-and-capture.md)
   for both.

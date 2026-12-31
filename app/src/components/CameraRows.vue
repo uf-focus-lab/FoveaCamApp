@@ -13,6 +13,7 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiLinkToggle from "@src/ui/UiLinkToggle.vue";
 import StateGlyph from "./StateGlyph.vue";
 import { exposureDetents, fromTrack, toTrack } from "./exposure-scale";
+import { noteCameraValues } from "./camera-values";
 import { differs } from "./tile-menu";
 
 const props = defineProps<{ serial: string }>();
@@ -45,7 +46,7 @@ onScopeDispose(() => clearInterval(timer));
 async function set(key: CameraValueKey, edit: { value?: number; auto?: AutoMode }) {
   edits++;
   try {
-    values.value = await session.call("setCameraValue", { serial: props.serial, key, ...edit });
+    noteCameraValues(props.serial, values.value = await session.call("setCameraValue", { serial: props.serial, key, ...edit }));
     refusals.value = { ...refusals.value, [key]: undefined };
   } catch (error) {
     refusals.value = { ...refusals.value, [key]: errorLine(error) };

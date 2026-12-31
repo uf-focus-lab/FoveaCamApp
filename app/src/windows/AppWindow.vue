@@ -26,7 +26,8 @@ import "../components/dead-session.css";
 import { overlay } from "../components/overlay";
 import ErrorTray from "../components/ErrorTray.vue";
 import CameraRows from "../components/CameraRows.vue";
-import { CAMERA_ROWS } from "../components/tile-menu";
+import CameraReadout from "../components/CameraReadout.vue";
+import { CAMERA_READOUT, CAMERA_ROWS } from "../components/tile-menu";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import { inTray } from "@lib/orchestrator/command-failure";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
@@ -42,7 +43,10 @@ const props = defineProps<{ appId: string }>();
 const meta = appRegistry[props.appId];
 const moduleComponent = meta ? defineAsyncComponent(meta.loader) : null;
 const session = meta?.session ?? null;
-if (!meta?.offline) provide(CAMERA_ROWS, CameraRows);
+if (!meta?.offline) {
+  provide(CAMERA_ROWS, CameraRows);
+  provide(CAMERA_READOUT, CameraReadout);
+}
 /** One row for each failure: a refused command has its own, from the session client. */
 function reportFailure(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -222,6 +226,30 @@ onUnmounted(() => {
     @back-to-home="backToHome"
   >
     <template #notice><SessionStatus v-model:row="errorRow" :name="meta?.session" :down="sessionDown" /></template>
+    <template #own>
+      <button
+        v-if="meta?.preferences"
+        type="button"
+        class="icon-button reset"
+        :title="`Reset to defaults: ${meta.preferences.names}`"
+        aria-label="Reset Sub-app"
+        :disabled="resetting || quickSaving || sessionDown"
+        @click="resetSubApp"
+      >
+        <Icon :icon="faArrowRotateLeft" />
+      </button>
+      <!-- Module debug sub-window toggle (catalog-declared, off the page body):
+           open-or-close via toggleDebugWindow. -->
+      <button
+        v-if="meta?.debugWindow && meta.session"
+        type="button"
+        class="icon-button"
+        :title="meta.debugWindow"
+        @click="toggleDebug"
+      >
+        <Icon :icon="faBug" />
+      </button>
+    </template>
     <RecordButton v-if="!meta?.offline" />
     <button
       v-if="!meta?.offline"
@@ -234,33 +262,11 @@ onUnmounted(() => {
     >
       <Icon :icon="faCamera" />
     </button>
-    <!-- Module debug sub-window toggle (catalog-declared, off the page body):
-         open-or-close via toggleDebugWindow. -->
-    <button
-      v-if="meta?.debugWindow && meta.session"
-      type="button"
-      class="icon-button"
-      :title="meta.debugWindow"
-      @click="toggleDebug"
-    >
-      <Icon :icon="faBug" />
-    </button>
     <button v-if="!meta?.offline" type="button" class="icon-button" title="Open TeleCanvas window" @click="openTeleCanvas">
       <Icon :icon="faTelevision" />
     </button>
     <button v-if="!meta?.offline" type="button" class="icon-button" title="Open profiler window" @click="openProfiler">
       <Icon :icon="faChartLine" />
-    </button>
-    <button
-      v-if="meta?.preferences"
-      type="button"
-      class="icon-button"
-      title="Reset Sub-app"
-      aria-label="Reset Sub-app"
-      :disabled="resetting || quickSaving || sessionDown"
-      @click="resetSubApp"
-    >
-      <Icon :icon="faArrowRotateLeft" />
     </button>
     <!-- Dismissible error tray: process-wide reports,
          command rejections, and recorder truncations, not console-only. -->
@@ -345,5 +351,7 @@ onUnmounted(() => {
     cursor: not-allowed;
     opacity: 0.5;
   }
+  // It opens nothing: apart from those that do.
+  &.reset { margin-inline-end: var(--sp-12); }
 }
 </style>

@@ -9,6 +9,8 @@ import type { PaneSource } from "@lib/projection/descriptor";
 
 /** The control rows for a camera (prop `serial`). Only a window that may set cameras provides them. */
 export const CAMERA_ROWS: InjectionKey<Component> = Symbol("camera rows");
+/** The values in force of a camera (prop `serial`), a button in the caption; provided beside the rows. */
+export const CAMERA_READOUT: InjectionKey<Component> = Symbol("camera readout");
 
 /** The camera whose picture this is; null for one made of several, or of none. */
 export function cameraOf(source: PaneSource | undefined): string | null {

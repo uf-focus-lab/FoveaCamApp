@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Mat } from "core/Vision";
 import type { Point, Size } from "core/Geometry";
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, StyleValue, useTemplateRef, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, StyleValue, useTemplateRef, watch } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faEllipsis, faExpand, faTriangleExclamation, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons";
 
@@ -16,7 +16,7 @@ import { extentOf, type Stages } from "@lib/surface/stages";
 import { pagePicture } from "@lib/surface/page-picture";
 import { containRect, framePoint } from "@lib/surface/coordinates";
 import TileMenu from "./TileMenu.vue";
-import { cameraOf } from "./tile-menu";
+import { CAMERA_READOUT, cameraOf } from "./tile-menu";
 import { windowId } from "@lib/url-state";
 import {
   paneFromDescriptor,
@@ -140,6 +140,7 @@ type OpenMenu = { id: number; button?: HTMLElement };
 let menus = 0;
 const menu = shallowRef<OpenMenu | null>(null);
 const serial = computed(() => cameraOf(props.feed?.source));
+const cameraReadout = inject(CAMERA_READOUT, null);
 const menuActions = ref<{ icon: string; label: string; run(): void }[]>([]);
 function openMenu(button?: HTMLElement) {
   const full = !!container.value && document.fullscreenElement === container.value;
@@ -367,6 +368,8 @@ function mouseEdge(point: FramePointer | null) {
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
+      <component :is="cameraReadout" v-if="cameraReadout && serial && info !== false" class="values" :serial="serial"
+        @click.stop="openMenu($event.currentTarget as HTMLElement)" />
       <span class="trouble" :class="{ on: trouble }" :title="trouble?.title">
         <Icon :icon="faTriangleExclamation" /> {{ trouble?.text }}
       </span>

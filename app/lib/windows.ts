@@ -82,6 +82,8 @@ export interface AppMeta {
   preferences?: {
     storeNamespaces?: readonly (readonly string[])[];
     localStoragePrefixes?: readonly string[];
+    /** What they hold, in the operator's words. */
+    names: string;
   };
 }
 
@@ -106,14 +108,14 @@ export const APP_REGISTRY = {
     title: "Manual Control",
     session: "manual-control",
     group: "application",
-    preferences: { localStoragePrefixes: ["manual-control."] },
+    preferences: { localStoragePrefixes: ["manual-control."], names: "the set points" },
   },
   "mirror-link": {
     title: "MirrorLink",
     session: "mirror-link",
     group: "application",
     smallest: { minWidth: 1100, minHeight: 720 },
-    preferences: { storeNamespaces: [["mirror-link"]] },
+    preferences: { storeNamespaces: [["mirror-link"]], names: "scan, gain, display, decoder and vergence settings" },
   },
   "single-capture": {
     title: "Single Capture",

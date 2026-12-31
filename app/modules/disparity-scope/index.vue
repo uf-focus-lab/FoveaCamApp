@@ -26,7 +26,6 @@ import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge, vergeToVergence } from "@lib/stereo";
 import { refusalOf } from "@lib/mirror-refusal";
-import { triggerWaiting } from "@lib/trigger-sync";
 import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
@@ -48,6 +47,8 @@ import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import PairMarks from "@src/components/PairMarks.vue";
+import { triggerStatus } from "@src/components/trigger-status";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
@@ -183,7 +184,8 @@ const pidRef = (dof: Dof) => useLocalEcho(
 );
 const pidVerge = pidRef("verge");
 const commandedVergence = computed(() => degrees(vergeToVergence(pidVerge.value)));
-const VERGE_TITLE = "Convergence control, the square root of baseline over distance (no unit; 0 is parallel), and the angle between the mirrors that it commands";
+const commandedDistance = computed(() => telemetry.commanded_distance === Infinity ? "∞" : `${(telemetry.commanded_distance / 1000).toFixed(3)} m`);
+const VERGE_TITLE = "Convergence control, the square root of baseline over distance (no unit; 0 is parallel), the angle between the mirrors that it commands, and the distance they then meet at. Vergence under the picture is the angle modelled from where the mirrors are";
 const pidPanX = pidRef("panX");
 const pidPanY = pidRef("panY");
 const pidVshift = pidRef("v_shift");
@@ -259,24 +261,7 @@ const captureMode = computed<"freerun" | "trigger">({
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
-const captureStatus = computed<{ text: string; tone: string; title?: string }>(
-  () => {
-    if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
-    const t = telemetry.trigger;
-    if (t) {
-      const title = `${t.frames} frames, ${t.rejects} rejects, ${t.timeouts} timeouts`;
-      // hz null = the ≥1 s measurement window hasn't matured yet.
-      return t.hz === null
-        ? { text: "engaged · measuring…", tone: "", title }
-        : {
-            text: `≈ ${t.hz.toFixed(1)} Hz · pulse ${t.pulseMs.toFixed(1)} ms`,
-            tone: "",
-            title,
-          };
-    }
-    return triggerWaiting(telemetry.trigger_blocked);
-  },
-);
+const captureStatus = computed(() => triggerStatus({ on: state.trigger_sync, trigger: telemetry.trigger, blocked: telemetry.trigger_blocked }));
 
 // Synthesize down/move/up phases from StreamView's plain (un-phased) mouse stream.
 let wasDown = false;
@@ -328,6 +313,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           <InlineSelect v-model="state.view">
             <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
           </InlineSelect>
+          <PairMarks :serial="state.serials?.L" :sync="captureStatus" />
         </template>
       </StreamView>
       <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" @mouse="onCursor">
@@ -490,9 +476,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         :pending="capturePending"
         label="Capture mode"
       />
-      <UiRow label="Status" :inline="captureStatus.tone !== 'muted'">
-        <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
-      </UiRow>
+      <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
+        <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
+      </div>
     </UiPanel>
     <UiPanel title="Gains" hint="Share of the measured error taken per step">
       <template #head>
@@ -536,33 +522,20 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
       </template>
       <RangeSlider v-model="pidVerge" :title="VERGE_TITLE" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Verge</span>
-        <span>{{ pidVerge.toFixed(3) }} &middot; {{ commandedVergence.toFixed(2) }}&deg;</span>
+        <span>{{ pidVerge.toFixed(3) }} &middot; {{ commandedVergence.toFixed(3) }}&deg; &middot; {{ commandedDistance }}</span>
       </RangeSlider>
       <RangeSlider v-model="pidPanX" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Pan X</span>
-        <span>{{ degrees(pidPanX).toFixed(2) }}&deg;</span>
+        <span>{{ degrees(pidPanX).toFixed(3) }}&deg;</span>
       </RangeSlider>
       <RangeSlider v-model="pidPanY" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Pan Y</span>
-        <span>{{ degrees(pidPanY).toFixed(2) }}&deg;</span>
+        <span>{{ degrees(pidPanY).toFixed(3) }}&deg;</span>
       </RangeSlider>
       <RangeSlider v-model="pidVshift" :min="-vShiftLimit" :max="vShiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>V-Shift</span>
-        <span>{{ degrees(pidVshift).toFixed(2) }}&deg;</span>
+        <span>{{ degrees(pidVshift).toFixed(3) }}&deg;</span>
       </RangeSlider>
-    </UiPanel>
-    <!-- On the lines of the sliders beside it. -->
-    <UiPanel title="Loop">
-      <template #head><span class="loop-status" :class="{ fault: telemetry.fault?.state === 'fault' }" :title="[statusText, mark?.title].filter(Boolean).join('\n')"><StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
-          :title="mark?.title" /><StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'"
-          icon="two-peaks" :title="repeating?.title" />{{ statusText }}</span></template>
-      <UiRow aligned label="Angle (cmd)" :title="`Angle between the mirrors that Verge ${pidVerge.toFixed(4)} commands; Vergence under the picture is the modelled one`"><template #value>{{ commandedVergence.toFixed(3) }}&deg;</template></UiRow>
-      <UiRow aligned label="Pan X"><template #value>{{ degrees(pidPanX).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow aligned label="Pan Y"><template #value>{{ degrees(pidPanY).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow aligned label="V-Shift"><template #value>{{ degrees(pidVshift).toFixed(3) }}&deg;</template></UiRow>
-      <UiRow aligned label="Dist. (cmd)" title="The distance the commanded angle converges at">
-        <template #value>{{ telemetry.commanded_distance !== Infinity ? `${(telemetry.commanded_distance / 1000).toFixed(3)} m` : "∞" }}</template>
-      </UiRow>
     </UiPanel>
     <UiPanel title="Tracker">
       <template #head>
@@ -628,13 +601,11 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 .override { display: grid; color: var(--warn); }
 .actions { display: flex; gap: var(--sp-2); margin-inline-start: auto; }
 .auto-hint { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
-.loop-status { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; color: var(--text-muted); font-size: var(--fs-label); text-overflow: ellipsis; white-space: nowrap; }
-.loop-status :deep(.state-glyph) { margin-inline-end: var(--sp-4); vertical-align: middle; }
 .hidden { visibility: hidden; }
 /* Its marks stand before the text, which keeps the picture's edge. */
 .state > .hidden { display: none; }
-.muted { color: var(--text-muted); }
+.capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
 /* No calibrated magnification: the zoom falls back to 1. */
-.warn, .uncal { color: var(--warn); }
+.warning, .uncal { color: var(--warn); }
 .fault, .tracker-fault, .status.fault { color: var(--danger-text); }
 </style>

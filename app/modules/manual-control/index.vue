@@ -14,7 +14,6 @@ import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-ses
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
-import { triggerWaiting } from "@lib/trigger-sync";
 import { isHalt } from "@lib/motion-status";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
@@ -34,6 +33,8 @@ import { waitingForCameras } from "@src/components/not-ready";
 import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import PairMarks from "@src/components/PairMarks.vue";
+import { triggerStatus } from "@src/components/trigger-status";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
@@ -198,26 +199,9 @@ const halted = computed(() => (isHalt(telemetry.motion_status) ? telemetry.motio
 const outputOff = useOutputOff();
 /** The pad itself says that the output is off. */
 const haltTag = computed(() => outputOff.value ? null : halted.value);
-const captureStatus = computed<{ text: string; tone: string; title?: string }>(
-  () => {
-    if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
-    const refused = telemetry.motion_status;
-    if (refused) return { text: `free-run — ${refused.text}`, tone: refused.state === "fault" ? "fault" : "warn", title: refused.title };
-    const t = telemetry.trigger;
-    if (t) {
-      const title = `${t.frames} frames, ${t.rejects} rejects, ${t.timeouts} timeouts`;
-      // hz null = the ≥1 s measurement window hasn't matured yet.
-      return t.hz === null
-        ? { text: "engaged · measuring…", tone: "", title }
-        : {
-            text: `≈ ${t.hz.toFixed(1)} Hz · pulse ${t.pulseMs.toFixed(1)} ms`,
-            tone: "",
-            title,
-          };
-    }
-    return triggerWaiting(telemetry.trigger_blocked);
-  },
-);
+const captureStatus = computed(() => triggerStatus({
+  on: state.trigger_sync, trigger: telemetry.trigger, blocked: telemetry.trigger_blocked, refused: telemetry.motion_status,
+}));
 const stroke = computed(
   () => Math.max(telemetry.size.width, telemetry.size.height, 1) * 0.003,
 );
@@ -343,6 +327,7 @@ window.addEventListener("keydown", (e) => {
           <InlineSelect v-model="state.view" aria-label="View">
             <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value" :title="o.title">{{ o.label }}</option>
           </InlineSelect>
+          <PairMarks :serial="state.serials?.L" :sync="captureStatus" />
         </template>
       </StreamView>
       <StreamView
@@ -394,7 +379,7 @@ window.addEventListener("keydown", (e) => {
       </StreamView>
       <div class="view-row ui-controls native-controls">
         <UiRow label="Zoom" inline><UiNumberField v-model="state.zoom" label="Zoom" bounded :min="1" /></UiRow>
-        <UiButton class="capture" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
+        <UiButton class="capture" icon="crosshair" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
       </div>
     </div>
     <div class="view">
@@ -431,9 +416,6 @@ window.addEventListener("keydown", (e) => {
   </div>
   <Drawer v-model="drawer_height">
     <UiPanel>
-      <SetPointsEditor :points="points" />
-    </UiPanel>
-    <UiPanel>
       <RangeSlider
         v-model="state.verge"
         :min="1"
@@ -459,6 +441,9 @@ window.addEventListener("keydown", (e) => {
         <span>Vertical Shift</span>
         <span> {{ plusSign(state.shift.toFixed(4)) }}&deg; </span>
       </RangeSlider>
+    </UiPanel>
+    <UiPanel title="Capture at Set Points" hint="x, y in degrees, then distance and shift, one point a line">
+      <SetPointsEditor :points="points" />
       <RangeSlider
         v-model="state.cap_stack"
         :min="1"
@@ -470,6 +455,7 @@ window.addEventListener("keydown", (e) => {
         <span>{{ state.cap_stack }}</span>
       </RangeSlider>
       <UiButton
+        :icon="capturing ? 'stop' : 'grid'"
         :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
         :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
         @click="runRaster"
@@ -478,9 +464,9 @@ window.addEventListener("keydown", (e) => {
     <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
     <UiPanel title="Capture Mode">
       <UiSegmented v-model="captureMode" :options="CAPTURE_OPTIONS" wide :pending="capturePending" label="Capture mode" />
-      <UiRow label="Status">
-        <template #value><span :class="captureStatus.tone" :title="captureStatus.title">{{ captureStatus.text }}</span></template>
-      </UiRow>
+      <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
+        <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
+      </div>
       <UiRow label="Remote" title="What the remote display shows">
         <UiSelect v-model="state.remote_content" class="remote" label="Remote display" :options="REMOTE_OPTIONS" />
       </UiRow>
@@ -532,8 +518,7 @@ window.addEventListener("keydown", (e) => {
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 .remote { inline-size: var(--w-choice); }
-.muted, .warn, .fault { font-size: var(--fs-label); }
-.muted { color: var(--text-muted); }
-.warn { color: var(--warn); }
+.capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
+.warning { color: var(--warn); }
 .fault { color: var(--danger-text); }
 </style>

@@ -141,6 +141,8 @@ onUnmounted(() => {
   >
     <HardwareNotice v-if="!bare" />
     <UpdateItem v-if="!bare" />
+    <!-- What not every app has, before what stands in the same place in all of them. -->
+    <slot name="own" />
     <ConnectorItem v-if="!hideConnector && !bare" />
     <slot />
     <template #notice><slot name="notice" /></template>
