@@ -148,5 +148,5 @@
   border-radius: var(--radius);
 }
 span.ui-refused { outline: none; color: var(--ui-danger, var(--danger-text)); }
-/* Where a claim's badge stands inside a slider. */
-.range-slider .intent > span:nth-of-type(2) { anchor-name: --claimed-value; }
+/* The value of a slider leaves its end to a claim's badge. */
+.range-slider .intent > span:nth-of-type(2) { margin-inline-end: var(--value-end, 0); }

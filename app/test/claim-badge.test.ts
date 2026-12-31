@@ -11,7 +11,7 @@ const html = (claims?: Record<string, string>) => renderToString(createSSRApp(()
   h(ClaimBadge, { session: session(claims), paths: ["tile.w", "tile.h"] }, { default: ({ claimed }: { claimed: boolean }) => h("input", { disabled: claimed }) })));
 
 it("disables its control and names the peer while one of its paths is claimed", async () => {
-  expect(await html({ "tile.h": "strip-1" })).toMatch(/<input disabled>.*title="Controlled by strip-1".*Take over/s);
+  expect(await html({ "tile.h": "strip-1" })).toMatch(/<input disabled>.*title="Controlled by strip-1 · click to take over"/s);
   for (const free of [undefined, {}, { "gains.kp": "strip-1" }]) {
     const shown = await html(free);
     expect(shown).toContain("<input>");

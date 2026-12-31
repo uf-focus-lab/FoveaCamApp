@@ -8,7 +8,7 @@ import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faRobot } from "@fortawesome/free-solid-svg-icons";
 import { claimsOn, type Claimable } from "@src/composables/claims";
 
-/** `slider`: the badge stays inside, before the value. */
+/** `slider`: the badge stands inside, at the end of the row; the value gives it the place. */
 const props = defineProps<{ session: Claimable; paths: readonly string[]; slider?: boolean }>();
 const claim = computed(() => claimsOn(props.session, props.paths));
 
@@ -35,17 +35,18 @@ onBeforeUnmount(() => clearTimeout(timer));
 </script>
 
 <template>
-  <div ref="root" class="claimable" :class="{ slider, freed }">
+  <div ref="root" class="claimable" :class="{ slider, freed, held: claim }">
     <slot :claimed="!!claim"></slot>
-    <button v-if="claim" type="button" class="badge" :title="claim.title" :aria-label="`${claim.title}. Take over`"
+    <button v-if="claim" type="button" class="badge" :title="`${claim.title} · click to take over`" :aria-label="`${claim.title}. Take over`"
       @click.prevent.stop="takeOver">
-      <Icon :icon="faRobot" /><span class="action">Take over</span>
+      <Icon :icon="faRobot" />
     </button>
   </div>
 </template>
 
 <style scoped>
-.claimable { position: relative; min-inline-size: 0; anchor-scope: --claimed-value; }
+.claimable { position: relative; min-inline-size: 0; }
+.slider.held { --value-end: calc(var(--h-caption) + var(--sp-4)); }
 .freed > :deep(*) { pointer-events: none; }
 .badge {
   position: absolute;
@@ -56,28 +57,18 @@ onBeforeUnmount(() => clearTimeout(timer));
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-4);
   block-size: var(--h-row);
   min-inline-size: var(--h-caption);
   padding: 0 var(--sp-2);
-  border: 1px solid var(--accent);
+  border: 1px solid var(--border-strong);
   border-radius: var(--sp-12);
   background: var(--bg-elevated);
-  color: var(--accent-bright);
-  font-family: var(--font-mono);
+  color: var(--text-strong);
   font-size: var(--fs-label);
-  font-weight: var(--fw-strong);
   line-height: 1;
-  white-space: nowrap;
   cursor: pointer;
 }
-.slider > .badge {
-  position-anchor: --claimed-value;
-  inset-block-start: calc(50% - var(--sp-8));
-  inset-inline: auto calc(anchor(left) + var(--sp-6));
-}
-.badge .action { display: none; }
-.badge:is(:hover, :focus-visible) { padding-inline: var(--sp-6) var(--sp-8); color: var(--text); }
-.badge:is(:hover, :focus-visible) .action { display: inline; }
+.slider > .badge { inset-block: 0; inset-inline: auto var(--sp-2); margin-block: auto; }
+.badge:hover { background: var(--tint-3); color: var(--text); }
 .badge:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
 </style>

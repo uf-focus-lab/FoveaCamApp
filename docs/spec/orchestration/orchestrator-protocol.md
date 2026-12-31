@@ -172,8 +172,8 @@ beside its own:
 
 Windows see the holders in the session's status (`claims`: path to name). `ClaimBadge` goes around
 each control of a claimable path: while claimed the control is disabled and still shows the live
-value, and a badge names the holder: on a slider before the value, on a field above its corner.
-Hovered or focused, the badge grows into **Take over**. The freed control ignores the pointer for
+value, and a badge names the holder: at the right end of a slider's row, above the corner of a
+field. A click on it takes the control over. The freed control ignores the pointer for
 300 ms, so a double click changes nothing, and gets the focus when the keyboard took over. A reset
 is disabled while one of its values is claimed.
 
