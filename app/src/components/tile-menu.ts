@@ -3,6 +3,7 @@
 // spec: docs/spec/application/camera-controls.md#tile-menu
 
 import type { Component, InjectionKey } from "vue";
+import type { CameraValue, CameraValueKey } from "@lib/orchestrator/camera-contract";
 import type { PaneSource } from "@lib/projection/descriptor";
 
 /** The control rows for a camera (prop `serial`). Only a window that may set cameras provides them. */
@@ -11,6 +12,17 @@ export const CAMERA_ROWS: InjectionKey<Component> = Symbol("camera rows");
 /** The camera whose picture this is; null for one made of several, or of none. */
 export function cameraOf(source: PaneSource | undefined): string | null {
   return source?.kind === "pipe" ? /^camera\/([^/]+)\//.exec(source.id)?.[1] ?? null : null;
+}
+
+/** Nearer than the eye or the steps of a camera can tell: 1 % of an exposure, 0.1 dB of gain. */
+const near = (key: CameraValueKey, a: number, b: number) =>
+  key === "exposure" ? Math.abs(a - b) <= 0.01 * Math.max(a, b) : Math.abs(a - b) <= 0.1;
+
+/** Whether the other fovea, which the next edit sets as well, now has something else. */
+export function differs(key: CameraValueKey, { value, auto, other }: Pick<CameraValue, "value" | "auto" | "other">): boolean {
+  if (!other) return false;
+  const mode = auto ?? "Off";
+  return mode !== (other.auto ?? "Off") || mode === "Off" && !near(key, value, other.value);
 }
 
 /** The stop that Up or Down goes to from `at` (-1: none yet), around the ends; null for another key. */

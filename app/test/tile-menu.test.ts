@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it, vi } from "vitest";
 import { exposureDetents, fromTrack, toTrack } from "@src/components/exposure-scale";
-import { cameraOf, nextStop, swallowPress } from "@src/components/tile-menu";
+import { cameraOf, differs, nextStop, swallowPress } from "@src/components/tile-menu";
 
 describe("the camera of a tile", () => {
   it("is in the id of its pipe", () => {
@@ -18,6 +18,21 @@ it("Up and Down go around the stops, and enter at either end", () => {
   expect([nextStop(3, -1, "ArrowDown"), nextStop(3, 2, "ArrowDown")]).toEqual([0, 0]);
   expect([nextStop(3, -1, "ArrowUp"), nextStop(3, 0, "ArrowUp"), nextStop(3, 2, "ArrowUp")]).toEqual([2, 2, 1]);
   expect([nextStop(3, 1, "ArrowLeft"), nextStop(0, -1, "ArrowDown")]).toEqual([null, null]);
+});
+
+describe("the other fovea differs", () => {
+  const than = (value: number, auto: "Off" | "Continuous" = "Off") => ({ other: { role: "R" as const, value, auto } });
+  it("in who sets it, or in a value nobody but the operator set", () => {
+    expect(differs("exposure", { value: 4400, auto: "Off", ...than(8330) })).toBe(true);
+    expect(differs("gain", { value: 3, auto: "Off", ...than(3, "Continuous") })).toBe(true);
+    expect(differs("gain", { value: 3, auto: "Continuous", ...than(9, "Continuous") })).toBe(false);
+  });
+  it("by a share of the exposure, however long the range", () => {
+    expect([differs("exposure", { value: 100, auto: "Off", ...than(110) }), differs("exposure", { value: 4400, auto: "Off", ...than(4402) })]).toEqual([true, false]);
+  });
+  it("never when an edit does not set it", () => {
+    expect(differs("gain", { value: 3, auto: "Off", other: null })).toBe(false);
+  });
 });
 
 describe("the press that closes the menu", () => {

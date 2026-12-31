@@ -14,7 +14,7 @@ export type ValuesCamera = Pick<Camera, "exposure" | "exposure_range" | "exposur
 
 const AVAILABLE = { exposure: "exposure_time_available", gain: "gain_available" } as const;
 
-export function readCameraValue(camera: ValuesCamera, key: CameraValueKey, holder: string | null): CameraValue | null {
+export function readCameraValue(camera: ValuesCamera, key: CameraValueKey, holder: string | null): Omit<CameraValue, "other"> | null {
   try {
     if (camera[AVAILABLE[key]] === false) return null;
     const { min, max } = camera[`${key}_range`], value = camera[key];
@@ -42,16 +42,41 @@ export function writeCameraValue(camera: ValuesCamera, key: CameraValueKey, { va
   return { ...(hasAuto && { [mode]: "Off" }), [key]: next };
 }
 
+export type FoveaRole = "L" | "R";
 /** The other camera of the fovea pair; null for a camera that is not one of exactly two. */
-export function otherFovea(serial: string, roles: ReadonlyMap<string, string | undefined>): string | null {
-  const pair = [...roles].filter(([, role]) => role === "L" || role === "R");
+export function otherFovea(serial: string, roles: ReadonlyMap<string, string | undefined>): { serial: string; role: FoveaRole } | null {
+  const pair = [...roles].filter((each): each is [string, FoveaRole] => each[1] === "L" || each[1] === "R");
   if (pair.length !== 2 || pair[0]![1] === pair[1]![1] || !pair.some(([each]) => each === serial)) return null;
-  return pair.find(([each]) => each !== serial)![0];
+  const [other, role] = pair.find(([each]) => each !== serial)!;
+  return { serial: other, role };
 }
 
 /** The cameras an edit made on the tile of `serial` sets. */
 export const editedCameras = (serial: string, other: string | null, synced: boolean): string[] =>
   other && synced ? [serial, other] : [serial];
+
+/** What every one of the cameras can be set to. */
+export function sharedRange(ranges: { min: number; max: number }[]): { min: number; max: number } {
+  return { min: Math.max(...ranges.map(({ min }) => min)), max: Math.min(...ranges.map(({ max }) => max)) };
+}
+
+/** One edit on every camera, the first one's found value included when auto ends. Returns what to
+ *  save of each camera that took it, and why the others did not. */
+export function writeCameraValues<T extends ValuesCamera & { serial: string }>(cameras: T[], key: CameraValueKey, { value, auto }: { value?: number; auto?: AutoMode }) {
+  const taken: { camera: T; patch: Record<string, unknown> }[] = [], refused: string[] = [];
+  const range = cameras.length > 1 && value !== undefined ? sharedRange(cameras.map((camera) => camera[`${key}_range`])) : null;
+  let next = range ? Math.min(Math.max(value!, range.min), range.max) : value;
+  for (const camera of cameras) {
+    try {
+      const patch = writeCameraValue(camera, key, { value: next, auto });
+      taken.push({ camera, patch });
+      next ??= patch[key] as number | undefined;
+    } catch (error) {
+      refused.push(`Camera ${camera.serial} did not take the ${key}: ${errorLine(error)}`);
+    }
+  }
+  return { taken, refused };
+}
 
 // --- saving -------------------------------------------------------------------
 

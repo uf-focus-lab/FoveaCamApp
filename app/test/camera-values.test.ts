@@ -5,7 +5,7 @@ const update = vi.hoisted(() => vi.fn(async (_path: string[], _patch: object) =>
 vi.mock("@orchestrator/store-hub", () => ({ update }));
 
 import { cameraSettingsRestored, holdsCameraValue, ownCameraValues, ownsCameraValue, recordCameraSettings } from "@orchestrator/camera-settings";
-import { dropCameraValues, editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue, type ValuesCamera } from "@orchestrator/camera-values";
+import { dropCameraValues, editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue, writeCameraValues, type ValuesCamera } from "@orchestrator/camera-values";
 
 const camera = (over: Partial<ValuesCamera> = {}) => ({
   exposure: 5000, exposure_range: { min: 20, max: 30_000 }, exposure_auto: "Continuous", exposure_auto_available: true, exposure_time_available: true,
@@ -30,7 +30,7 @@ describe("who sets a camera's value", () => {
 
 describe("the cameras an edit sets", () => {
   const roles = new Map([["l", "L"], ["c", "C"], ["r", "R"], ["x", undefined]]);
-  const edited = (serial: string, synced: boolean) => editedCameras(serial, otherFovea(serial, roles), synced);
+  const edited = (serial: string, synced: boolean) => editedCameras(serial, otherFovea(serial, roles)?.serial ?? null, synced);
 
   it("are both foveas from either one while they are synced, the tile's own first", () => {
     expect([edited("l", true), edited("r", true)]).toEqual([["l", "r"], ["r", "l"]]);
@@ -74,6 +74,33 @@ describe("reading and writing", () => {
   it("refuses auto where there is none, and what is no number", () => {
     expect(() => writeCameraValue(camera({ gain_auto_available: false }), "gain", { auto: "Once" })).toThrow();
     expect(() => writeCameraValue(camera(), "gain", { value: NaN })).toThrow();
+  });
+});
+
+describe("one edit on two cameras", () => {
+  const two = (left = {}, right = {}) => [{ serial: "l", ...camera(left) }, { serial: "r", ...camera(right) }];
+
+  it("sets the key edited and no other", () => {
+    const [l, r] = two({ gain_auto: "Off" }, { gain_auto: "Off", gain: 9 });
+    const { taken } = writeCameraValues([l!, r!], "exposure", { value: 8000 });
+    expect(taken.map(({ patch }) => patch)).toEqual([{ exposure_auto: "Off", exposure: 8000 }, { exposure_auto: "Off", exposure: 8000 }]);
+    expect([l!.gain, r!.gain]).toEqual([3, 9]);
+  });
+  it("stays in the range both have", () => {
+    const [l, r] = two({}, { exposure_range: { min: 20, max: 10_000 } });
+    writeCameraValues([l!, r!], "exposure", { value: 20_000 });
+    expect([l!.exposure, r!.exposure]).toEqual([10_000, 10_000]);
+  });
+  it("gives both the value the edited one found when auto ends", () => {
+    const [l, r] = two({ exposure: 5000 }, { exposure: 7000 });
+    writeCameraValues([l!, r!], "exposure", { auto: "Off" });
+    expect([l!.exposure, r!.exposure]).toEqual([5000, 5000]);
+  });
+  it("names the camera that did not take it, and returns what the other took", () => {
+    const [l, r] = two({}, { gain_auto_available: false });
+    const { taken, refused } = writeCameraValues([l!, r!], "gain", { auto: "Once" });
+    expect(taken).toEqual([{ camera: l, patch: { gain_auto: "Once" } }]);
+    expect(refused).toEqual([expect.stringContaining("Camera r did not take the gain")]);
   });
 });
 

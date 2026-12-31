@@ -27,8 +27,12 @@ Reset Config drop edits not saved yet. Under trigger sync a saved exposure sets 
 
 `fovea_sync` in the `config` document, on by default, is one setting for every app. While it is on, an
 edit of either fovea camera (value, Auto, Auto once) sets both in one command; `editedCameras` decides.
-Turning it on writes nothing: the next edit does. Each menu shows its own camera's value, so two
-cameras that differ look different. A row is held while either camera an edit would set is held.
+Turning it on writes nothing: the next edit does, and only its own key. Each menu shows its own
+camera's value; a row whose other camera has another one (`differs`) says so with a warning glyph,
+the other value in its tooltip. A value is clamped to the range both cameras have. When auto ends, both
+keep the value that the edited camera found. A row is held while either camera an edit would set is
+held, and both are checked before either is written. If one camera then refuses, the command fails with
+its serial, the other keeps and saves the value, and the menu shows what the cameras have.
 The answer's `synced` is null, and there is no toggle, for a camera that is not one of a pair.
 
 A value cannot be claimed by a peer: claims cover the static state of a session.
@@ -72,6 +76,6 @@ A right click opens it at the pointer; the button in the caption opens it from t
 - A row ends in **Auto** and **Auto once**, or in the lock while a run holds the value: its height is
   the same in every state. A value the camera lacks has no row.
 - It opens once the camera has answered which rows there are, or after 200 ms without them.
-- On a fovea, the link button beside the rows syncs the two cameras. It governs these rows alone:
-  MirrorLink's own gain rows follow the link on its page.
+- On a fovea, the link button above these rows syncs the two cameras. It governs these rows alone: what
+  the app adds stands in its own section, so MirrorLink's gain rows follow the link on its page.
 - `:info="false"` makes a tile without a menu.

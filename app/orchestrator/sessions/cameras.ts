@@ -8,27 +8,32 @@ import { cameras, type CameraValueKey, type CameraValues } from "@lib/orchestrat
 import { appById } from "@lib/windows";
 import { cameraConfigPath } from "../camera.js";
 import { holdsCameraValue, ownsCameraValue } from "../camera-settings.js";
-import { editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, writeCameraValue } from "../camera-values.js";
+import { editedCameras, flushCameraValues, otherFovea, readCameraValue, saveCameraValue, sharedRange, writeCameraValues, type FoveaRole } from "../camera-values.js";
 import { openCamera, openCameras } from "../registry.js";
 import { defineSession, type ServerSession } from "../runtime.js";
 import { read, update } from "../store-hub.js";
 
-/** The cameras an edit on the tile of `serial` sets, that one first, and whether a pair is synced. */
-async function reach(serial: string): Promise<{ edited: string[]; synced: boolean | null }> {
-  const roles = await Promise.all(openCameras().map(async (camera) =>
-    [camera.serial, (await read<{ role?: string }>(cameraConfigPath(camera), {})).role] as const));
+type Reach = { edited: string[]; synced: boolean | null; role?: FoveaRole };
+/** The cameras an edit on the tile of `serial` sets, that one first, and the role of the other. */
+async function reach(serial: string): Promise<Reach> {
+  const [{ fovea_sync: on = DEFAULT_FOVEA_SYNC }, ...roles] = await Promise.all([read<{ fovea_sync?: boolean }>(APP_CONFIG_PATH, {}),
+    ...openCameras().map(async (camera) => [camera.serial, (await read<{ role?: string }>(cameraConfigPath(camera), {})).role] as const)]);
   const other = otherFovea(serial, new Map(roles));
-  const { fovea_sync: on = DEFAULT_FOVEA_SYNC } = await read<{ fovea_sync?: boolean }>(APP_CONFIG_PATH, {});
-  return { edited: editedCameras(serial, other, on), synced: other ? on : null };
+  return { edited: editedCameras(serial, other?.serial ?? null, on), synced: other && on, role: other?.role };
 }
 
 export function camerasSession(app: string | undefined): ServerSession<typeof cameras> {
   const title = (app && appById(app)?.title) || "The app";
   const held = (edited: string[], key: CameraValueKey) => edited.some((serial) => holdsCameraValue(serial, key));
   /** The value of the tile's own camera; held while any camera that an edit would set is. */
-  const answer = (camera: Camera, { edited, synced }: Awaited<ReturnType<typeof reach>>): CameraValues => {
-    const value = (key: CameraValueKey) => ownsCameraValue(camera.serial, key) ? null
-      : readCameraValue(camera, key, held(edited, key) ? title : null);
+  const answer = (camera: Camera, { edited, synced, role }: Reach): CameraValues => {
+    const value = (key: CameraValueKey) => {
+      if (ownsCameraValue(camera.serial, key)) return null;
+      const own = readCameraValue(camera, key, held(edited, key) ? title : null);
+      const partner = edited[1] ? openCamera(edited[1]) : null, theirs = partner && readCameraValue(partner, key, null);
+      return own && { ...own, ...(theirs && sharedRange([own, theirs])),
+        other: theirs && role ? { role, value: theirs.value, auto: theirs.auto } : null };
+    };
     return { exposure: value("exposure"), gain: value("gain"), synced };
   };
   return defineSession("cameras", cameras, () => ({
@@ -38,13 +43,17 @@ export function camerasSession(app: string | undefined): ServerSession<typeof ca
         return camera && answer(camera, reached);
       },
       async setCameraValue({ serial, key, value, auto }) {
-        const reached = await reach(serial), camera = openCamera(serial);
-        if (!camera) throw new Error(`Camera ${serial} is not open`);
-        if (held(reached.edited, key) || reached.edited.some((each) => ownsCameraValue(each, key)))
-          throw new Error(`${title} sets the ${key} of camera ${serial}`);
-        for (const each of reached.edited.map(openCamera))
-          if (each) saveCameraValue(each.serial, cameraConfigPath(each), writeCameraValue(each, key, { value, auto }));
-        return answer(camera, reached);
+        const reached = await reach(serial), { edited } = reached;
+        const open = edited.map((each) => {
+          const camera = openCamera(each);
+          if (!camera) throw new Error(`Camera ${each} is not open`);
+          if (ownsCameraValue(each, key) || holdsCameraValue(each, key)) throw new Error(`${title} sets the ${key} of camera ${each}`);
+          return camera;
+        });
+        const { taken, refused } = writeCameraValues(open, key, { value, auto });
+        for (const { camera, patch } of taken) saveCameraValue(camera.serial, cameraConfigPath(camera), patch);
+        if (refused.length) throw new Error(refused.join("; "));
+        return answer(open[0]!, reached);
       },
       setFoveaSync: ({ on }) => update(APP_CONFIG_PATH, { fovea_sync: on }),
     },

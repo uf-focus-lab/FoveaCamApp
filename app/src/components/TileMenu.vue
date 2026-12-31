@@ -66,6 +66,8 @@ function run(action: { run(): void }) {
       </section>
       <section>
         <component :is="cameraRows" v-if="serial && cameraRows" :serial="serial" @ready="show" @gone="shut" />
+      </section>
+      <section>
         <slot />
       </section>
       <section v-if="actions.length">
