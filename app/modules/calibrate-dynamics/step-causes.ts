@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Why a step failed, in the words its picture uses: the pictures label their tiles with these,
 // and the message line names the cause of a failed step with the same text.
+import { ROLE } from "@lib/camera-config";
 import type { AimPicture, AimRejection, AimSearch, AimSituation, AxesPicture, AxesVerdict, PatternPicture, VerifyPicture,
   VerifyVerdict } from "./procedure";
 import { patternReason } from "./pattern-readouts";
@@ -42,11 +43,11 @@ export function aimCause(picture: AimPicture | null, eyes: readonly LiveEye[]) {
     return [AIM_SEARCH[picture.search], ...over].join(" · ") + (over.length ? ` · limit ±${picture.limitV} V` : "");
   }
   const wide = picture.views.C;
-  if (wide?.rejection) return "Wide · " + AIM_REJECTION[wide.rejection];
+  if (wide?.rejection) return `${ROLE.C} · ` + AIM_REJECTION[wide.rejection];
   return perEye(eyes, eye => {
     const rejection = picture.views[eye]?.rejection;
     return rejection ? AIM_REJECTION[rejection] : "";
-  }) || (wide && !wide.spot ? "Wide · no LED" : "");
+  }) || (wide && !wide.spot ? `${ROLE.C} · no LED` : "");
 }
 
 export const patternCause = (picture: PatternPicture | null, eyes: readonly LiveEye[]) =>

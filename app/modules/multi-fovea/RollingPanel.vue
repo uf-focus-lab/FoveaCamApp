@@ -530,9 +530,10 @@ b { color: var(--tint); }
 .close:not(.managed) { opacity: 0; }
 .tile:is(:hover, :focus-within, .selected) > .close { opacity: 1; }
 .managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
-/* A label, a mode and a slider: at its least width, and beyond its largest. It takes what the picture leaves. */
+/* A label, a mode and a slider: at its least width, and beyond its largest. It takes what the picture leaves, as long as
+   its feeds and pads, which grow with it, leave the controls their height. */
 .config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
-  flex: 1000 0 calc(var(--lanes) + var(--w-slider-min)); max-inline-size: calc(var(--lanes) + var(--w-slider) + var(--sp-12)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  flex: 1000 0 calc(var(--lanes) + var(--w-slider-min)); --panel: calc(var(--lanes) + var(--w-slider) + var(--sp-12)); max-inline-size: max(var(--panel), (100cqb - 25 * var(--h-row)) / .875); container: config / size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   border-left: 1px solid var(--border); background: var(--bg-app); }
 .config-title { white-space: nowrap; background: var(--bg-panel-alt); }
 .tour { flex: none; display: grid; inline-size: var(--w-number); }
@@ -550,7 +551,7 @@ b { color: var(--tint); }
 .config-scroll > :deep(*) { flex: none; }
 .tracker { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 .tracker > :first-child { flex: 1; }
-.details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
+.details { border: 0; margin: 0; padding: var(--sp-4) 0 0; min-width: 0; box-sizing: border-box; inline-size: 100%; max-inline-size: calc(var(--panel) - 2 * var(--sp-8)); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
 .warning { color: var(--warn); }
 @container roster (width < 850px) {
   .labelled { padding-inline: 0; width: var(--h-control); flex: none; }

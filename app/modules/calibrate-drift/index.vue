@@ -50,13 +50,13 @@ const measuring = computed(() => telemetry.selfCalibration.phase !== "idle");
 /** The mirror output is off, as the pads show it, or the session holds the mirrors still. */
 const outputOff = useOutputOff();
 const halted = computed(() => !!outputOff.value || telemetry.motion_status?.kind === "halted");
-const block = (role: "L" | "R" | "ALL") => updateBlock(role, halted.value, telemetry.detection);
+/** The servos rest until Follow: the mirrors do not hold the markers. */
+const waiting = computed(() => telemetry.motion_status?.kind === "waiting" ? telemetry.motion_status.title : null);
+const block = (role: "L" | "R" | "ALL") => updateBlock(role, halted.value, waiting.value, telemetry.detection);
 const updatable = computed(() => ({
-  L: !measuring.value && !halted.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
-  R: !measuring.value && !halted.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
+  L: !measuring.value && !halted.value && !waiting.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
+  R: !measuring.value && !halted.value && !waiting.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
 }));
-/** The markers give the drift: with a measurement at hand it is Apply's turn. */
-const savesNext = computed(() => updatable.value.L && updatable.value.R && !telemetry.selfCalibration.estimate);
 
 const pipe = (role: "L" | "C" | "R") =>
   usePipeView(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
@@ -115,8 +115,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         <h3 class="way text-subheading" title="From the markers in the three pictures"><UiIcon name="grid" :size="12" />Markers<span v-if="halted" class="halted" :title="OUTPUT_OFF"><StateGlyph state="fault" :size="12" :title="OUTPUT_OFF" />halted</span><PendingWrites class="pending" :count="pendingWrites" /></h3>
         <div class="action-row">
           <UiButton :disabled="!updatable.L" :title="block('L') ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
-          <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="block('ALL') ?? 'Save both drifts'"
-            @click="update('ALL')">Save both</UiButton>
+          <UiButton :disabled="!updatable.L || !updatable.R" :title="block('ALL') ?? 'Save both drifts'" @click="update('ALL')">Save both</UiButton>
           <UiButton :disabled="!updatable.R" :title="block('R') ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />

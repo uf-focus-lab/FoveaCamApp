@@ -52,6 +52,8 @@ async function apply() {
 
 const blocked = computed(() => measureBlock(telemetry.value));
 const applyBlocked = computed(() => applyBlock(measured.value));
+/** Until a measurement can be applied, or is. */
+const measuresNext = computed(() => !blocked.value && !!applyBlocked.value && !measured.value.applied);
 const status = computed(() => stripStatus(measured.value, refused.value));
 const disagree = computed(() => measured.value.applyFault?.code === "matches_disagree");
 const rows = computed(() => [
@@ -79,7 +81,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
       <SequenceMap class="map" :box="box" :points="points" :cols="grid.cols" :rows="grid.rows" />
       <div class="action-row">
         <!-- One button for both, so that the keyboard focus stays on it. -->
-        <UiButton class="run" :variant="running ? 'running' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
+        <UiButton class="run" :variant="running ? 'running' : measuresNext ? 'primary' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
           :title="running ? 'Stop and keep what was measured' : blocked ?? 'Measure the drift from the scene, without markers'"
           @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
         <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
@@ -118,7 +120,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .run { padding-inline: var(--sp-6); }
 .range { min-inline-size: 0; }
 .status { block-size: var(--h-row); }
-.status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; font-variant-numeric: tabular-nums; }
+.status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--font-mono); white-space: pre; font-variant-numeric: tabular-nums; }
 .progress { inline-size: 7ch; }
 .count { inline-size: 5ch; text-align: end; color: var(--text-muted); }
 .words { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
@@ -149,6 +151,8 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .value.idle { stroke: var(--text-faint); }
 @container (max-width: 380px) { .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); } }
 @container (max-width: 352px) {
+  /* The words stand whole, in place of the counts. */
+  .status.warning .count { display: none; }
   .strip { grid-template-columns: var(--w-number) minmax(0, 1fr); gap: var(--sp-2) var(--sp-6); }
   .map { grid-row: 2; }
   .action-row { grid-column: 1 / -1; }

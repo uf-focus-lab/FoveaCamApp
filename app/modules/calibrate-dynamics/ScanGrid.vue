@@ -12,7 +12,7 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { CellReason, ScanCell } from "./procedure";
-import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-frame";
+import { AXIS_COLOR, stepFrame, type DynamicsSession } from "./step-frame";
 import { FLASHES_PER_BLOCK, LIVE_AXES, RINGS_PER_BLOCK, type Block, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; blocks: readonly Block[]; cells: readonly ScanCell[];
@@ -53,7 +53,7 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
         <span class="axis" :title="row.issue ? 'Fit: ' + row.issue : undefined">
-          <span :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}</span>
+          <span :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ row.eye }}{{ row.axis.toUpperCase() }}</span>
           <span class="issue" :class="{ hidden: !row.issue }"><StateGlyph :state="row.failed ? 'fault' : 'warning'" :size="11" /><span class="measure">{{ row.measure }}</span></span>
         </span>
         <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state, { flashes: c.flashesOnly && c.state === 'good' }]" :title="c.title"

@@ -7,7 +7,8 @@ import "@src/ui/native-controls.css";
 import { useSession } from "@lib/orchestrator/client";
 import ProfileMark from "@src/components/ProfileMark.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { controllerSession, useControllerGrant } from "@src/components/controller-session";
+import { controllerSession, useControllerGrant, useOutputOff } from "@src/components/controller-session";
+import { OUTPUT_OFF } from "@lib/motion-status";
 import { profileMarkTitle } from "@src/components/controller-status";
 import type { Status } from "@src/ui/status";
 import UiButton from "@src/ui/UiButton.vue";
@@ -185,9 +186,12 @@ const atVerify = computed(() => current.value === "verify");
 const nextTitle = computed(() => atVerify.value ? "Verify is the last step"
   : canAdvance.value ? "Run the next step" : telemetry.busy ? "Wait for the step to finish" : "Runs when this step passes");
 const startBlocked = computed(() => shown.value.source === "sim" ? null : telemetry.blocked);
+/** A run of the real mirrors cannot start, and the cut names its own cause. */
+const outputOff = useOutputOff();
+const halted = computed(() => !!outputOff.value && !telemetry.cut && shown.value.source !== "sim");
 const startTitle = computed(() => startBlocked.value ? `${startBlocked.value.code} · ${startBlocked.value.message}` : telemetry.phase === "fault"
   ? "Rig restoration failed: " + telemetry.message + " · Check the rig, then close and reopen Mirror Dynamics"
-  : "Lease the rig and start Aim");
+  : halted.value ? OUTPUT_OFF : "Lease the rig and start Aim");
 const STEP_VERDICT: Record<StepId, () => string | undefined> = {
   aim: () => aimCause(telemetry.aim, eyes.value) || undefined,
   pattern: () => patternCause(telemetry.pattern, eyes.value) || undefined,
@@ -311,6 +315,7 @@ function exportDraft() {
         { value: 'quick', label: 'Quick', disabled: locked, title: '10, 40 and 80 Hz' }]" />
       <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" @pointerenter="titleWhileCut">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
+      <span v-if="mode === 'live' && halted" class="halted" :title="OUTPUT_OFF"><StateGlyph state="fault" :size="12" :title="OUTPUT_OFF" />halted</span>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <span class="text-label">Profile</span><ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
@@ -404,6 +409,8 @@ function exportDraft() {
 .offline { flex: 1; min-height: 0; overflow: auto; }
 .actions { display: flex; align-items: center; gap: var(--sp-6); }
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-4); margin-left: auto; }
+.halted { flex: none; display: inline-flex; align-items: center; gap: var(--sp-4); margin-inline-start: auto; color: var(--danger-text); font: var(--fs-label)/1 var(--font-mono); }
+.halted + .profile { margin-inline-start: 0; }
 .live { min-height: 0; overflow: auto; padding: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-8); flex: 1;
   color: var(--text-strong); font: var(--fs-body) var(--font-mono); font-variant-numeric: tabular-nums; }
 .bars { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -423,6 +430,8 @@ function exportDraft() {
 .message { flex: 1 1 0; min-inline-size: 0; margin: 0; display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
+/* No room beside the bar's controls: the message has a line of its own, there in every state, so that nothing moves when it speaks. */
+@media (max-width: 1280px) { .message { order: 1; flex: 0 0 100%; } }
 .primary { min-width: var(--w-select); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .again { min-inline-size: var(--w-label); }

@@ -55,9 +55,9 @@ export function noMarker(role: "L" | "R" | "ALL", seen: Record<"L" | "C" | "R", 
 }
 
 /** Why an update of `role` cannot measure now. It reads the drift from where the mirrors hold the markers, so
- *  mirrors that are switched off give it no value. */
-export function updateBlock(role: "L" | "R" | "ALL", halted: boolean, seen: Record<"L" | "C" | "R", unknown>): string | null {
-  return halted ? OUTPUT_OFF : noMarker(role, seen);
+ *  mirrors that are switched off, or that wait for Follow, give it no value. */
+export function updateBlock(role: "L" | "R" | "ALL", halted: boolean, waiting: string | null, seen: Record<"L" | "C" | "R", unknown>): string | null {
+  return halted ? OUTPUT_OFF : waiting ?? noMarker(role, seen);
 }
 
 /** Why an update of `role` measured nothing; with every marker seen it is the mirror pose or a calibration that is missing. */

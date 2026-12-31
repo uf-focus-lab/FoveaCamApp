@@ -146,7 +146,7 @@ const pendingWrites = usePendingWrites();
       </StreamView>
     </div>
     <div class="side">
-      <UiPanel title="Cameras" line>
+      <UiPanel class="cameras" title="Cameras" line>
         <template #head>
           <UiButton class="refresh" variant="quiet" icon="refresh" title="Look for cameras again" aria-label="Look for cameras again" @click="session.call('refresh', undefined)" />
         </template>
@@ -217,6 +217,8 @@ const pendingWrites = usePendingWrites();
 <style scoped>
 .hidden { visibility: hidden; }
 
+/* A name and its values stay within one glance; the pictures take the rest. */
+.cameras > :deep(*), .buttons { inline-size: 100%; max-inline-size: 64ch; }
 .refresh { margin-inline-start: auto; }
 .camera { display: flex; align-items: center; border-inline-start: 2px solid transparent; }
 .camera:not(.active, :hover, :focus-within) { --ui-danger: var(--text-muted); }

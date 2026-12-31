@@ -5,7 +5,8 @@ import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Record2 } from "./contract";
 import { LADDER_MIN_PX, ladderShape, type LadderAxis, type LadderTone } from "./resonance";
-import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-frame";
+import { ROLE } from "@lib/camera-config";
+import { AXIS_COLOR, stepFrame, type DynamicsSession } from "./step-frame";
 import { LIVE_AXES, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; ladder: readonly LadderAxis[]; eyes: readonly LiveEye[];
@@ -70,7 +71,7 @@ const cells = computed(() => axes.value.map(({ eye, axis, l }, index) => {
   const storedOff = !!fit && storedHz !== null && (storedHz < fit.resonanceHz.min || storedHz > fit.resonanceHz.max);
   const storedTitle = storedHz === null ? "Nothing stored"
     : `Stored f₀ ${storedHz.toFixed(1)} Hz` + (storedOff ? ` · outside the fitted ${fit!.resonanceHz.min.toFixed(1)}–${fit!.resonanceHz.max.toFixed(1)} Hz` : "");
-  return { key: eye + axis, name: `${eye} ${axis.toUpperCase()}`, eyeName: EYE_NAME[eye], color: AXIS_COLOR[eye][axis], fit, failed, cause, points,
+  return { key: eye + axis, name: `${eye} ${axis.toUpperCase()}`, eyeName: ROLE[eye], color: AXIS_COLOR[eye][axis], fit, failed, cause, points,
     state, title, curve, bottom: index >= axes.value.length - LIVE_AXES.length, left: index % LIVE_AXES.length === 0,
     band: fit && { x: x(fit.resonanceHz.min), width: Math.max(0.4, x(fit.resonanceHz.max) - x(fit.resonanceHz.min)) },
     peak: fit ? x(fit.resonanceHz.value) : null,
@@ -119,7 +120,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
         </div>
         <div class="thumbs">
           <div v-for="t in c.thumbs" :key="t.slot" class="thumb"
-            :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName} streak at ${t.hz} Hz, the ${t.name} · cropped to the streak, stretched to its own range`">
+            :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName}: streak at ${t.hz} Hz, the ${t.name} · cropped to the streak, stretched to its own range`">
             <FrameView v-if="t.mat" class="frame" :mat="t.mat" :fullscreen="false" :info="false" flush />
           </div>
         </div>

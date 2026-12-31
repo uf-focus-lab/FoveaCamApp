@@ -115,7 +115,7 @@ const ranges = computed(() => {
 .step { inline-size: var(--w-number); }
 .count { inline-size: var(--w-short); }
 .times { color: var(--ui-muted); }
-.status, .range, .platform { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; }
+.status, .range, .platform { font: var(--fs-label)/var(--h-table-row) var(--font-mono); white-space: pre; }
 .platform { color: var(--text-muted); }
 .platform > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .platform.present > :first-child { color: var(--accent-bright); }

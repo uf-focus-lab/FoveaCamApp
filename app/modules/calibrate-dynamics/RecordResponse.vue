@@ -28,7 +28,7 @@ const series = computed(() => LIVE_EYES.flatMap(eye => LIVE_AXES.map(axis => {
 </template>
 
 <style scoped>
-.record-response { position: relative; display: grid; overflow: hidden; }
+.record-response { container-type: inline-size; position: relative; display: grid; overflow: hidden; }
 strong { position: absolute; color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-table-row); }
 /* A low window has no room for its axis. */
 @media (max-height: 700px) { .record-response { visibility: hidden; } }

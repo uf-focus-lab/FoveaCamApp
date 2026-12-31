@@ -147,14 +147,14 @@ dashed: highest measured frequency · ›: interval past the scale · hatched: n
 <style scoped>
 .analysis { height: 100%; min-width: 0; min-height: 0; }
 .analysis.fit { display: contents; }
-.plots { display: grid; grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 1fr) auto minmax(calc(2 * var(--h-caption)), 1fr); gap: var(--sp-6); height: 100%; min-width: 0; min-height: 0; }
+.plots { container-type: inline-size; display: grid; grid-template-rows: auto minmax(calc(2 * var(--h-caption)), 1fr) auto minmax(calc(2 * var(--h-caption)), 1fr); gap: var(--sp-6); height: 100%; min-width: 0; min-height: 0; }
 /* The grid as high as beside the ladder; the strip and the table always show every row. */
 .fitted { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: var(--sp-8); min-width: 0; min-height: 0; }
 @media (max-width: 1000px) { .fitted { grid-template-rows: var(--grid) auto; } }
 .axes { display: grid; align-content: start; gap: var(--sp-6); min-width: 0; }
 header { display: flex; gap: var(--sp-4); align-items: center; }
 thead th { color: var(--text-muted); font-weight: var(--fw-text); }
-table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+table { width: 100%; max-width: 72ch; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
 th, td { padding: 0 var(--sp-4); line-height: var(--h-table-row); border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
 .warning td { color: var(--warn); }

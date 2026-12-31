@@ -130,6 +130,8 @@ reseeding it, a recalibration or a change of motion profile does.
 A target whose newest edit the planner refused carries the reason in one word, white on red, on its card and in the
 timing row, and a red cross beside its number on the wide picture; the tooltip has the full reason.
 The volts-over-time plots have one height whatever the target, and each window its target's number.
+The panel takes the width beside the picture: its feeds and pads grow with it, its rows of controls keep theirs,
+and the plots halve the height that is left, up to 9 rows each.
 The panel shows every parameter of an object, a ring or a strip, tracked or fixed, without scrolling from 1000 × 720 up.
 While auto vergence measures, the distance field shows its distance.
 The tour button is Start or Stop and nothing else; what is wrong is a mark
@@ -259,8 +261,9 @@ An object opens when settled, and a host stall brakes and holds.
 
 ### Camera controls and target gallery
 
-The wide header exposes the camera's available frame rate, gain and exposure
-ranges. Manual adjustments temporarily enable frame-rate control or disable
+The wide header exposes the camera's available exposure, gain and frame rate
+ranges, in the order and units of a tile's caption (ms, dB); exposures are kept,
+shown and typed to 1 µs, and stepped by 0.1 ms. Manual adjustments temporarily enable frame-rate control or disable
 automatic gain or exposure as needed. On session teardown the app restores
 the original values and modes. Closing the cameras holds up the orchestrator's loop, about 0.3 s with
 synthetic cameras; the mirrors are off before. Recording checkpoints include the camera

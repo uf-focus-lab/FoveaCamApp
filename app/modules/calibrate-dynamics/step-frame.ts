@@ -11,7 +11,6 @@ export function stepFrame(session: DynamicsSession, name: string) {
   return payload && (payload.meta?.tCapture ?? 0) >= session.telemetry.preparedAt ? payloadToMat(payload) : null;
 }
 
-export const EYE_NAME = { L: "Left", R: "Right", C: "Wide" } as const;
 export const EYE_COLOR = { L: "var(--role-l)", R: "var(--role-r)", C: "var(--role-c)" } as const;
 export const AXIS_COLOR = {
   L: { x: "var(--role-l)", y: "color-mix(in srgb, var(--role-l) 55%, white)" },

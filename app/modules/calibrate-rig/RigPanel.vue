@@ -29,7 +29,7 @@ import { STATUS_TONE } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import CoverageMap from "./CoverageMap.vue";
 import { MAX_PLACEMENTS, type RigApply, type RigFault, type RigPlatform, type RigRun, type RigSaved, type RigSeen } from "./contract";
-import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, saveMark, saveOf, scaleOf, startBlock, startNext, steps, undoOf } from "./view";
+import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, savedOf, saveMark, saveOf, scaleOf, startBlock, startNext, steps, undoOf } from "./view";
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
@@ -55,10 +55,9 @@ const parts = computed(() => steps(run.value));
 const defaultPlacements = computed(() => (props.telemetry.platform.state === "absent" ? "6" : "3"));
 
 const fact = (v: number | null | undefined, digits: number, unit: string) => (v == null ? "—" : v.toFixed(digits)) + ` ${unit}`;
-const facts = computed(() => [{ name: "fit", ...fitOf(run.value) }, { name: "check", ...checkOf(run.value) }]);
+const facts = computed(() => [{ name: "fit", ...fitOf(run.value) }, { name: "check", ...checkOf(run.value) }, { name: "saved", ...savedOf(props.telemetry.saved) }]);
 
 const ROLES = ["L", "C", "R"] as const;
-const SIDE = { L: "Left fovea", C: "Wide", R: "Right fovea" };
 const columns = computed(() => ROLES.map(role => {
   const rows = quantityRows(run.value, role, props.telemetry.apply), { dots, targetDots, exposureUs, bloomPx, coverage } = run.value;
   return {
@@ -167,7 +166,7 @@ function fit(role: string) {
         <div class="strip">
           <UiCameraMark :role="c.role" />
           <MotionStatusTag v-if="c.role !== 'C' && telemetry.motion_status?.kind === 'halted'" :status="telemetry.motion_status" />
-          <span :title="`${SIDE[c.role]}: dots in the last picture${c.of ? ', of the whole target' : ''}`"><StateGlyph v-if="c.few" state="warning" title="Too few dots" :size="12" />{{ c.dots ?? "—" }}<small v-if="c.role === 'C'">/{{ c.of ?? "—" }}</small><span class="word">&nbsp;dots</span></span>
+          <span :title="`${ROLE[c.role]}: dots in the last picture${c.of ? ', of the whole target' : ''}`"><StateGlyph v-if="c.few" state="warning" title="Too few dots" :size="12" />{{ c.dots ?? "—" }}<small v-if="c.role === 'C'">/{{ c.of ?? "—" }}</small><span class="word">&nbsp;dots</span></span>
           <span title="Exposure">{{ c.exposure }}</span>
           <span title="Bloom: how far the dots move at half the exposure">bloom {{ c.bloom }}</span>
           <span class="tally" title="Quantities pinned">{{ c.pinned }}<StateGlyph :state="c.pinned.split('/')[0] === c.pinned.split('/')[1] ? 'ok' : 'idle'" title="Quantities pinned" :size="12" /></span>
@@ -180,7 +179,7 @@ function fit(role: string) {
             <span class="value">{{ row.value }}</span>
             <span class="sigma">{{ row.sigma }}</span>
             <span class="unit">{{ row.unit }}</span>
-            <StateGlyph :class="{ unmarked: row.carried }" :state="row.state" :icon="row.verdict === 'inconsistent' ? 'unlink' : undefined" :title="row.title" :size="11" />
+            <StateGlyph :class="{ unmarked: row.carried }" :state="row.state" :title="row.title" :size="11" />
           </div>
         </div>
       </article>
@@ -220,7 +219,7 @@ function fit(role: string) {
 
 <style scoped>
 .rig-panel { container-type: inline-size; display: flex; flex-direction: column; block-size: 100%; min-block-size: 0; overflow: hidden; font-size: var(--fs-body); color: var(--text); font-variant-numeric: tabular-nums; }
-.row, .change, .counts, .strip { font-family: var(--ui-mono); }
+.row, .change, .counts, .strip { font-family: var(--font-mono); }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
 
 .run { inline-size: var(--w-select); justify-content: start; }
@@ -253,6 +252,7 @@ function fit(role: string) {
 .scale { inline-size: var(--w-choice); }
 .fit { inline-size: var(--w-select); }
 .check { inline-size: 28ch; }
+.fact.saved { inline-size: 28ch; }
 .fact.warning { color: var(--warn); }
 .fault { color: var(--danger-text); }
 .chips { flex: 1 1 auto; min-inline-size: 0; display: flex; gap: var(--sp-6); }
@@ -296,7 +296,8 @@ small { color: var(--text-muted); font-size: inherit; }
 
 footer { position: relative; flex: none; display: flex; border-block-start: 1px solid var(--border); }
 .fold, .brief { display: none; }
-.details { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+/* Packed from the left: what Apply writes stands beside it. */
+.details { flex: 0 1 auto; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 64ch) minmax(0, 72ch); }
 .details > * { align-content: start; padding: var(--sp-4) var(--sp-8); min-inline-size: 0; }
 .changes { display: grid; grid-template: repeat(8, var(--h-table-row)) / repeat(2, minmax(0, 32ch)); grid-auto-flow: column; column-gap: var(--sp-12); border-inline-start: 1px solid var(--border); }
 .change { font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-muted); }
@@ -319,7 +320,7 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
   .outcome { gap: var(--sp-2); font-size: var(--fs-label); }
   .facts { flex-basis: calc(2 * var(--h-row)); flex-wrap: wrap; gap: 0 var(--sp-8); align-content: center; font-size: var(--fs-label); line-height: var(--h-row); }
   .chips { order: 1; flex: 1 0 100%; }
-  .details { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
+  .details { flex: 1; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
   .evidence { flex: 1 1 var(--w-number); }
   .row { grid-template-columns: 10px 8ch minmax(12px, 1fr) 7ch 7ch 6ch 11px; }
   .strip { gap: var(--sp-6); }
