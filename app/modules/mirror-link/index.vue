@@ -1265,7 +1265,7 @@ const statusR = computed(() => ringStatus("R"));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
   --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
   // The pads leave two sliders room between them.
-  --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 3 * var(--sp-8), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
+  --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
   --wide: max(var(--tile), var(--w-slider) + var(--w-slider-min));
   --gutter: max(var(--sp-8), min((var(--wide) + var(--pad) + 2 * var(--sp-8) - 2 * var(--tile)) / 2, (100vw - 2 * var(--sp-8) - 3 * var(--tile)) / 2));
@@ -1283,7 +1283,7 @@ const statusR = computed(() => ringStatus("R"));
 }
 .view { min-inline-size: 0; }
 .stream { inline-size: 100%; aspect-ratio: 4 / 3; isolation: isolate; }
-.pad-group { inline-size: var(--pad); justify-self: center; }
+.pad-group { inline-size: var(--pad); justify-self: center; margin-block-start: calc(-1 * var(--sp-4)); } // the rail is the gap
 .workspace-actions {
   display: grid;
   row-gap: var(--sp-4);
@@ -1316,7 +1316,7 @@ const statusR = computed(() => ringStatus("R"));
 .scan-row, .display-controls, .scan-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--h-control) minmax(0, 1fr);
-  gap: var(--sp-4);
+  gap: var(--sp-4) var(--sp-2);
 }
 .scan-row {
   .action-hint { display: flex; gap: var(--sp-4); min-width: 0; }
@@ -1423,7 +1423,7 @@ const statusR = computed(() => ringStatus("R"));
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
 .display-eye { --w-label: var(--w-choice); display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
 h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
-.display-toggles { display: flex; justify-content: space-between; gap: var(--sp-4); > * { flex: none; } }
+.display-toggles { display: flex; justify-content: space-between; gap: var(--sp-2); > * { flex: none; } }
 .scan-controls { margin-block-start: var(--sp-4); }
 :is(.display-eye, .scan-eye):first-child { grid-column: 1; }
 :is(.display-eye, .scan-eye):nth-child(2) { grid-column: 3; }
@@ -1461,6 +1461,7 @@ h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-ro
   & + & { border-inline-start: 1px dashed var(--border); padding-inline-start: var(--sp-8); }
 }
 
+.gains .close { margin-inline-start: auto; }
 .dofs { display: grid; gap: var(--sp-2); }
 // The other page of the drawer; while that is closed a band, which the page gives its height.
 .vergence-panel {
