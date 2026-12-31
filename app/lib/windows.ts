@@ -338,7 +338,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Settings",
-    bounds: { width: 760, height: 680, minWidth: 560, minHeight: 440 },
+    bounds: { width: 760, height: 440, minWidth: 560, minHeight: 440 },
   },
   telecanvas: {
     // TeleCanvas window (standalone dual-mode module) — the live projection
