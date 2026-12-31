@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
-<!-- The exposure and gain in force, in the caption of a camera's tile. A value that has no room leaves
-     whole, the gain first; a press opens the tile's menu.
+<!-- The exposure and gain in force, in the caption of a camera's tile. They show both or not at all;
+     a press opens the tile's menu.
      spec: docs/spec/application/camera-controls.md#caption -->
 <script setup lang="ts">
 import { computed } from "vue";
@@ -13,7 +13,7 @@ const shown = computed(() => captionValues(values.value));
 
 <template>
   <button v-if="shown.texts.length" type="button" class="camera-readout" tabindex="-1" :title="`${shown.title}\nClick to set`">
-    <span v-for="text in shown.texts" :key="text">{{ text }}</span>
+    <span class="all"><span v-for="text in shown.texts" :key="text">{{ text }}</span></span>
   </button>
 </template>
 
@@ -39,12 +39,12 @@ const shown = computed(() => captionValues(values.value));
   cursor: pointer;
   pointer-events: none;
 }
-/* Holds the first line, so that a value wider than the room wraps out of sight. */
+/* Holds the first line, so that values wider than the room wrap out of sight together. */
 .camera-readout::before { content: ""; inline-size: var(--sp-4); block-size: var(--h-caption); }
 /* Pressed on its text only, not on the room beside it. */
-.camera-readout > span { flex: none; pointer-events: auto; }
+.all { display: flex; flex: none; pointer-events: auto; }
 /* No change of a value moves what stands beside it. */
-.camera-readout > span:first-of-type { min-inline-size: 8ch; }
-.camera-readout > span + span::before { content: "·"; margin-inline: var(--sp-4); }
+.all > span:first-of-type { min-inline-size: 8ch; }
+.all > span + span::before { content: "·"; margin-inline: var(--sp-4); }
 .camera-readout:hover { color: var(--text); }
 </style>

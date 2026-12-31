@@ -456,6 +456,7 @@ function mouseEdge(point: FramePointer | null) {
   outline: 2px solid var(--theme, gray);
 
   .title {
+    container: caption / inline-size;
     position: absolute;
     // As wide as the column of a picture narrower than it.
     inset-inline: calc(var(--title-outset, 0px) * -1);

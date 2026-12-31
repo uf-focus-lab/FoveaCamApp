@@ -524,7 +524,6 @@ window.addEventListener("keydown", (e) => {
 .capture { flex: 1; }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
-.stream :deep(> .title) { container: caption / inline-size; }
 @container caption (width < 345px) { .split-tag .word { display: none; } }
 .remote { inline-size: var(--w-choice); }
 /* As wide as two panels of a drawer. */

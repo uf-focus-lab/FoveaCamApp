@@ -81,8 +81,8 @@ Two controls never set the same value. One rule, in `app/orchestrator/camera-set
 
 Source: `CameraReadout.vue`, `PairMarks.vue`, `camera-values.ts`, `trigger-status.ts` in `app/src/components/`.
 
-- The caption of a camera's tile shows the exposure and gain in force. In a narrow tile the gain goes first,
-  then the exposure, then Fullscreen, which the menu has too, each as a whole; only then is the name cut.
+- The caption of a camera's tile shows the exposure and gain in force. In a narrow tile the words of
+  the marks go first (their glyphs stay), then exposure and gain together, then Fullscreen, which the menu has too, each as a whole; only then is the name cut.
   Manage Cameras has the values in its rows and not in its captions. A click opens the tile's menu. The `title` says who else sets
   a value.
 - Between the foveas' tiles stand the marks of the pair: a chain while an edit of one sets both, and in the
