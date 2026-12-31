@@ -356,7 +356,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     sandbox: true,
     title: "FoveaCam Duo — TeleCanvas",
     // As high as its 16:9 preview and one line need.
-    bounds: { width: 720, height: 510, minWidth: 480, minHeight: 360 },
+    bounds: { width: 720, height: 474, minWidth: 480, minHeight: 360 },
   },
   connector: {
     singleton: true,

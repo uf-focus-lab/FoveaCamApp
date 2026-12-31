@@ -27,5 +27,5 @@ async function run() {
 </script>
 
 <template>
-  <UiButton variant="quiet" :icon="outcome ?? icon" :title="title" :aria-label="title" :disabled="disabled" @click="run" />
+  <UiButton variant="quiet" :icon="outcome ?? icon" :title="title" :aria-label="title" :disabled="disabled" @click="run"><slot /></UiButton>
 </template>

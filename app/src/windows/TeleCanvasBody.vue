@@ -15,6 +15,7 @@ import { mountView, type ViewHandle } from "telecanvas/view";
 import { IDLE_TELECANVAS_STATUS, type TeleCanvasStatus } from "@lib/telecanvas";
 import { content } from "../components/telecanvas/registry";
 import UiButton from "../ui/UiButton.vue";
+import CopyButton from "../connector/CopyButton.vue";
 
 const status = shallowRef<TeleCanvasStatus>(IDLE_TELECANVAS_STATUS);
 let disposeStatus: (() => void) | null = null;
@@ -25,7 +26,7 @@ onMounted(async () => {
 
 /** 480 x 270 mm is the viewBox the app windows draw for, so the 16:9 box shows it whole. */
 const hostUrl = computed(() => status.value.mode === "host" && status.value.listening ? `http://127.0.0.1:${status.value.port}/` : null);
-const line = computed(() => status.value.error ?? (status.value.urls.join("  ") || "Server off"));
+const line = computed(() => status.value.error ?? (status.value.urls.length ? null : "Server off"));
 const openSettings = () => window.foveaBridge.openConfigWindow();
 const previewBox = ref<HTMLElement | null>(null);
 let view: ViewHandle | null = null;
@@ -51,11 +52,12 @@ onUnmounted(() => {
 
 <template>
   <div class="scroll ui-controls native-controls">
-    <div class="preview" ref="previewBox" title="What the app's own server shows; otherwise the splash">
+    <div class="preview" ref="previewBox" title="What a display that opens the address shows">
       <svg v-if="!hostUrl" viewBox="-240 -135 480 270" v-html="content"></svg>
     </div>
     <footer>
-      <span :class="{ fault: status.error }" :title="line">{{ line }}</span>
+      <span v-if="line" class="line" :class="{ fault: status.error }" :title="status.error ? undefined : 'Set the server in the Settings'">{{ line }}</span>
+      <div v-else class="line"><CopyButton v-for="url in status.urls" :key="url" :text="url" title="Copy this address for a display">{{ url }}</CopyButton></div>
       <UiButton icon="sliders" title="TeleCanvas settings" @click="openSettings">Settings</UiButton>
     </footer>
   </div>
@@ -77,8 +79,9 @@ footer {
   gap: var(--sp-12);
   font-size: var(--fs-body);
 
-  span {
+  .line {
     flex: 1;
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -92,7 +95,7 @@ footer {
   width: 100%;
   aspect-ratio: 16 / 9;
   background-color: var(--bg-canvas);
-  border: 2px solid var(--border-muted);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
   // Both the Vue-owned mirror svg and the mountView-appended svg fill the box.
