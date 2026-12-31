@@ -128,10 +128,8 @@
 .ui-controls .ui-segmented button.is-selected:active {
   box-shadow: none;
 }
-.ui-controls .ui-segmented button:focus-visible { outline-offset: -2px; }
-.ui-controls .ui-segmented button.is-selected:focus-visible {
-  outline-color: var(--ui-bg);
-}
+/* Over its neighbours. */
+.ui-controls .ui-segmented button:focus-visible { position: relative; z-index: 1; }
 .ui-controls .ui-toggle.ui-small .ui-toggle-track { width: 24px; height: 13px; padding: 1px; }
 .ui-controls .ui-toggle.ui-small .ui-toggle-track span { width: 9px; height: 9px; }
 @media (forced-colors: active) {
@@ -140,7 +138,6 @@
     background-color: Highlight;
     color: HighlightText;
   }
-  .ui-controls .ui-segmented button.is-selected:focus-visible { outline-color: HighlightText; }
 }
 .ui-refused {
   outline: 1px solid var(--ui-danger, var(--danger-text));

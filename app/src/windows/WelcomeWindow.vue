@@ -256,7 +256,8 @@ function openConfig() {
   }
   button.lacking { opacity: .5; }
   button > :deep(svg) { inline-size: 16px; }
-  button:is(:hover, :focus-visible) { filter: none; opacity: 1; border-color: var(--color); background: var(--tint-1); outline: none; }
+  button:is(:hover, :focus-visible) { filter: none; opacity: 1; border-color: var(--color); background: var(--tint-1); }
+  button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
   button:active { background: var(--tint-2); }
 
   .footnote {

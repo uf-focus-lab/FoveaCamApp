@@ -1,12 +1,13 @@
 <script setup lang="ts" generic="T extends string | number">
 // An inline, text-styled <select>: the text and the chevron of a menu. The native picker
 // still opens on click. Pass <option> children through the default slot, e.g.:
-//   <InlineSelect v-model="view">
+//   <InlineSelect v-model="view" label="View">
 //     <option value="sliced">Sliced</option>
 //   </InlineSelect>
 import { ref } from "vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 
+defineProps<{ label: string }>();
 const model = defineModel<T>();
 const select = ref<HTMLSelectElement>();
 
@@ -25,7 +26,7 @@ function open(e: MouseEvent) {
 
 <template>
   <span class="inline-select" @click="open">
-    <select ref="select" v-model="model">
+    <select ref="select" v-model="model" :aria-label="label" :title="label">
       <slot />
     </select>
     <UiIcon class="affordance" name="chevron-down" :size="12" />
@@ -52,6 +53,8 @@ function open(e: MouseEvent) {
     opacity: 0.6;
     transition: opacity 0.1s ease;
   }
+
+  &:has(:focus-visible) { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 
   &:hover .affordance {
     opacity: 1;

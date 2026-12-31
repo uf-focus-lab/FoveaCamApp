@@ -14,7 +14,7 @@ defineEmits<{ 'back-to-home': [] }>();
   <div class="window-chrome" :class="{ 'native-chrome': native }">
     <div v-if="leftInset" class="drag-strip" :style="{ width: leftInset + 'px' }"></div>
     <div v-if="$slots.leading" class="chrome-controls"><slot name="leading" /></div>
-    <button v-if="homeButton" class="window-title home-button" type="button"
+    <button v-if="homeButton" class="window-title home-button" type="button" title="Back to Welcome"
       @click="$emit('back-to-home')">{{ title }}</button>
     <div v-else-if="title" class="window-title drag-label">{{ title }}</div>
     <template v-if="subtitle">
@@ -55,6 +55,7 @@ defineEmits<{ 'back-to-home': [] }>();
   border: 0;
 }
 .home-button:hover { cursor: pointer; background: var(--border); }
+.home-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 .home-button:active { outline: 2px solid var(--accent); }
 .drag-strip { height: 100%; flex: none; }
 .fill { flex: 1 0 0; position: relative; }

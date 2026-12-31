@@ -10,6 +10,7 @@ import { NoCheck } from "@lib/util/vue";
 import { pointerObscured } from "@lib/pointer-obscured";
 import { frameLatest } from "@src/composables/liveInput";
 import { snapshotPreviewFrame, type PreviewCaptureFrame } from "@lib/capture-preview";
+import { titleWhileCut } from "@src/ui/cut-title";
 import { captureFeed } from "@lib/surface/capture";
 import { surface, type FrameFeed } from "@lib/surface/client";
 import { extentOf, type Stages } from "@lib/surface/stages";
@@ -369,7 +370,7 @@ function mouseEdge(point: FramePointer | null) {
   >
     <div class="title" v-if="title !== null || !!$slots.title">
       <slot name="lead"></slot>
-      <span class="title-text" :title="title ?? undefined">{{ title }}</span>
+      <span class="title-text" :title="serial ? `Camera ${serial}` : undefined" @pointerenter="serial || titleWhileCut($event)">{{ title }}</span>
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
@@ -492,6 +493,8 @@ function mouseEdge(point: FramePointer | null) {
       flex: none;
       &:not(.on) { display: none; }
     }
+
+    :deep(button:focus-visible) { opacity: 1; outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 
     .titlebar-icon {
       background: none;
