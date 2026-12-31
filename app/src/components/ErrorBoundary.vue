@@ -146,11 +146,9 @@ h1 {
 
     h3 {
         color: var(--text-muted);
-        font-size: var(--fs-label);
-        font-weight: 500;
-        text-transform: uppercase;
+        font-size: var(--fs-title);
+        font-weight: 600;
         margin: 0 0 var(--sp-6) 0;
-        letter-spacing: 0.05em;
     }
 
     pre {

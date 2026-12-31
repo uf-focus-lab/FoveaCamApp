@@ -273,8 +273,6 @@ async function reopen(): Promise<void> {
   flex: none;
   width: 5ch;
   font-size: var(--fs-label);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   opacity: 0.7;
 }
 
