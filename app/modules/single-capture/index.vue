@@ -12,6 +12,7 @@ import { computed, inject, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { liveview } from "./contract";
+import Capture from "@src/capture";
 import NoCameras from "@src/components/NoCameras.vue";
 import { CAMERA_ROWS } from "@src/components/tile-menu";
 import FrameView from "@src/components/FrameView.vue";
@@ -20,6 +21,8 @@ import "@src/ui/native-controls.css";
 
 const session = useSession(liveview, "liveview");
 const { state, telemetry } = session;
+// The title bar's capture button and its shortcuts.
+new Capture(session, "single-capture");
 const cameraRows = inject(CAMERA_ROWS, null);
 const cameras = computed(() => [{ value: "", label: "Select a Camera" },
   ...telemetry.cameras.map((c) => ({ value: c.serial, label: `${c.serial} · ${c.vendor} ${c.model}` }))]);
