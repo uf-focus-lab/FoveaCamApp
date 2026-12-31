@@ -138,7 +138,7 @@ const projColor = "var(--warn)";
       border-radius: 50%;
     }
     &.cross {
-      font-weight: 800;
+      font-weight: var(--fw-strong);
     }
   }
   .rms {

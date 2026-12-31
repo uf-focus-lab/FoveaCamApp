@@ -9,7 +9,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { THEME } from "@lib/camera-config";
 import type { Card, Found, PartId } from "@lib/rig-cards";
-import Badge from "../components/Badge.vue";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import StateGlyph from "../components/StateGlyph.vue";
 import UiIcon from "../ui/UiIcon.vue";
 import UiPanel from "../ui/UiPanel.vue";
@@ -101,7 +101,7 @@ function focus(part: PartId, event: FocusEvent): void {
       </g>
     </svg>
     <template v-for="{ part, to } in leaders" :key="part">
-      <Badge v-if="part !== 'controller'" class="tag" aria-hidden="true" :solid="!!found[part]" :color="tone(part)" :style="{ left: `${to.x}px`, top: `${to.y}px` }">{{ part }}</Badge>
+      <UiCameraMark v-if="part !== 'controller'" class="tag" aria-hidden="true" boxed :solid="!!found[part]" :role="part" :style="{ left: `${to.x}px`, top: `${to.y}px` }" />
     </template>
     <article v-for="card in cards" :key="card.part" ref="cardElements" :data-part="card.part" class="card"
       :class="[card.part, { hot: card.part === hot, found: card.found, missing: card.found === false }]" :style="{ '--tone': tone(card.part) }"
@@ -109,7 +109,7 @@ function focus(part: PartId, event: FocusEvent): void {
       @pointerenter="hovered = card.part" @pointerleave="hovered = null" @focus="focus(card.part, $event)" @blur="focused = null">
       <UiPanel :title="card.name">
         <template #head>
-          <Badge v-if="card.part !== 'controller'" :color="tone(card.part)">{{ card.part }}</Badge>
+          <UiCameraMark v-if="card.part !== 'controller'" boxed :role="card.part" />
           <StateGlyph class="state" :title="card.title" :icon="card.found === false ? 'unlink' : undefined"
             :state="card.found === null ? 'idle' : card.found ? 'ok' : 'warning'" />
         </template>
@@ -150,7 +150,7 @@ canvas:active { cursor: grabbing; }
 .card.L { right: var(--sp-8); bottom: var(--sp-8); }
 .card.hot { border-color: var(--tone); }
 .card:focus-visible { outline: 2px solid var(--accent-bright); }
-.card.missing { color: var(--text-faint); }
+.card.missing .value { color: var(--text-faint); }
 /* The picture has no parts to light: a found card has its colour instead. */
 .picture { position: absolute; inset-inline: 0; box-sizing: border-box; padding: var(--sp-8); }
 .picture :slotted(img) { display: block; inline-size: 100%; block-size: 100%; object-fit: contain; }

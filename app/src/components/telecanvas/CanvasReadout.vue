@@ -127,7 +127,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 .revision { inline-size: 3ch; }
 .latency { inline-size: 9ch; }
 .scale { inline-size: 9ch; }
-.code { flex: none; inline-size: 15ch; overflow: hidden; text-overflow: ellipsis; color: var(--text-dim); }
+.code { flex: none; inline-size: 15ch; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); }
 .code.warning { color: var(--warn); }
 .code.fault, .url.fault { color: var(--danger-text); }
 .act { flex: none; display: flex; justify-content: end; inline-size: calc(2 * var(--h-control)); }

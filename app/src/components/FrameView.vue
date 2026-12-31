@@ -15,7 +15,6 @@ import { surface, type FrameFeed } from "@lib/surface/client";
 import { extentOf, type Stages } from "@lib/surface/stages";
 import { pagePicture } from "@lib/surface/page-picture";
 import { containRect, framePoint } from "@lib/surface/coordinates";
-import FrameOverlay from "./FrameOverlay.vue";
 import TileMenu from "./TileMenu.vue";
 import { cameraOf } from "./tile-menu";
 import { windowId } from "@lib/url-state";
@@ -429,9 +428,7 @@ function mouseEdge(point: FramePointer | null) {
       </svg>
     </template>
     <slot v-else name="empty">
-      <FrameOverlay class="no-frame-text centered" display="flex" :font-size="10">
-        No Frame
-      </FrameOverlay>
+      <div class="no-frame-text">No Frame</div>
     </slot>
     <Teleport v-if="menu && info && container" to="body">
       <TileMenu :key="menu.id" :tile="container" :title="name ?? title" :info="info" :hints="infoHints" :serial="serial"
@@ -549,10 +546,14 @@ function mouseEdge(point: FramePointer | null) {
   }
 
   .no-frame-text {
-    color: var(--text-disabled);
-    justify-content: center;
-    align-items: center;
-    padding: 0;
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--bg-canvas);
+    color: var(--text-faint);
+    font: var(--fs-title) var(--font-mono);
+    user-select: none;
   }
 
   & > .centered {

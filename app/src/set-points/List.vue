@@ -91,7 +91,7 @@ function getUnit(i: number) {
   align-items: center;
   gap: var(--sp-4);
   &:hover { background-color: var(--tint-1); }
-  &.selected { color: var(--text-bright); background-color: var(--accent); }
+  &.selected { color: var(--text); background-color: var(--accent); }
 }
 pre { margin: 0; font-family: inherit; }
 .sequence {

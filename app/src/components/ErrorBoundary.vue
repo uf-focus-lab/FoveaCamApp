@@ -98,7 +98,7 @@ function reset() {
 
 h1 {
     font-size: var(--fs-title);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-strong);
     margin: 0 0 var(--sp-12) 0;
     text-align: center;
@@ -147,7 +147,7 @@ h1 {
     h3 {
         color: var(--text-muted);
         font-size: var(--fs-title);
-        font-weight: 600;
+        font-weight: var(--fw-strong);
         margin: 0 0 var(--sp-6) 0;
     }
 

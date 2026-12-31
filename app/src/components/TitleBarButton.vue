@@ -69,7 +69,7 @@ const tooltip = computed(() => (props.disabledReason ? `${props.title} · ${prop
   border-radius: var(--radius);
   background: var(--danger);
   color: white;
-  font: 600 var(--fs-label)/1.2 var(--font-mono);
+  font: var(--fw-strong) var(--fs-label)/1.2 var(--font-mono);
   text-align: center;
   pointer-events: none;
 }

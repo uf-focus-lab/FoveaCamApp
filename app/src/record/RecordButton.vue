@@ -209,7 +209,7 @@ function handleClick() {
     font-family: var(--font-mono);
     padding: 0 var(--sp-4) var(--sp-2);
     color: var(--text-faint);
-    font-weight: 600;
+    font-weight: var(--fw-strong);
     text-align: right;
     &:first-child {
       text-align: left;
@@ -223,7 +223,7 @@ function handleClick() {
       color: var(--text-muted);
     }
     &.stream-pub {
-      color: var(--text-dim);
+      color: var(--text-strong);
       text-align: right;
     }
     &.stream-frames {

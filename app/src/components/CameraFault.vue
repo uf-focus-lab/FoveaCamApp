@@ -18,5 +18,5 @@ const props = defineProps<{ role: Role; faults: StreamFaults }>();
 <style scoped>
 /* Covers a frozen last frame to its rounded edge, and FrameView's empty text (z-index 10). */
 .camera-fault { position: absolute; inset: -1px; z-index: 11; display: grid; align-content: center; justify-items: center; padding: var(--sp-4); gap: var(--sp-4); background: var(--bg-canvas); }
-.reason { color: var(--text-dim); font-size: var(--fs-body); text-align: center; }
+.reason { color: var(--text-strong); font-size: var(--fs-body); text-align: center; }
 </style>

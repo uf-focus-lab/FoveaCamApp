@@ -126,7 +126,7 @@ function clearAll(): void {
 .error-tray { display: inline-flex; font-size: var(--fs-body); -webkit-app-region: no-drag; }
 .tray-popover { padding: 0; overflow: hidden; }
 .panel { display: flex; flex-direction: column; inline-size: min(48ch, 80vw); max-block-size: 60vh; line-height: var(--h-row); }
-.panel-head { display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8); font-weight: 600; }
+.panel-head { display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8); font-weight: var(--fw-strong); }
 .panel-head.ok { color: var(--ok); }
 .panel-head.warning { color: var(--warn); }
 .panel-head.fault { color: var(--danger-text); }
@@ -137,5 +137,5 @@ function clearAll(): void {
 .row-main { display: flex; align-items: center; gap: var(--sp-6); }
 .scope { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .times, .age { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.message { color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.message { color: var(--text-strong); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 </style>

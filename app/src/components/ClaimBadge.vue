@@ -66,7 +66,7 @@ onBeforeUnmount(() => clearTimeout(timer));
   color: var(--accent-bright);
   font-family: var(--font-mono);
   font-size: var(--fs-label);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;

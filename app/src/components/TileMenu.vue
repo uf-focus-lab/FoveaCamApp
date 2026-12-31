@@ -99,8 +99,7 @@ function run(action: { run(): void }) {
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }
-section + section { margin-block-start: var(--sp-4); padding-block-start: var(--sp-4); border-block-start: 1px solid var(--border-strong); }
-.info { gap: 0; }
+section + section { margin-block-start: var(--sp-4); padding-block-start: var(--sp-4); border-block-start: 1px solid var(--border); }
 strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-title); }
 .tile-menu .action { justify-content: flex-start; }
 </style>

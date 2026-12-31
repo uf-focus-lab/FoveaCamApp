@@ -77,7 +77,7 @@ const stateAt = (index: number): DisplayedStepState =>
   border: 1px solid var(--border-muted);
   border-radius: var(--radius);
   background: var(--bg-app);
-  color: var(--text-dim);
+  color: var(--text-strong);
   font-size: var(--fs-title);
   line-height: 1;
   cursor: pointer;
@@ -113,7 +113,7 @@ const stateAt = (index: number): DisplayedStepState =>
   color: var(--text-faint);
 
   &.active {
-    color: var(--text-bright);
+    color: var(--text);
   }
 
   &.done {

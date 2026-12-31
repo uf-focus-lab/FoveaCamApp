@@ -46,7 +46,7 @@ const drawer = ref(0);
 </script>
 
 <template>
-  <div class="triple-stage" :style="{ '--drawer': drawer + 'px' }">
+  <div class="triple-stage" :class="{ docked: $slots.dock }" :style="{ '--drawer': drawer + 'px' }">
     <div class="camera-row streams" :style="{ gridTemplateColumns: `repeat(${roles.length}, var(--tile))` }">
       <div v-for="role in roles" :key="role" class="column">
         <div :ref="observe" class="cell" :data-role="role">
@@ -72,7 +72,7 @@ const drawer = ref(0);
   grid-template-rows: minmax(0, 1fr);
 }
 .streams {
-  --foot: max(var(--h-caption), var(--drawer)); /* the drawer, or its handle */
+  --foot: 0px;
   --pad-column: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4) + var(--under, 0px) + var(--foot) - var(--drawer));
   --picture-column: var(--pad-column);
   --beneath: .66;
@@ -86,6 +86,7 @@ const drawer = ref(0);
   min-block-size: 0;
   padding: 0 var(--sp-8) calc(var(--sp-8) + var(--foot));
 }
+.docked .streams { --foot: max(var(--h-caption), var(--drawer)); } /* the drawer, or its handle */
 .column { display: contents; }
 .column > .cell { grid-row: 2; }
 .column > .under { grid-row: 3; }

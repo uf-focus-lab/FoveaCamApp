@@ -20,7 +20,7 @@ defineProps<{ count: number }>();
   gap: var(--sp-4);
   min-inline-size: 3ch;
   font-size: var(--fs-label);
-  font-weight: 400;
+  font-weight: var(--fw-text);
   color: var(--warn);
   font-variant-numeric: tabular-nums;
 }

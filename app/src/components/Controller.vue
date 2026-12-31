@@ -112,7 +112,7 @@ onMounted(connect);
 .body { fill: none; stroke: currentColor; stroke-miterlimit: 10; stroke-width: 1.92px; }
 .gap { stroke: var(--bg-chrome); stroke-width: 6px; }
 .dot { fill: currentColor; }
-.unknown-mark { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-dim); font-size: var(--fs-label); font-weight: 700; pointer-events: none; }
+.unknown-mark { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-strong); font-size: var(--fs-label); font-weight: var(--fw-strong); pointer-events: none; }
 .profile { position: absolute; inset: var(--sp-2) var(--sp-2) auto auto; pointer-events: none; }
 .safe { position: absolute; inset: auto 0 0 auto; pointer-events: none; }
 .card { display: grid; gap: var(--sp-2); inline-size: var(--w-slider-min); }
