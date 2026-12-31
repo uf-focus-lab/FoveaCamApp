@@ -19,9 +19,9 @@ const line = computed(() => metaLine(props.meta, isEmpty(props.image) ? null : p
 </script>
 
 <template>
-  <!-- FrameView sizes its canvas to its box only when it is given both sizes. -->
   <div class="tile">
     <div class="picture">
+      <!-- FrameView sizes its canvas to its box only when it is given both sizes. -->
       <FrameView
         v-if="!isEmpty(image)"
         :title="name"
