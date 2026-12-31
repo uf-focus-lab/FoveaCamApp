@@ -161,7 +161,7 @@ function place(point: Point2d | null) {
               vector-effect="non-scaling-stroke" />
             <g v-if="labels.has(i)" :transform="`translate(${labels.get(i)!.x} ${labels.get(i)!.y}) scale(${unit})`">
               <rect width="17" height="17" rx="2" fill="currentColor" />
-              <text x="8.5" y="13" text-anchor="middle" font-size="12" font-weight="bold" fill="#101317">{{ mark.number }}</text>
+              <text x="8.5" y="13" text-anchor="middle" font-size="12" font-weight="600" fill="#101317">{{ mark.number }}</text>
             </g>
             <circle v-if="mark.aim" :cx="mark.aim.x - mark.box.x" :cy="mark.aim.y - mark.box.y"
               :r="unit * 2.2" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
@@ -185,7 +185,7 @@ function place(point: Point2d | null) {
 <style scoped>
 .wide { margin: 0 !important; width: 100%; aspect-ratio: var(--frame-ratio); flex: none; container: wide / inline-size; }
 /* The caption row of the other pages: its controls are as high as its text. */
-.wide :deep(> .title) { height: var(--header); box-sizing: border-box; padding-block: var(--sp-8) var(--sp-2); white-space: nowrap; }
+.wide :deep(> .title) { height: var(--header); box-sizing: border-box; padding-block: var(--sp-8) 0; white-space: nowrap; }
 .wide :deep(> .title .title-slot) { gap: inherit; overflow-x: auto; scrollbar-width: thin; }
 .wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
 .placing :deep(canvas) { cursor: crosshair; }
@@ -205,7 +205,7 @@ function place(point: Point2d | null) {
 }
 @container wide (width < 700px) {
   .wide :deep(> .title > .title-text) { display: none; }
-  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
+  .wide :deep(.wide-tools) { gap: var(--sp-4); }
   .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); }
   .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
   /* It is in the menu. Project stays: it is the drag handle. */

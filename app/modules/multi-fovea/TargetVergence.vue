@@ -73,18 +73,19 @@ function setParameter(key: keyof VergenceSettings, value: number) {
 <style scoped>
 .vergence { anchor-name: --vergence; border-block: 1px solid var(--border); }
 .bar, .row, label { display: flex; align-items: center; gap: var(--sp-6); }
+label, .row > span, .status { color: var(--text-muted); font-size: var(--fs-label); }
 .bar { min-height: calc(var(--h-control) + 2 * var(--sp-2)); }
-.disclosure { flex: 1; justify-content: flex-start; padding-inline: 0; font-weight: 600; }
+.disclosure { flex: 1; justify-content: flex-start; padding-inline: 0; }
 .hidden { visibility: hidden; }
 .body { display: grid; gap: var(--sp-2); padding-bottom: var(--sp-4); }
 .row > :first-child { margin-right: auto; }
 .row :deep(.number) { width: var(--w-select); }
 .distance > span { color: var(--text-muted); font-size: var(--fs-title); }
-.status { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.status { font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Beside the column, where it covers no other row of it; over it where the column takes the whole width. */
 .parameters { position: fixed; inset: auto; position-anchor: --vergence; position-area: left span-bottom;
   position-try-fallbacks: flip-block, bottom span-left, top span-left;
   margin: 0 var(--sp-12); padding: var(--sp-8); min-width: var(--w-slider); color: var(--text); background: var(--bg-app);
   border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }
-.parameters .row + .row { margin-top: var(--sp-6); }
+.parameters .row + .row { margin-top: var(--sp-2); }
 </style>

@@ -32,8 +32,8 @@ const settingsId = useId();
 
 <style scoped>
 .auto-select, label { display: flex; align-items: center; }
-.auto-select { gap: var(--sp-2); font-size: var(--fs-body); }
-label { flex: 1; justify-content: space-between; gap: var(--sp-6); white-space: nowrap; }
+.auto-select { gap: var(--sp-2); }
+label { flex: 1; justify-content: space-between; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
 .defaults { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   margin: var(--sp-4) 0; padding: var(--sp-8); width: calc(var(--w-slider-min) + var(--w-choice)); color: var(--text); background: var(--bg-app);
   border: 1px solid var(--ui-border); border-radius: var(--radius); box-shadow: 0 4px 14px #0006; font: inherit; }

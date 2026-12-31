@@ -182,11 +182,11 @@ function setWindow(i: number, percent: number) {
 </template>
 
 <style scoped>
-.settings { display: grid; gap: var(--sp-4); }
+.settings { display: grid; gap: var(--sp-2); }
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2) var(--sp-8); }
 .frequency { display: flex; gap: var(--sp-4); align-items: center; }
 .frequency .metric { flex: 1; }
-.axis { color: var(--text-muted); }
+.axis, label, .row, .flown { color: var(--text-muted); font-size: var(--fs-label); }
 label { display: flex; align-items: center; gap: var(--sp-4); justify-content: space-between; white-space: nowrap; }
 .dials { flex-wrap: wrap; }
 .row, .pair { display: flex; align-items: center; gap: var(--sp-6); min-width: 0; }
@@ -194,8 +194,7 @@ label { display: flex; align-items: center; gap: var(--sp-4); justify-content: s
 .row > .number { width: var(--w-select); }
 .pair .number { max-width: var(--w-select); flex: 1; }
 .row > .pair:last-child { width: 68%; justify-content: flex-end; }
-.flown { font-size: var(--fs-body); color: var(--text-muted); }
 .infinity { font-size: var(--fs-title); color: var(--text-muted); }
-.program { margin: var(--sp-4) 0; }
+.program { margin: var(--sp-2) 0; }
 .dials { justify-content: space-between; }
 </style>

@@ -3,11 +3,12 @@ import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from "vue"
 import type { Point2d } from "core/Geometry";
 import type { Session } from "@lib/orchestrator/client";
 import type { MirrorPaths, MultiFoveaContract } from "./contract";
+import { THEME } from "@lib/camera-config";
 import type { MirrorScope } from "./mirror-scope";
 
 export const mirrors = [
-  { eye: "L", label: "Left mirror trajectory", color: "#39e6f0" },
-  { eye: "R", label: "Right mirror trajectory", color: "#b3ef52" },
+  { eye: "L", label: "Left mirror trajectory", color: THEME.L },
+  { eye: "R", label: "Right mirror trajectory", color: THEME.R },
 ] as const;
 
 /** Trajectory overlay per eye when the panel opens. */

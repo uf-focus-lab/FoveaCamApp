@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import UiButton from "@src/ui/UiButton.vue";
@@ -48,7 +49,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
   <section ref="root" class="paths" aria-label="Mirror paths" :class="{ blank: !scope }">
     <div class="pads">
       <div v-for="{ eye, color, label, xy } in plots" :key="eye" class="pad" :data-eye="eye">
-        <b :style="{ color }">{{ eye }}</b>
+        <UiCameraMark class="eye" :role="eye" />
         <UiPosView :pos="xy?.cursor ?? origin" :lim="limit" :label="label" :color="color" :interactive="false" bare :idle="!!off">
           <template v-if="xy">
             <path class="command" :d="xy.command" :stroke="color" />
@@ -95,7 +96,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
             </template>
           </g>
         </svg>
-        <b :style="{ color }">{{ eye }}</b>
+        <UiCameraMark class="eye" :role="eye" />
       </div>
       <div class="plot-row"><span class="volts" /><div class="ticks"><span v-for="i in 5" :key="i">{{ scope ? +(scope.spanUs * (i - 1) / 4000).toFixed(1) : "" }}{{ i === 5 ? " ms" : "" }}</span></div></div>
     </div>
@@ -103,14 +104,14 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 </template>
 
 <style scoped>
-.paths { display: flex; flex-direction: column; border-bottom: 1px solid var(--border-strong); padding-top: var(--sp-4); }
+.paths { display: flex; flex-direction: column; border-bottom: 1px solid var(--border); padding-top: var(--sp-4); }
 .pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .pad { position: relative; }
-b { position: absolute; z-index: 1; font: 600 var(--fs-body) var(--font-mono); pointer-events: none; }
+.eye { position: absolute; z-index: 1; pointer-events: none; }
 /* Inside the corners of the pad. */
-.pad > b { inset: var(--sp-4) auto auto var(--sp-6); }
+.pad > .eye { inset: var(--sp-4) auto auto var(--sp-6); }
 .at { position: absolute; inset: auto var(--sp-6) var(--sp-4) auto; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; }
-.plot > b { inset-inline-end: var(--sp-4); }
+.plot > .eye { inset-inline-end: var(--sp-4); }
 /* Both share one axis of time, and the height that the panel has left. */
 .time { flex: 1 1 calc(4 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-2);
   color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; }
@@ -133,7 +134,7 @@ path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: ro
 .intended { stroke-width: 2.5; stroke-linecap: butt; opacity: .9; }
 .pad :deep(.pos-marker) { display: none; }
 .path-tools { flex: none; display: flex; align-items: center; gap: var(--sp-12); min-height: var(--h-control); }
-.disclosure { padding: 0 var(--sp-2); font-size: var(--fs-label); font-weight: 600; color: var(--text-strong); }
+.disclosure { padding: 0 var(--sp-4); }
 .legend { display: flex; align-items: center; gap: var(--sp-8); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
 .legend > span { display: flex; align-items: center; gap: var(--sp-4); }
 .legend i { width: 12px; border-block-start: 2px solid currentColor; }

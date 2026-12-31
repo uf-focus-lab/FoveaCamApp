@@ -1,5 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import UiPageBar from "@src/ui/UiPageBar.vue";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
 import type { TrackingKernel } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";
@@ -349,7 +351,7 @@ async function reseed() {
             <UiButton v-for="{ eye, label, color } in mirrors" :key="eye" class="path-toggle ui-small"
               :title="label" :aria-label="label" :pressed="pinned[eye]" :style="{ '--trace': color }"
               @mouseenter="preview = eye" @mouseleave="preview = undefined" @click="toggle(eye)">
-              {{ eye }}
+              <UiCameraMark :role="eye" />
               <svg viewBox="0 0 16 8" aria-hidden="true">
                 <path d="M1 6C5 6 4 2 8 2S11 6 15 6" :stroke-dasharray="eye === 'R' ? '2 2' : '4 2'" />
               </svg>
@@ -363,7 +365,7 @@ async function reseed() {
       </div>
       <div class="roster">
         <div class="target-actions">
-          <strong>Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
+          <strong class="text-heading">Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
           <AutoSelectControls v-model:enabled="autoSelect" v-model:base-hz="baseHz" v-model:stereo="stereo" />
           <label class="auto-order" title="Reorder each pass for the fastest tour · off follows the list">
             Auto reorder <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" title="Reorder each pass for the fastest tour · off follows the list" />
@@ -405,7 +407,7 @@ async function reseed() {
     </div>
 
     <aside class="config" aria-label="Multi Tracking controls">
-      <header class="config-title">
+      <UiPageBar class="config-title">
         <UiButton class="tour" :class="{ running: tour.button.running }" :icon="tour.button.icon" variant="quiet" :pending="tour.button.pending"
           :disabled="!tour.button.action && !tour.button.pending" :aria-label="tour.button.title" :title="tour.button.title"
           @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()" />
@@ -418,7 +420,7 @@ async function reseed() {
             :disabled="!recovering" @click="retry" />
         </span>
         </span>
-        <strong><span class="word">Target </span><b :style="{ '--tint': rows[selected]?.color }">#{{ rows[selected]?.number ?? "–" }}</b></strong>
+        <strong class="text-heading"><span class="word">Target </span><b :style="{ '--tint': rows[selected]?.color }">#{{ rows[selected]?.number ?? "–" }}</b></strong>
         <span v-if="current?.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
         <fieldset class="assignment-controls" :disabled="!current">
           <UiSegmented wide label="Fovea assignment" :options="assignmentOptions" :model-value="current ? assignment(current) : null"
@@ -428,7 +430,7 @@ async function reseed() {
               :disabled="!current || assignment(current) !== 'mono'" @update:model-value="current && setAutoMono(current, $event)" />
           </label>
         </fieldset>
-      </header>
+      </UiPageBar>
       <div class="config-scroll">
         <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
         <fieldset :key="shown.id" class="details" :class="{ hidden: !current }" :disabled="!current">
@@ -457,7 +459,7 @@ async function reseed() {
 </template>
 
 <style scoped>
-.desk { --header: calc(var(--h-control) + var(--sp-8)); background: var(--bg-panel-alt); color: var(--text-strong); font-size: var(--fs-body);
+.desk { --header: calc(var(--sp-8) + var(--h-caption)); background: var(--bg-panel-alt); color: var(--text); font-size: var(--fs-body);
   height: 100%; min-height: calc(24 * var(--h-row)); display: flex; container: desk / size; }
 .scene {
   --gutter: var(--sp-8);
@@ -484,13 +486,12 @@ async function reseed() {
   background: color-mix(in srgb, var(--trace) 12%, var(--bg-app)); }
 .gallery { order: -1; margin-right: var(--sp-8); flex: none; }
 .loop-rate { flex: none; margin-left: var(--sp-12); color: var(--text-muted); font-size: var(--fs-label); }
-.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 var(--fs-label) var(--font-mono); }
-.target-actions, .config-title, .recovery, .info { display: flex; align-items: center; gap: var(--sp-6); }
+.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text); font-size: var(--fs-body); }
+.target-actions, .recovery, .info { display: flex; align-items: center; gap: var(--sp-6); }
 .target-actions { height: var(--actions); flex-shrink: 0; }
-.target-actions strong { font-size: var(--fs-title); }
 .target-actions > * { position: relative; z-index: 1; }
-.auto-order { display: flex; align-items: center; gap: var(--sp-6); white-space: nowrap; font-size: var(--fs-body); }
-.count { margin-right: auto; color: var(--text-muted); }
+.auto-order { display: flex; align-items: center; gap: var(--sp-6); white-space: nowrap; color: var(--text-muted); font-size: var(--fs-label); }
+.count { margin-right: auto; color: var(--text-muted); font-size: var(--fs-label); }
 .targets { display: grid; grid-auto-flow: column; grid-auto-columns: min(var(--tile-width), 100%);
   gap: var(--sp-6); overflow: auto; align-content: start; min-height: var(--tile-height); scrollbar-width: thin; }
 .tile { position: relative; min-width: 0; aspect-ratio: 4 / 3; border-radius: var(--radius); overflow: hidden;
@@ -519,9 +520,8 @@ b { color: var(--tint); }
 /* A label, a mode and a slider: at its least width, and beyond its largest. It takes what the picture leaves. */
 .config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
   flex: 1000 0 calc(var(--lanes) + var(--w-slider-min)); max-inline-size: calc(var(--lanes) + var(--w-slider) + var(--sp-12)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
-  border-left: 1px solid var(--border-strong); background: var(--bg-app); }
-.config-title { flex: none; min-height: var(--header); padding-inline: var(--sp-8); white-space: nowrap;
-  border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
+  border-left: 1px solid var(--border); background: var(--bg-app); }
+.config-title { white-space: nowrap; background: var(--bg-panel-alt); }
 .tour { flex: none; }
 .tour.running { color: var(--ok); }
 /* The mark's name and the recovery share their place. */
@@ -532,7 +532,7 @@ b { color: var(--tint); }
 .hidden { visibility: hidden; }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--fs-label); }
 .assignment-controls, .assignment-auto { display: flex; align-items: center; gap: var(--sp-4); }
-.assignment-controls { margin: 0 0 0 auto; border: 0; padding: 0; min-width: 0; font-size: var(--fs-label); }
+.assignment-controls { margin: 0 0 0 auto; border: 0; padding: 0; min-width: 0; font-size: var(--fs-label); color: var(--text-muted); }
 @container config (width < 380px) { .word { display: none; } }
 .config-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-8); display: flex; flex-direction: column; }
 /* The plots over time take what is left. */
@@ -555,10 +555,9 @@ b { color: var(--tint); }
 @container scene (aspect-ratio >= 4/3) {
   .stage { grid-row: 1 / -1; width: min(100%, var(--frame-height) * var(--frame-ratio) + 2 * var(--gutter)); }
   .roster { grid-column: 2; grid-row: 1 / -1; width: var(--w-slider-min); padding-inline: var(--sp-8);
-    background: var(--bg-app); border-left: 1px solid var(--border-strong); }
+    background: var(--bg-app); border-left: 1px solid var(--border); }
   .target-actions { height: auto; flex-wrap: wrap; gap: var(--sp-4); padding-block: var(--sp-8); }
   .auto-order { order: 1; width: 100%; justify-content: space-between; }
-  .target-actions strong { font-size: var(--fs-title); }
   .targets { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); min-height: 0; }
 }
 </style>

@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import ProfileMark from "@src/components/ProfileMark.vue";
 import { useControllerGrant } from "@src/components/controller-session";
 import { computed } from "vue";
@@ -141,7 +142,7 @@ function toggleLink() {
 <template>
   <section class="monitor" aria-label="Fovea camera views">
     <div class="feeds">
-      <div v-for="{ eye, color, enabled, unused, tile } in feeds" :key="eye" :data-eye="eye">
+      <div v-for="{ eye, enabled, unused, tile } in feeds" :key="eye" :data-eye="eye">
         <div class="feed" :data-eye="eye">
           <FrameView :feed="tile?.feed" :stages="tile?.stages" :fullscreen="false" :info="false">
             <template #suffix><CameraFault :role="eye" :faults="session.telemetry.streamFaults" /></template>
@@ -149,8 +150,8 @@ function toggleLink() {
               <div v-if="unused" class="unused">Fovea unused</div>
             </template>
           </FrameView>
-          <div class="feed-label" :style="{ color }">
-            <span>{{ eye }}</span>
+          <div class="feed-label">
+            <UiCameraMark :role="eye" />
             <UiToggle v-if="definition" :model-value="enabled"
               :label="eye === 'L' ? 'Left fovea enabled' : 'Right fovea enabled'"
               class="ui-small" :disabled="autoMono" @update:model-value="toggleEye(definition, eye)" />
@@ -217,15 +218,15 @@ function toggleLink() {
 .feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: var(--radius); }
 .feed :deep(.container) { position: absolute; inset: 0; z-index: 0; margin: 0 !important; }
 .unused { position: absolute; inset: 0; display: grid; place-items: center;
-  color: var(--text-muted); font: 500 var(--fs-body) var(--font-mono); }
-.feed-label, .feed b { position: absolute; top: var(--sp-4); z-index: 1; background: #090b0ec9; padding: 0 var(--sp-4);
-  font: 600 var(--fs-label) var(--font-mono); border-radius: var(--radius); }
+  color: var(--text-muted); font: var(--fs-body) var(--font-mono); }
+.feed-label, .feed > b { position: absolute; top: var(--sp-4); z-index: 1; background: #090b0ec9; padding: 0 var(--sp-4);
+  font: var(--fw-strong) var(--fs-label) var(--font-mono); border-radius: var(--radius); }
 .feed-label { left: var(--sp-4); display: flex; align-items: center; gap: var(--sp-6); }
-.feed b, .transfer { right: var(--sp-4); }
+.feed > b, .transfer { right: var(--sp-4); }
 .transfer { position: absolute; top: var(--sp-4); z-index: 1; padding-inline: var(--sp-4); }
 .transfer-icon.points-left { transform: scaleX(-1); }
 .settings { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); }
-.settings > button { justify-self: start; font-size: var(--fs-label); }
+.settings > button { justify-self: start; }
 [data-eye="R"] .settings > button { justify-self: end; }
 /* In the line between the two columns, at the middle of the rows it links. */
 [data-eye="L"] .settings { margin-inline-end: var(--sp-8); }
@@ -233,9 +234,8 @@ function toggleLink() {
 .link { position: absolute; inset: auto 0 var(--sp-4); display: grid; place-items: center; block-size: calc(3 * var(--h-control) + 2 * var(--sp-2)); pointer-events: none; }
 .link > * { pointer-events: auto; }
 .rates { display: flex; gap: var(--sp-12); align-items: center; min-height: var(--h-control); font-variant-numeric: tabular-nums;
-  border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
-.rates b { color: var(--text-strong); font-weight: 600; }
-.rates b { display: inline-block; text-align: end; }
+  border-bottom: 1px solid var(--border); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
+.rates b { display: inline-block; text-align: end; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-text); }
 .rates .w4 { min-inline-size: 4ch; }
 .rates .w3 { min-inline-size: 3ch; }
 .rates .warn, .rates .warn b { color: var(--warn); }

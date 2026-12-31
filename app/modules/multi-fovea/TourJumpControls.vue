@@ -38,10 +38,9 @@ const flown = computed(() => `Mean gap flown · largest predicted path distortio
 
 <style scoped>
 .tour-jump, label { display: flex; align-items: center; gap: var(--sp-4); }
-.tour-jump { flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); font-size: var(--fs-body); white-space: nowrap; }
+.tour-jump { flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
 .jump { inline-size: var(--w-label); }
 .quality { inline-size: var(--w-number); }
-.achieved { color: var(--text-muted); }
 .achieved { width: 20ch; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 @container roster (width < 850px) {
   .achieved { display: none; }
