@@ -79,7 +79,7 @@ const points = new SetPoints();
         fill="magenta"
       />
     </svg>
-    <div class="controls">
+    <div class="controls ui-controls native-controls">
       <UiRow label="Marker ID"><UiNumberField v-model="marker_id" label="Marker ID" :min="0" :step="1" :digits="0" /></UiRow>
       <RangeSlider v-model="rx" :min="-45" :max="45" :step="0.1" :neutral="0">
         <span>Angle X</span>
@@ -94,10 +94,10 @@ const points = new SetPoints();
         <span>{{ d.toFixed(2) }}</span>
       </RangeSlider>
     </div>
-    <div class="controls">
+    <div class="controls ui-controls native-controls">
       <SetPointsEditor :points="points" />
     </div>
-    <div class="controls">
+    <div class="controls ui-controls native-controls">
       <SetPointsList :points="points" :unit="['°', '°', Scale.millimeters]" />
     </div>
   </div>
@@ -114,6 +114,7 @@ const points = new SetPoints();
   --controls: calc(4 * var(--h-control) + 3 * var(--sp-2));
   --square: min(var(--tile), var(--free) - var(--controls) - 2 * var(--sp-8) - var(--sp-4));
   display: grid;
+  align-items: stretch;
   grid-template: var(--square) minmax(var(--controls), 1fr) / repeat(3, var(--square));
   gap: var(--sp-4) var(--sp-8);
   block-size: var(--free);
