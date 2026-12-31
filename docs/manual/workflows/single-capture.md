@@ -1,6 +1,6 @@
 # Single Capture
 
-Single Capture is the simplest app: pick one connected camera and watch its live view full-window. Use it to confirm a camera is streaming, to frame a shot, or to eyeball exposure and focus before moving to a working app.
+Single Capture is the simplest app: pick one connected camera and watch its live view full-window. Use it to confirm a camera is streaming, to frame a shot, or to eyeball exposure and focus before moving to a working app. It is a viewer only — it does not itself save images or record (see [Where files come from](#where-files-come-from)).
 
 **Prerequisites:** at least one camera connected. Roles and per-camera settings from [Manage Cameras](../getting-started/manage-cameras.md) are applied automatically but are not required to view a stream.
 
@@ -22,6 +22,6 @@ To switch cameras, pick a different entry; the previous stream is torn down and 
 
 If a camera was just released by another app it may take a few seconds to become available; the view fills in once the camera opens.
 
-## Capturing
+## Where files come from
 
-The title-bar **Capture** button takes one still of the chosen camera, five raw frames stacked, and opens it for saving; see [Recording and Capture](./recording-and-capture.md) for where files land. **Record** stays disabled here: to record video, use an app with the whole camera set, for example [Manual Control](./manual-control.md).
+Single Capture has no save or record controls of its own — the title-bar **Record** and **Capture** buttons stay disabled here. It is purely a live monitor. To save stills or record video, use an app that supports it (for example [Manual Control](./manual-control.md)) and see [Recording and Capture](./recording-and-capture.md) for where files land.

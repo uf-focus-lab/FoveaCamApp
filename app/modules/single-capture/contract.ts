@@ -9,27 +9,19 @@
 // calibration or controller.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
-import { captureCommands, captureTelemetry, type CameraInfo } from "@lib/orchestrator/contracts";
+import type { CameraInfo } from "@lib/orchestrator/contracts";
 
 export type { CameraInfo };
 
 export const liveview = defineContract({
   hardware: true,
   state: { serial: "" },
-  telemetry: {
-    ready: false as boolean,
-    /** The chosen camera streams. */
-    picked: false as boolean,
-    cameras: [] as CameraInfo[],
-    ...captureTelemetry(),
-  },
+  telemetry: { ready: false as boolean, cameras: [] as CameraInfo[] },
   // No session frames: the live view binds `camera:<serial>` via usePipeView.
   frames: [] as const,
   commands: {
     /** Rescan connected cameras; also pushed as telemetry. */
     refresh: cmd<void, CameraInfo[]>(),
-    // Stills of the one camera, its raw frames stacked.
-    ...captureCommands(),
   },
 });
 

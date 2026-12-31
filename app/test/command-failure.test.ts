@@ -10,7 +10,6 @@ import { all, mount, type Node } from "./helpers/render-tree";
 import { mounted, mountTray, serveWindow } from "./helpers/served-window";
 
 vi.mock("@src/components/FrameView.vue", () => ({ default: { render: () => null } }));
-vi.mock("@src/capture", () => ({ default: class {} }));
 
 const served = defineSession("liveview", liveview, () => ({ commands: { refresh: async () => { throw Object.assign(new Error("access-denied"), { code: "busy" }); } } as never }));
 let page: Awaited<ReturnType<typeof serveWindow>>;

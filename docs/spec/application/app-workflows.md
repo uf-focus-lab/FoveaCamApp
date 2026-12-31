@@ -8,7 +8,7 @@ The trigger test captures a software-triggered frame first, then checks for a ha
 
 ## Single Capture
 
-Use one selected camera for a live preview and release the camera when the session closes. Keep the view useful for framing, focus and a quick feed check. **Capture** stacks five raw frames of the chosen camera, and a camera that is left keeps streaming until its shot is done. Nothing records here. [Operator controls](../../manual/workflows/single-capture.md)
+Use one selected camera for a live preview and release the camera when the session closes. Keep the view useful for framing, focus and a quick feed check. Recording controls remain disabled in this app. [Operator controls](../../manual/workflows/single-capture.md)
 
 ## Distortion Check
 
