@@ -365,6 +365,20 @@ async function reseed() {
       </div>
       <div class="roster">
         <div class="target-actions">
+          <span class="tour" :title="tour.button.title">
+            <UiButton :variant="tour.button.running ? 'running' : 'primary'" :icon="tour.button.icon" :pending="tour.button.pending"
+              :disabled="!tour.button.action && !tour.button.pending" :aria-label="tour.button.title" :title="tour.button.title"
+              @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()">{{ tour.button.icon === "stop" ? "Stop" : "Start" }}</UiButton>
+          </span>
+          <span class="tour-status">
+            <MotionStatusTag :status="tour.mark ? { ...tour.mark, text: recovering ? '' : markText(tour.mark, status) } : null" />
+            <span class="recovery" :class="{ hidden: !recovering }">
+              <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
+                :disabled="!recovering" @click="revert" />
+              <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="error ? 'Retry · ' + error : 'Retry'"
+                :disabled="!recovering" @click="retry" />
+            </span>
+          </span>
           <strong class="text-heading">Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
           <AutoSelectControls v-model:enabled="autoSelect" v-model:base-hz="baseHz" v-model:stereo="stereo" />
           <label class="auto-order" title="Reorder each pass for the fastest tour · off follows the list">
@@ -408,18 +422,6 @@ async function reseed() {
 
     <aside class="config" aria-label="Multi Tracking controls">
       <UiPageBar class="config-title">
-        <UiButton class="tour" :class="{ running: tour.button.running }" :icon="tour.button.icon" variant="quiet" :pending="tour.button.pending"
-          :disabled="!tour.button.action && !tour.button.pending" :aria-label="tour.button.title" :title="tour.button.title"
-          @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()" />
-        <span class="tour-status">
-        <MotionStatusTag :status="tour.mark ? { ...tour.mark, text: recovering ? '' : markText(tour.mark, status) } : null" />
-        <span class="recovery" :class="{ hidden: !recovering }">
-          <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
-            :disabled="!recovering" @click="revert" />
-          <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="error ? 'Retry · ' + error : 'Retry'"
-            :disabled="!recovering" @click="retry" />
-        </span>
-        </span>
         <strong class="text-heading"><span class="word">Target </span><b :style="{ '--tint': rows[selected]?.color }">#{{ rows[selected]?.number ?? "–" }}</b></strong>
         <span v-if="current?.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
         <fieldset class="assignment-controls" :disabled="!current">
@@ -515,15 +517,14 @@ b { color: var(--tint); }
 .summary > svg { flex: none; height: 13px; width: 13px; color: var(--tint); }
 .close { position: absolute; bottom: 0; right: 0; background: #090b0ec9; color: #edf0f5; }
 .close:not(.managed) { opacity: 0; }
-.tile:is(:hover, :focus-within) > .close { opacity: 1; }
+.tile:is(:hover, :focus-within, .selected) > .close { opacity: 1; }
 .managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
 /* A label, a mode and a slider: at its least width, and beyond its largest. It takes what the picture leaves. */
 .config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
   flex: 1000 0 calc(var(--lanes) + var(--w-slider-min)); max-inline-size: calc(var(--lanes) + var(--w-slider) + var(--sp-12)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   border-left: 1px solid var(--border); background: var(--bg-app); }
 .config-title { white-space: nowrap; background: var(--bg-panel-alt); }
-.tour { flex: none; }
-.tour.running { color: var(--ok); }
+.tour { flex: none; display: grid; inline-size: var(--w-number); }
 /* The mark's name and the recovery share their place. */
 .tour-status { flex: none; display: grid; align-items: center; font-size: var(--fs-label); }
 .tour-status > * { grid-area: 1 / 1; }

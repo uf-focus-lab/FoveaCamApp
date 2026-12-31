@@ -13,10 +13,11 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ motion: [mode: "track" | "fixed"]; programChanged: [] }>();
 // A scan's default size comes from the calibrated field.
+const scan = (name: string) => props.field ? {} : { disabled: true, title: `${name} · No wide region` };
 const programs = computed(() => [
   { label: "Object", value: "object" },
-  { label: "1D ring", value: "ring", disabled: !props.field },
-  { label: "2D strip", value: "strip", disabled: !props.field },
+  { label: "1D ring", value: "ring", ...scan("1D ring") },
+  { label: "2D strip", value: "strip", ...scan("2D strip") },
 ] as const);
 
 function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
@@ -37,7 +38,7 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
     <UiSegmented wide :options="programs" class="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram">
       <template #option="{ option }">
-        <TargetSymbol :mode="option.value" :title="option.disabled ? option.label + ' · No wide region' : option.label" />
+        <TargetSymbol :mode="option.value" :title="option.title ?? option.label" />
         <span v-if="!compact">{{ option.label }}</span>
       </template>
     </UiSegmented>

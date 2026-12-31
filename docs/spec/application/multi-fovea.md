@@ -15,7 +15,7 @@ panel takes 28 % of the width, 344 to 432 px. When the space to its left reaches
 of 4:3, the targets move into a 160 px column next to the settings and
 the camera gains the height of the target row. In narrower layouts the
 targets remain below the frame. A live 4:3 crop fills each card. The target
-number, mode and tracking status sit over the image, and the remove button under the pointer or focus.
+number, mode and tracking status sit over the image, and the remove button on the selected target and under the pointer or focus.
 The list scrolls independently of its actions.
 
 ### Automatic targets
@@ -121,7 +121,7 @@ running tour. A tour starts without a target refused from rest. The
 refused target carries a warning icon on its row (its slot is always
 reserved) whose tooltip, also on the row button and its accessible name,
 names the fault and whether the target keeps flying its last applied
-version or is not in the tour; the tour button stays green. A tracked
+version or is not in the tour; the tour button stays Stop. A tracked
 target whose program changes keeps its planner track and estimate while
 its tracker is re-armed, so its last applied visit flies on meanwhile. The session
 does not try a refused target revision again on its own (track joins,

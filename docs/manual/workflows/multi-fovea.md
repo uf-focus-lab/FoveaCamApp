@@ -5,9 +5,9 @@ a [calibrated rig](./calibration.md) and a controller that supports rolling
 visits. The mirrors start visiting the enabled targets automatically.
 Each target can hold a fixed position or follow a moving feature.
 
-The tour button at the top left of the controls panel stops the tour and starts it again. A
+**Start** / **Stop** in the Targets row starts and stops the tour. A
 stopped tour stays stopped through edits and reconnects until you press it.
-The button turns red when the tour is unavailable; hover it for the reason.
+A mark beside the button tells when the tour is unavailable; hover it for the reason.
 A warning mark beside a target number shows that its last edit leaves the
 mirror's range, or that a ring or strip keeps missing its code boundary;
 hover it for the reason. The previous tour keeps running.
