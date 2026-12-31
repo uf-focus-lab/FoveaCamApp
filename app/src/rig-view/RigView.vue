@@ -1,8 +1,8 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <!--
   The rig as it stands: its model, lit where the probe found a part, and a card for each part in a
-  corner of its own, tied to the part by a line. Without the model or WebGL: the `fallback` picture, and
-  the cards beside it.
+  corner of its own, tied to the part by a line. Without the model or WebGL: the `fallback` picture in
+  its place.
   spec: docs/spec/application/windows.md#welcome
 -->
 <script setup lang="ts">
@@ -14,7 +14,7 @@ import StateGlyph from "../components/StateGlyph.vue";
 import UiIcon from "../ui/UiIcon.vue";
 import UiPanel from "../ui/UiPanel.vue";
 import UiRow from "../ui/UiRow.vue";
-import { leaderStart, type Point } from "./leader";
+import { leaderStart, type Point, type Rect } from "./leader";
 import { rigModel } from "./model";
 import type { RigScene } from "./scene";
 
@@ -51,13 +51,15 @@ function dropScene(): void {
 }
 
 let gone = false;
-/** The rig goes between the upper and the lower cards. */
+const size = shallowRef<{ width: number; height: number; free: Rect } | null>(null);
+/** The rig, or its picture, goes between the upper and the lower cards. */
 const resize = new ResizeObserver(([entry]) => {
   const { width, height } = entry!.contentRect, card = (part: PartId) => cardElements.value!.find((element) => element.dataset.part === part)!;
   const top = card("R").offsetTop + card("R").offsetHeight;
-  scene.value?.resize(width, height, { x: 0, y: top, width, height: card("C").offsetTop - top });
+  size.value = { width, height, free: { x: 0, y: top, width, height: card("C").offsetTop - top } };
 });
 onMounted(async () => {
+  resize.observe(view.value!);
   if (!model) return;
   try {
     const [{ createRigScene }, file] = await Promise.all([import("./scene"), model()]);
@@ -65,7 +67,6 @@ onMounted(async () => {
     if (gone) return made.dispose();
     scene.value = made;
     made.setFound(found.value);
-    resize.observe(view.value!);
   } catch (error) {
     console.warn("[welcome] no 3D view:", error);
     flat.value = true;
@@ -76,6 +77,7 @@ onBeforeUnmount(() => {
   resize.disconnect();
   scene.value?.dispose();
 });
+watch([scene, size], ([made, next]) => { if (next) made?.resize(next.width, next.height, next.free); });
 watch(found, (next) => scene.value?.setFound(next));
 watch(hot, (next) => scene.value?.setHot(next));
 
@@ -91,7 +93,7 @@ function focus(part: PartId, event: FocusEvent): void {
 <template>
   <div ref="view" class="rig-view" :class="{ flat }">
     <canvas v-show="!flat" ref="canvas" aria-hidden="true" @pointermove="hover" @pointerleave="hovered = null" @dblclick="scene?.reset()"></canvas>
-    <div v-if="flat" class="picture"><slot name="fallback" /></div>
+    <div v-if="flat && size" class="picture" :style="{ top: `${size.free.y}px`, height: `${size.free.height}px` }"><slot name="fallback" /></div>
     <svg class="leaders" aria-hidden="true">
       <g v-for="{ part, from, to } in leaders" :key="part" :class="{ hot: part === hot }" :style="{ color: tone(part) }">
         <line :x1="from.x" :y1="from.y" :x2="to.x" :y2="to.y" />
@@ -149,10 +151,10 @@ canvas:active { cursor: grabbing; }
 .card.hot { border-color: var(--tone); }
 .card:focus-visible { outline: 2px solid var(--accent-bright); }
 .card.missing { color: var(--text-faint); }
-/* The cards in a column beside the picture; what is found has its colour. */
-.rig-view.flat { display: grid; grid-template-columns: 1fr min(36%, var(--w-slider)); align-content: center; gap: var(--sp-4) var(--sp-8); padding-inline: var(--sp-8); overflow-y: auto; }
-.flat .picture { grid-area: 1 / 1 / span 4; display: grid; place-items: center; min-inline-size: 0; }
-.flat .card { position: static; grid-column: 2; inline-size: auto; border-inline-start-width: 2px; }
+/* The picture has no parts to light: a found card has its colour instead. */
+.picture { position: absolute; inset-inline: 0; box-sizing: border-box; padding: var(--sp-8); }
+.picture :slotted(img) { display: block; inline-size: 100%; block-size: 100%; object-fit: contain; }
+.flat .card { border-inline-start-width: 2px; }
 .flat .card.found { border-inline-start-color: var(--tone); }
 .state { margin-inline-start: auto; }
 .seen { display: inline-grid; color: var(--text-faint); }

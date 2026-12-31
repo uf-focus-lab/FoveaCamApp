@@ -158,7 +158,9 @@ of its four parts. No hardware is opened for it.
   know which of two that is, neither.
 - **The model is optional and private**: `duo.glb` is ignored by git, and the build takes it into a lazy
   chunk when it is there. Without the file, without WebGL, or when the context is lost, the picture
-  stands in its place with the cards beside it.
+  stands in its place.
+- A found part keeps the look of its material and has a line and a glow of its role's colour around it,
+  the same for all four; highlighted, both are stronger.
 - A ghost is one flat outlined shape, and casts no shadow. What belongs to no part is a ghost only when
   none is found.
 - The rig fills the band between the upper and the lower cards. It turns 45° either way, so that the

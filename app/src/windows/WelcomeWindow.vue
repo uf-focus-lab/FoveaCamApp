@@ -107,7 +107,7 @@ function openConfig() {
   <div class="main" :style="{ top: titleBarHeight + 'px' }">
     <div class="preview-pane">
       <RigView :cards="cards">
-        <template #fallback><img src="/FoveaCam Duo Mini.png" style="max-width: 70%" /></template>
+        <template #fallback><img src="/FoveaCam Duo Mini.png" /></template>
       </RigView>
       <div class="status-row">
         <span class="dot" :class="{ ok: connected }"></span>

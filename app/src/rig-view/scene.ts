@@ -4,9 +4,9 @@
 // +Y up and +Z where the cameras look, with one node for each part that can be found.
 
 import {
-  BackSide, Box3, Color, DirectionalLight, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, NeutralToneMapping, PerspectiveCamera,
-  PlaneGeometry, PMREMGenerator, Raycaster, Scene, ShadowMaterial, Sphere, Vector2, Vector3, PCFSoftShadowMap, WebGLRenderer,
-  type Object3D,
+  BackSide, Box3, BufferAttribute, Color, DirectionalLight, Group, Mesh, MeshBasicMaterial, NeutralToneMapping, NotEqualStencilFunc, PerspectiveCamera,
+  PlaneGeometry, PMREMGenerator, Raycaster, ReplaceStencilOp, Scene, ShadowMaterial, Sphere, Vector2, Vector3, PCFSoftShadowMap, WebGLRenderer,
+  type Material, type MeshBasicMaterialParameters, type Object3D,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
@@ -26,23 +26,63 @@ const MARGIN = 8;
 const ZOOM = [0.35, 1.6] as const;
 /** A layer nothing is drawn from; its meshes can still be picked. */
 const HIDDEN = 1;
-const RIM = { found: 0.45, hot: 1.5 };
+/** Pixels of the line around a found part and of the glow outside it, and the glow's strength. */
+const EDGE = { found: { line: 1.5, glow: 5, opacity: 0.25 }, hot: { line: 2.5, glow: 6, opacity: 0.6 } };
 const GHOST = { color: 0x8a8f96, fill: 0.1, hot: 0.22, line: 0.55, width: 1.2 };
+/** Edges come before the ghosts, whose depth would hide what is seen through them. */
+const ORDER = { edge: 1, ghost: 3 };
 
+type Size = { value: Vector2 };
 /** Meshes of the model and what is drawn in their place while they are missing. */
 type Shape = { meshes: Mesh[]; ghost: { meshes: Mesh[]; fill: MeshBasicMaterial; line: MeshBasicMaterial } };
-type Part = Shape & { rim: { value: number }; anchor: Vector3; found: Found };
+type Part = Shape & { edge: ReturnType<typeof makeEdge>; anchor: Vector3; found: Found };
 
-/** Adds a fresnel edge in `tone` to a material; `rim` is shared by a part's materials. */
-function withRim(material: MeshStandardMaterial, rim: { value: number }, tone: Color): MeshStandardMaterial {
-  const own = material.clone();
-  own.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { rim, tone: { value: tone } });
-    shader.fragmentShader = "uniform float rim;\nuniform vec3 tone;\n" + shader.fragmentShader.replace("#include <emissivemap_fragment>",
-      "#include <emissivemap_fragment>\ntotalEmissiveRadiance += tone * rim * (0.015 + pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0));");
+/** Back faces moved out by `width` pixels of a view of size `view`: what shows is an outline. */
+function outline(look: MeshBasicMaterialParameters, width: { value: number }, view: Size): MeshBasicMaterial {
+  const material = new MeshBasicMaterial({ ...look, transparent: true, depthWrite: false, side: BackSide });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { view, width });
+    shader.vertexShader = "uniform vec2 view;\nuniform float width;\nattribute vec3 outward;\n" + shader.vertexShader.replace("#include <project_vertex>",
+      `#include <project_vertex>
+      vec2 out2d = (projectionMatrix * vec4(normalMatrix * outward, 0.0)).xy * view;
+      gl_Position.xy += out2d / max(length(out2d), 1e-6) * 2.0 * width / view * gl_Position.w;`);
   };
-  own.customProgramCacheKey = () => "rim";
-  return own;
+  return material;
+}
+
+/** Gives each vertex the mean normal of all that share its place, so that an outline has no gap at a corner. */
+function addOutward(meshes: readonly Mesh[]): void {
+  const at = new Vector3(), sums = new Map<string, Vector3>();
+  const each = (use: (key: string, mesh: Mesh, i: number) => void) => {
+    for (const mesh of meshes) for (let i = 0; i < mesh.geometry.attributes.position.count; i++)
+      use(at.fromBufferAttribute(mesh.geometry.attributes.position, i).toArray().map((x) => x.toFixed(5)).join(), mesh, i);
+  };
+  each((key, mesh, i) => {
+    if (!sums.has(key)) sums.set(key, new Vector3());
+    sums.get(key)!.add(at.fromBufferAttribute(mesh.geometry.attributes.normal, i));
+  });
+  for (const { geometry } of meshes) geometry.setAttribute("outward", new BufferAttribute(new Float32Array(geometry.attributes.position.count * 3), 3));
+  each((key, mesh, i) => { mesh.geometry.attributes.outward.setXYZ(i, ...sums.get(key)!.normalize().toArray()); });
+}
+
+/** Draws the geometry of `solid` again in each of `materials`, one after the other, once made visible. */
+function drawnOver(solid: readonly Mesh[], materials: readonly Material[], order: number): Mesh[] {
+  return solid.flatMap((mesh) => materials.map((material, i) => {
+    const copy = new Mesh(mesh.geometry, material);
+    copy.renderOrder = order + i;
+    copy.visible = false;
+    mesh.add(copy);
+    return copy;
+  }));
+}
+
+/** Light around a part, never on it: what the part covers is marked `ref` in the stencil, and left out. */
+function makeEdge(solid: readonly Mesh[], color: Color, ref: number, view: Size) {
+  const mark = { stencilWrite: true, stencilRef: ref, stencilZPass: ReplaceStencilOp };
+  for (const mesh of solid) mesh.material = Object.assign((mesh.material as Material).clone(), mark);
+  const line = { value: 0 }, width = { value: 0 }, look = { ...mark, color, toneMapped: false, stencilFunc: NotEqualStencilFunc };
+  const glow = outline(look, width, view);
+  return { meshes: drawnOver(solid, [outline(look, line, view), glow], ORDER.edge), line, width, glow };
 }
 
 /** Every vertex as seen along VIEW: right, up, and towards the eye, from `center`. */
@@ -66,26 +106,12 @@ async function parseModel(url: string): Promise<Group> {
 }
 
 /** One flat shape with an outline: its depth is laid down first, so that only the nearest surface is
- *  tinted, and the outline is the back faces moved out past it. Every ghost's depth comes before any tint. */
-function makeGhost(solid: readonly Mesh[], view: { value: Vector2 }): Shape["ghost"] {
-  const look = { color: GHOST.color, transparent: true, depthWrite: false };
-  const depth = new MeshBasicMaterial({ transparent: true, colorWrite: false });
-  const fill = new MeshBasicMaterial({ ...look, opacity: GHOST.fill }), line = new MeshBasicMaterial({ ...look, opacity: GHOST.line, side: BackSide });
-  line.onBeforeCompile = (shader) => {
-    shader.uniforms.view = view;
-    shader.vertexShader = "uniform vec2 view;\n" + shader.vertexShader.replace("#include <project_vertex>",
-      `#include <project_vertex>
-      vec2 out2d = (projectionMatrix * vec4(normalMatrix * normal, 0.0)).xy * view;
-      gl_Position.xy += out2d / max(length(out2d), 1e-6) * ${(2 * GHOST.width).toFixed(2)} / view * gl_Position.w;`);
-  };
-  const meshes = solid.flatMap((mesh) => [depth, fill, line].map((material, order) => {
-    const copy = new Mesh(mesh.geometry, material);
-    copy.renderOrder = 1 + order;
-    copy.visible = false;
-    mesh.add(copy);
-    return copy;
-  }));
-  return { meshes, fill, line };
+ *  tinted. Every ghost's depth comes before any tint. */
+function makeGhost(solid: readonly Mesh[], view: Size): Shape["ghost"] {
+  const { color } = GHOST, depth = new MeshBasicMaterial({ transparent: true, colorWrite: false });
+  const fill = new MeshBasicMaterial({ color, transparent: true, depthWrite: false, opacity: GHOST.fill });
+  const line = outline({ color, opacity: GHOST.line }, { value: GHOST.width }, view);
+  return { meshes: drawnOver(solid, [depth, fill, line], ORDER.ghost), fill, line };
 }
 
 function showGhost({ meshes, ghost }: Shape, missing: boolean): void {
@@ -99,7 +125,7 @@ export type RigScene = Awaited<ReturnType<typeof createRigScene>>;
 export async function createRigScene(canvas: HTMLCanvasElement, model: string, on: { drawn(anchors: Record<PartId, Point>): void; lost(): void }) {
   const loading = parseModel(model);
   loading.catch(() => {});
-  const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true });
+  const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, stencil: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = NeutralToneMapping;
   renderer.shadowMap.enabled = true;
@@ -121,19 +147,16 @@ export async function createRigScene(canvas: HTMLCanvasElement, model: string, o
     const node = rig.getObjectByName(name), meshes: Mesh[] = [];
     if (!node) throw new Error(`The rig model has no ${name}`);
     node.traverse((child) => { if (child instanceof Mesh) meshes.push(child); });
+    addOutward(meshes);
     return { node, meshes, ghost: makeGhost(meshes, view) };
   }
   const body = shapeOf("body");
-  const parts = Object.fromEntries(PARTS.map((id) => {
-    const { node, meshes, ghost } = shapeOf(NODES[id]), rim = { value: 0 }, tone = new Color(id === "controller" ? accent : THEME[id]);
+  const parts = Object.fromEntries(PARTS.map((id, i) => {
+    const { node, meshes, ghost } = shapeOf(NODES[id]), tone = new Color(id === "controller" ? accent : THEME[id]);
     const part: Part = {
-      meshes, ghost, rim, found: null,
+      meshes, ghost, found: null, edge: makeEdge(meshes, tone, i + 1, view),
       anchor: new Box3().setFromObject(node).getCenter(new Vector3()),
     };
-    for (const mesh of meshes) {
-      const material = mesh.material = withRim(mesh.material as MeshStandardMaterial, rim, tone);
-      if (id === "controller") material.color.multiplyScalar(0.55); // white takes no colour
-    }
     return [id, part];
   })) as Record<PartId, Part>;
 
@@ -181,7 +204,9 @@ export async function createRigScene(canvas: HTMLCanvasElement, model: string, o
     showGhost(part, part.found === false);
     part.ghost.fill.opacity = id === hot ? GHOST.hot : GHOST.fill;
     part.ghost.line.opacity = id === hot ? 1 : GHOST.line;
-    part.rim.value = id === hot ? RIM.hot : part.found ? RIM.found : 0;
+    const { line, glow, opacity } = id === hot ? EDGE.hot : EDGE.found;
+    for (const mesh of part.edge.meshes) mesh.visible = part.found === true || (id === hot && part.found === null);
+    [part.edge.line.value, part.edge.width.value, part.edge.glow.opacity] = [line, line + glow, opacity];
   }
 
   /** The distance at which the rig fills the free part of the view from the front, and, in pixels, how far

@@ -8,7 +8,8 @@ import type { ProbeCamera } from "./orchestrator/probe.js";
 import { rigCameras, type CameraCalibration, type RigStatus, type Stored } from "./rig-status.js";
 
 export type PartId = Role | "controller";
-export const PARTS: readonly PartId[] = ["L", "C", "R", "controller"];
+/** In the order of their cards: the upper two, then the lower two. */
+export const PARTS: readonly PartId[] = ["R", "controller", "C", "L"];
 
 /** `null`: not known. */
 export type Found = boolean | null;
@@ -85,5 +86,5 @@ function controllerCard(status: RigStatus | null): Card {
 /** `cameras` is null before the probe's first list, `status` until main has one. */
 export function rigCards(cameras: readonly ProbeCamera[] | null, status: RigStatus | null): Card[] {
   const { byRole } = rigCameras(cameras ?? []);
-  return [...(["L", "C", "R"] as const).map((role) => cameraCard(role, cameras !== null, byRole[role], status)), controllerCard(status)];
+  return PARTS.map((part) => (part === "controller" ? controllerCard(status) : cameraCard(part, cameras !== null, byRole[part], status)));
 }

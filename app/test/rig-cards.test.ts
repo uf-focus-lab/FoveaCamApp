@@ -16,7 +16,7 @@ const found = (cards: Cards) => cards.map((c) => c.found);
 
 it("nothing is missing before the probe looked", () => {
   expect(found(rigCards(null, null))).toEqual([null, null, null, null]);
-  expect(found(rigCards([L, C], status()))).toEqual([true, true, false, true]);
+  expect(found(rigCards([L, C], status()))).toEqual([false, true, true, true]);
   expect(found(rigCards([], status({}, { controller: { found: false, serial: null } })))).toEqual([false, false, false, false]);
 });
 
