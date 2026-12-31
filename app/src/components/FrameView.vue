@@ -445,14 +445,7 @@ function mouseEdge(point: FramePointer | null) {
 <style scoped lang="scss">
 .container {
   position: relative;
-  background-color: var(--bg-canvas);
-  background: repeating-linear-gradient(
-    45deg,
-    var(--bg-chrome),
-    var(--bg-chrome) 10px,
-    var(--bg-app) 10px,
-    var(--bg-app) 20px
-  );
+  background: var(--bg-panel-alt);
   overflow: visible;
   outline: 2px solid var(--theme, gray);
 
