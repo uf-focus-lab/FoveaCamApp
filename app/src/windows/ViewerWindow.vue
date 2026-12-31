@@ -11,7 +11,6 @@ You may find the full license in project root directory.
   spec: docs/spec/application/viewer.md#timeline (engine topology: #topology)
 -->
 <script setup lang="ts">
-import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Stages } from "@lib/surface/stages";
 import type { Mat } from "core/Vision";
@@ -1873,7 +1872,7 @@ function onPanelResizeUp(): void {
       <!-- ===== PREVIEW AREA: tile strip + optional property panel ===== -->
       <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits && trioLarge < 0, single: !groupedVisits }" :style="{ flex: previewFlex }">
         <section class="preview" :class="{ measured: trioLarge >= 0 }">
-          <UiPageBar class="preview-head">
+          <header class="preview-head">
             <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
             <span v-if="!master.designated" class="hint" title="No wide/center stream designated by the recorder — master is the first frame channel">
               no wide designation
@@ -1886,7 +1885,7 @@ function onPanelResizeUp(): void {
                 title="Show fovea footprint projections for every stream at the playhead. Off: only the hovered/focused stream projects."
               ><UiToggle v-model="showAllProjections" label="Show all projections" /></UiRow>
             </div>
-          </UiPageBar>
+          </header>
         <div
           ref="tilesEl"
           class="tiles"
@@ -2375,7 +2374,15 @@ function onPanelResizeUp(): void {
   background: var(--bg-chrome);
   &.measured { container-type: size; }
 
+  // Lower than a page bar: the pictures have the height.
   .preview-head {
+    box-sizing: border-box;
+    flex: none;
+    block-size: var(--h-control);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    padding: 0 var(--sp-8);
     background: var(--bg-panel-alt);
     font-size: var(--fs-label);
     color: var(--text-muted);
@@ -2441,9 +2448,9 @@ function onPanelResizeUp(): void {
       :deep(.title) { font-size: var(--fs-label); }
     }
     &.trio {
-      --around: calc(var(--h-page-bar) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
+      --around: calc(var(--h-control) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
       --big: minmax(0, calc((100cqh - var(--around)) * var(--ratio)));
-      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-page-bar) - 2 * var(--sp-8) - var(--sp-8)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
+      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-control) - 2 * var(--sp-8) - var(--sp-8)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
       display: grid;
       grid-template: repeat(2, minmax(0, 1fr)) / var(--big) var(--sp-8) var(--side);
       row-gap: var(--sp-8);
