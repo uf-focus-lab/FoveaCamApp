@@ -421,12 +421,12 @@ watch(activeTab, (t) => {
 
       <!-- ============ WORKLOADS ============ -->
       <section v-show="activeTab === 'workloads'" class="whole">
-        <h2>Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
+        <h2 class="text-heading">Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
         <WorkloadTable :rows="workloads" />
       </section>
 
       <section v-show="activeTab === 'workloads'">
-        <h2>Event-loop lag</h2>
+        <h2 class="text-heading">Event-loop lag</h2>
         <div class="row">
           <div class="stat">
             <label
@@ -447,7 +447,7 @@ watch(activeTab, (t) => {
 
       <!-- ============ CONTROL ============ -->
       <section v-show="activeTab === 'control'">
-        <h2>Controller</h2>
+        <h2 class="text-heading">Controller</h2>
         <div class="kv">
           <label>state</label>
           <span :class="controllerTone">{{ controllerState }}</span>
@@ -464,7 +464,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-show="activeTab === 'control'">
-        <h2>Motion</h2>
+        <h2 class="text-heading">Motion</h2>
         <template v-if="motion">
           <table class="lanes">
             <thead>
@@ -536,7 +536,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-show="activeTab === 'control'">
-        <h2>Serial</h2>
+        <h2 class="text-heading">Serial</h2>
         <div class="kv">
           <template v-for="row in serialRows" :key="row.label">
             <label :title="row.title">{{ row.label }}</label>
@@ -546,7 +546,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-show="activeTab === 'transport'">
-        <h2>Per-topic channel rates</h2>
+        <h2 class="text-heading">Per-topic channel rates</h2>
         <table>
           <thead>
             <tr>
@@ -571,7 +571,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-show="activeTab === 'transport'">
-        <h2>Store-hub writes</h2>
+        <h2 class="text-heading">Store-hub writes</h2>
         <div class="mono" v-if="snapshot">
           writes {{ snapshot.storeHub.writes }} · updates
           {{ snapshot.storeHub.updates }} · clears
@@ -581,7 +581,7 @@ watch(activeTab, (t) => {
 
       <!-- ============ SYSTEM ============ -->
       <section v-show="activeTab === 'system' && clockRows.length > 0">
-        <h2>Clocks</h2>
+        <h2 class="text-heading">Clocks</h2>
         <table>
           <thead>
             <tr>
@@ -607,7 +607,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-if="exits && exitCounts" v-show="activeTab === 'system'">
-        <h2 :title="exitsTooltip">
+        <h2 class="text-heading" :title="exitsTooltip">
           Instance exits <span v-if="exits.setAside" class="warn">earlier counts unreadable</span>
         </h2>
         <table class="exits">
@@ -632,7 +632,7 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-show="activeTab === 'system'">
-        <h2>Diagnostics timeline (spans)</h2>
+        <h2 class="text-heading">Diagnostics timeline (spans)</h2>
         <table>
           <thead>
             <tr>
@@ -732,12 +732,8 @@ watch(activeTab, (t) => {
   section {
     min-width: 0;
     h2 {
-      font-size: var(--fs-label);
-      letter-spacing: 0.05em;
-      color: var(--text-muted);
-      margin: 0 0 var(--sp-6);
-      border-bottom: 1px solid var(--border);
-      padding-bottom: var(--sp-4);
+      margin-block-end: var(--sp-4);
+      line-height: var(--h-caption);
     }
   }
 
@@ -762,7 +758,7 @@ watch(activeTab, (t) => {
   }
 
   .dim {
-    color: var(--text-disabled);
+    color: var(--text-faint);
   }
   .muted, .kv i {
     color: var(--text-muted);
@@ -785,7 +781,7 @@ watch(activeTab, (t) => {
     border-radius: var(--radius);
     background: var(--danger);
     color: white;
-    font-weight: 700;
+    font-weight: var(--fw-strong);
   }
   table.exits {
     width: auto;
@@ -803,13 +799,16 @@ watch(activeTab, (t) => {
 
   .kv {
     display: grid;
-    grid-template-columns: var(--w-choice) minmax(0, 1fr);
-    gap: var(--sp-2) var(--sp-8);
-    font-size: var(--fs-label);
+    grid-template-columns: var(--w-label-wide) minmax(0, 1fr);
+    grid-auto-rows: minmax(var(--h-row), auto);
+    align-items: center;
+    column-gap: var(--sp-4);
+    color: var(--text);
     font-variant-numeric: tabular-nums;
     margin-bottom: var(--sp-6);
     label {
       color: var(--text-muted);
+      font-size: var(--fs-label);
     }
   }
 
@@ -821,7 +820,7 @@ watch(activeTab, (t) => {
   }
 
   .hint {
-    color: var(--text-disabled);
+    color: var(--text-faint);
     font-style: italic;
     font-size: var(--fs-label);
   }
@@ -837,17 +836,16 @@ watch(activeTab, (t) => {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    margin: var(--sp-12) var(--sp-12) var(--sp-4);
-    padding: var(--sp-8) var(--sp-12);
+    margin: var(--sp-8) var(--sp-8) 0;
+    padding: var(--sp-8);
     border-radius: var(--radius);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
     border-left: 3px solid var(--warn);
     background: var(--bg-panel-alt);
 
     .banner-title {
       font-size: var(--fs-label);
-      font-weight: 700;
-      letter-spacing: 0.03em;
+      font-weight: var(--fw-strong);
       color: var(--warn);
     }
     .banner-detail {
@@ -881,7 +879,7 @@ watch(activeTab, (t) => {
     }
     th {
       color: var(--text-muted);
-      font-weight: 500;
+      font-weight: var(--fw-text);
     }
   }
 }

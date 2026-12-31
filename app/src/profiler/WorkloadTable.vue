@@ -50,9 +50,9 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
 <style scoped>
 .scroll { container-type: inline-size; }
 .workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
-th, td { padding: 0 var(--sp-8) 0 0; block-size: var(--h-row); text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--bg-panel-alt); box-sizing: border-box; }
-th { padding: 0; inline-size: 7.6ch; color: var(--text-muted); font-weight: 500; }
-th button { position: relative; inline-size: 100%; block-size: var(--h-row); padding: 0 var(--sp-8) 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+th, td { padding: 0 var(--sp-8) 0 0; block-size: var(--h-row); text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--border); box-sizing: border-box; }
+th { padding: 0; inline-size: 7.6ch; color: var(--text-muted); font-weight: var(--fw-text); }
+th button { position: relative; inline-size: 100%; block-size: var(--h-caption); padding: 0 var(--sp-8) 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
 th button:hover, th[aria-sort] { color: var(--text-strong); }
 th button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 .arrow { position: absolute; inset-inline-end: 0; }
@@ -65,7 +65,7 @@ td.name { color: var(--text-strong); }
 .path { display: flex; white-space: pre; }
 .path .head { overflow: hidden; text-overflow: ellipsis; }
 th.state { inline-size: 10.4ch; }
-td.state { color: var(--text-dim); }
+td.state { color: var(--text-strong); }
 th.load { inline-size: var(--w-label); }
 @container (inline-size < 860px) { .load { display: none; } }
 .track { display: flex; block-size: 6px; background: var(--bg-panel-alt); overflow: hidden; }
@@ -75,7 +75,7 @@ i.handing { background: color-mix(in srgb, var(--accent-bright) 45%, transparent
 .parked td { color: var(--text-faint); }
 .gap.stall, .stalled .state, .starved .state { color: var(--warn); }
 .saturated td { background: color-mix(in srgb, var(--danger) 14%, transparent); }
-.saturated .state { color: var(--danger-text); font-weight: 700; }
+.saturated .state { color: var(--danger-text); font-weight: var(--fw-strong); }
 .saturated i.busy { background: var(--danger-strong); }
 .saturated i.handing { background: color-mix(in srgb, var(--danger-strong) 55%, transparent); }
 </style>

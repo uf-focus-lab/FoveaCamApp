@@ -82,7 +82,7 @@ function reveal(): void {
 
 .title {
   color: var(--text-muted);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   font-size: var(--fs-label);
   display: flex;
   align-items: center;
