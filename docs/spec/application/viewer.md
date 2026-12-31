@@ -218,7 +218,7 @@ row per eye. A saved playhead takes precedence on open. Targets added later
 do not delay initial playback. Legacy raw-eye layouts are
 migrated to grouped defaults when verified visit tracks become available.
 
-For the ordinary single-row viewer layout:
+For the ordinary viewer layout:
 
 - **Tile order**: Z order = master row first, then top→bottom; a
   non-`disabled` 3D pair collapses to ONE tile at its higher (earlier) row.
@@ -242,6 +242,12 @@ For the ordinary single-row viewer layout:
   handle between adjacent tiles pointer-drags to resize that pair via
   `resizeAtDivider(sizes, i, deltaPx/rowWidthPx)` (sum preserved, each side floored
   at `MIN_TILE_FRACTION`), live during the drag and persisted on release.
+- **Three pictures**: when the order holds exactly three real tiles, the master
+  (else the first) stands as high as the panel and the other two over each other
+  beside it, on the right when the master is last in the order. Its width follows
+  from the height; the one divider sets it by hand (`tileSizes`, the rest shared
+  equally). A drag of a header changes places with the tile under the pointer.
+  Any other set of tiles, placeholders included, is the row above.
 - **Projectable tiles**: each REAL tile's
   `FrameView` carries a `:projection` descriptor `{ source:{kind:"viewer",
   recording:<basename>, tileKey}, title, theme }` so its project-to-window button /
