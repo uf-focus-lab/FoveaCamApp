@@ -153,8 +153,9 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
 .verify { --caption: var(--h-caption); --beside: calc(var(--caption) + 3 * var(--sp-6) + 3 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .hidden { visibility: hidden; }
-.n1 { grid-template-columns: minmax(0, var(--picture)); }
-.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
+/* A column is never narrower than the one line of its caption, however low the picture. */
+.n1 { grid-template-columns: minmax(0, max(var(--picture), 66ch)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, max(var(--picture), 66ch))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 /* Two lines always: one per axis, filled or not. */
 .changes { margin: 0; display: grid; grid-auto-rows: var(--h-table-row); min-height: calc(2 * var(--h-table-row)); font-variant-numeric: tabular-nums; color: var(--text-strong); }
@@ -183,7 +184,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
 .readouts .before { min-width: 12ch; color: var(--text-muted); }
-.meter { flex: 0 1 var(--w-slider-min); min-inline-size: 0; height: var(--h-table-row); overflow: visible; }
+.meter { flex: 0 1 var(--w-slider-min); min-inline-size: var(--w-label); height: var(--h-table-row); overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
@@ -199,7 +200,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
   figcaption > * { block-size: var(--h-caption); line-height: var(--h-caption); }
   .readouts { flex: 0 0 100%; }
 }
-.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
+.frame { height: auto !important; max-inline-size: var(--picture); aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }

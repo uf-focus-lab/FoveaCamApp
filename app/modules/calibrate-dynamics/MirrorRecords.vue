@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import UiCameraMark from "@src/ui/UiCameraMark.vue";
-import { computed, ref, useTemplateRef, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
@@ -42,8 +42,13 @@ const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, 
   ladder: [key: string];
   /** What the save slot shows and what blocks its Save: the window's primary mirrors it. */
   slot: [state: RecordsSlot] }>();
-/** Every field, where the window has the height for it. */
-const expanded = ref((globalThis.innerHeight ?? 0) >= 700);
+/** Every field, where the window has the height for it, until the operator says otherwise. */
+const chosen = ref<boolean | null>(null);
+const tall = ref((globalThis.innerHeight ?? 0) >= 700);
+const fitWindow = () => { tall.value = innerHeight >= 700; };
+onMounted(() => addEventListener("resize", fitWindow));
+onUnmounted(() => removeEventListener("resize", fitWindow));
+const expanded = computed({ get: () => chosen.value ?? tall.value, set: open => { chosen.value = open; } });
 
 const choices = computed(() => props.choices);
 const choose = (eye: LiveEye, axis: "x" | "y", choice: AxisChoice) => emit("choose", eye, axis, choice);
@@ -239,7 +244,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
         </tr>
       </tbody>
     </table>
-    <table v-else class="full">
+    <div v-else class="full"><table>
       <colgroup><col class="eye" /><col class="axis-name" /><col v-for="i in COLUMNS.length * fields.length" :key="i" class="number" /><col /></colgroup>
       <thead>
         <tr><th /><th /><th v-for="c in COLUMNS" :key="c.kind" :colspan="fields.length" class="group" :title="c.title">{{ c.label }}</th><th /></tr>
@@ -265,7 +270,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
           </td>
         </tr>
       </tbody>
-    </table>
+    </table></div>
     <span class="save-row">
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
         <span v-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker || !running, decide: blocker?.decide }" :title="saveTitle">
@@ -292,12 +297,17 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
 </template>
 
 <style scoped>
-.records { display: flex; gap: var(--sp-12); align-items: flex-start; font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
+.records { min-block-size: 0; display: flex; gap: var(--sp-12); align-items: flex-start; font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
 table { border-collapse: collapse; color: var(--text-strong); }
 th, td { padding: 0 var(--sp-6); block-size: var(--h-row); line-height: var(--h-table-row); text-align: right; white-space: nowrap; }
 thead th, .axis, .mark { color: var(--text-muted); font-weight: var(--fw-text); }
 /* The same columns whatever the numbers, and rows that hold Keep | Replace. */
-.full { flex: 1; inline-size: 100%; table-layout: fixed; }
+.full { flex: 1; min-inline-size: 0; min-block-size: 0; max-block-size: 100%; overflow: hidden auto; scrollbar-width: thin; }
+.full table { inline-size: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+/* The names of the columns stay over the rows that scroll. */
+.full thead { position: sticky; inset-block-start: 0; z-index: 1; background: var(--bg-app); }
+.full :is(th, td) { box-sizing: border-box; }
+.full thead th { block-size: var(--h-table-row); }
 .full .eye { inline-size: calc(3ch + 2 * var(--sp-6)); }
 .full .axis-name { inline-size: calc(1ch + 2 * var(--sp-6)); }
 .full .number { inline-size: calc(5ch + 2 * var(--sp-6)); }
@@ -314,6 +324,7 @@ td.fate > * + * { margin-left: var(--sp-4); }
 .mark { display: inline-block; inline-size: 12px; text-align: center; }
 .changed { font-weight: var(--fw-strong); color: var(--text); }
 .faded > * { opacity: .55; }
+.compact { justify-self: start; }
 .compact td.pair { text-align: left; padding: 0; }
 .axis-pair { display: inline-flex; align-items: center; gap: var(--sp-4); margin-right: var(--sp-12); height: var(--h-control); }
 .axis-pair .num { inline-size: 4ch; text-align: right; }
@@ -337,7 +348,7 @@ td.fate > * + * { margin-left: var(--sp-4); }
 @media (min-width: 1100px) { .full + .save-row { flex-direction: column; align-items: flex-end; } }
 /* Below the width that holds one line, the save row has its own. */
 @media (width < 1100px) {
-  section.records { display: grid; grid-template-columns: auto auto; justify-content: start; gap: var(--sp-6) var(--sp-12); }
+  section.records { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; justify-content: start; gap: var(--sp-6) var(--sp-12); }
   .save-row { grid-column: 1 / -1; }
 }
 /* Room for Keep | Replace on every row, filled on a conflict only. */
