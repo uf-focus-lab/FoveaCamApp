@@ -646,6 +646,12 @@ loss: the baseline filter alone shrinks an 80 Hz ring by about a third.
 
 ## Records
 
+The footer lists f₀ per axis, or every field: it opens to every field in a
+window at least 700 px high, until the operator says otherwise. In a low window
+the step's pictures give way first, down to a stage 240 px high; then the full
+table scrolls inside itself. A picture's caption keeps one line: the pass or
+fail mark, the numbers, and a spread meter at least 80 px wide.
+
 The measured record takes its gain from the triple's steering calibration,
 else from the stored record. It takes its voltage and slew limits from the
 stored record, else from the protocol limits.

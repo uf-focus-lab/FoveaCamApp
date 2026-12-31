@@ -426,12 +426,13 @@ function exportDraft() {
 .primary { min-width: var(--w-select); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .again { min-inline-size: var(--w-label); }
-.export { flex: none; }
+footer:has(.full) { flex-shrink: 1; min-block-size: calc(5 * var(--h-control)); }
+.export { flex: none; align-self: flex-start; }
 footer > :first-child { flex: 1; min-inline-size: 0; }
 .primary .count { margin-left: var(--sp-4); font-weight: var(--fw-strong); }
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .primary.worse { color: var(--warn); border-color: var(--warn); }
-.stage { container-type: size; flex: 1 1 0; min-height: var(--w-slider); overflow: hidden; margin: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
+.stage { container-type: size; flex: 1 0 0; min-height: var(--w-slider); overflow: hidden; margin: calc(-1px - var(--sp-4)); padding: var(--sp-4); border: 1px solid transparent; border-radius: var(--radius); }
 /* As high as its pictures; what they leave shows the records' response. */
 .stage.aim { flex: 10000 1 0; max-block-size: calc((100vw - 2 * var(--sp-8) - (var(--pictures) - 1) * var(--sp-8)) / var(--pictures) * 3 / 4 + var(--captions, var(--h-caption)) + var(--sp-6) + 2 * var(--sp-4) + 2px); }
 .response { flex: 1 1 0; min-block-size: 0; }
@@ -441,7 +442,8 @@ footer > :first-child { flex: 1; min-inline-size: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: var(--sp-12);
   overflow: auto; }
 .split > * { min-height: 0; }
-footer { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-8);
+/* The pictures give way first, down to the stage's least height; then the records scroll inside themselves. */
+footer { flex: none; display: flex; align-items: stretch; justify-content: space-between; gap: var(--sp-12); padding-top: var(--sp-8);
   border-top: 1px solid var(--border); }
 @media (max-width: 1000px) {
   /* The rows run on into each other; what only a run shows comes last. */

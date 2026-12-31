@@ -18,6 +18,14 @@ const onScreen = ref(true);
 const pageShown = ref(typeof document === "undefined" || document.visibilityState === "visible");
 const scope = useMirrorScope(props.session, () => onScreen.value && pageShown.value);
 const showTime = ref(true);
+/** Round steps, at most five of them, over a loop of any length. */
+const ticks = computed(() => {
+  const span = (scope.value?.spanUs ?? 0) / 1000;
+  if (!span) return [];
+  const rough = span / 5, power = 10 ** Math.floor(Math.log10(rough));
+  const step = power * [1, 2, 5, 10].find(k => k * power >= rough)!;
+  return Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => ({ at: i * step / span, text: String(+(i * step).toPrecision(6)) }));
+});
 const off = useOutputOff();
 let observer: IntersectionObserver | undefined;
 const pageVisibility = () => { pageShown.value = document.visibilityState === "visible"; };
@@ -65,15 +73,16 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
         </UiPosView>
         <span v-if="xy?.cursor" class="at" title="Modelled mirror">{{ volts(xy.cursor) }}</span>
       </div>
+      <slot />
     </div>
     <div class="path-tools">
       <UiButton class="disclosure" variant="quiet" :icon="showTime ? 'chevron-down' : 'chevron-right'" title="Volts over time"
         :aria-expanded="showTime" @click="showTime = !showTime">V / t</UiButton>
       <span v-if="showTime" class="legend">
         <span v-for="{ key, color } in axes" :key="key"><i :style="{ color }" />{{ key.toUpperCase() }}</span>
-        <i class="dashed" title="Commanded" /><i title="Modelled mirror" />
+        <span title="Commanded"><i class="dashed" />cmd</span><span title="Modelled mirror"><i />mirror</span>
       </span>
-      <small title="Full scale · tour loop">{{ scope ? "±" + limit + " V · " + ms(scope.spanUs) + " ms" : "—" }}</small>
+      <small title="Full scale · tour loop">{{ scope ? (showTime ? "" : "±" + limit + " V · ") + (scope.spanUs / 1000).toFixed(1) + " ms" : "—" }}</small>
     </div>
     <div v-if="showTime" class="time">
       <div v-for="{ eye, color, label, time } in plots" :key="eye" class="plot" :data-eye="eye">
@@ -81,8 +90,8 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
         <div class="drawing"><svg :viewBox="`0 0 ${box.width} ${box.height}`" preserveAspectRatio="none" role="img" :aria-label="label + ' over time'">
           <g v-for="i in 5" :key="i">
             <path :d="`M0 ${(i - 1) * box.height / 4}h${box.width}`" :stroke="i === 3 ? '#ffffff42' : '#ffffff1a'" />
-            <path :d="`M${(i - 1) * box.width / 4} 0v${box.height}`" stroke="#ffffff1a" />
           </g>
+          <path v-for="t in ticks" :key="t.at" :d="`M${t.at * box.width} 0v${box.height}`" stroke="#ffffff1a" />
           <g v-if="time">
             <rect v-for="(w, i) in time.windows" :key="i" class="window" :class="{ focus: w.focus, failed: !w.ok }" :color="ink(w)"
               :x="w.x" :y="box.y" :width="w.width" :height="box.height">
@@ -100,17 +109,17 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
         </svg>
         <!-- Each window's target; the drawing is stretched, so its text is not in it. -->
         <div class="numbers" aria-hidden="true"><template v-for="(w, i) in time?.windows ?? []" :key="i"><b v-if="badges.get(w.id)"
-          :style="{ insetInlineStart: `${100 * (w.x + w.width / 2) / box.width}%`, color: badges.get(w.id)!.color }">{{ badges.get(w.id)!.number }}</b></template></div></div>
+          :style="{ insetInlineStart: `${100 * (w.x + w.width / 2) / box.width}%`, color: badges.get(w.id)!.color }">{{ badges.get(w.id)!.number }}</b></template></div>
+        <div v-if="eye === 'R'" class="ticks" aria-hidden="true"><span v-for="t in ticks" :key="t.at" :style="{ insetInlineStart: `${100 * t.at}%` }">{{ t.text }}</span></div></div>
         <UiCameraMark class="eye" :role="eye" />
       </div>
-      <div class="plot-row"><span class="volts" /><div class="ticks"><span v-for="i in 5" :key="i">{{ scope ? +(scope.spanUs * (i - 1) / 4000).toFixed(1) : "" }}{{ i === 5 ? " ms" : "" }}</span></div></div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .paths { display: flex; flex-direction: column; border-bottom: 1px solid var(--border); padding-top: var(--sp-4); }
-.pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
+.pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) var(--w-label); gap: var(--sp-8); }
 .pad { position: relative; }
 .eye { position: absolute; z-index: 1; pointer-events: none; }
 /* Inside the corners of the pad. */
@@ -118,18 +127,19 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 .at { position: absolute; inset: auto var(--sp-6) var(--sp-4) auto; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; }
 .plot > .eye { inset-inline-end: var(--sp-4); }
 /* Both share one axis of time. The plots keep their height, so that the controls under them stand still. */
-.time { --plot: calc(2 * var(--h-control)); display: flex; flex-direction: column; gap: var(--sp-6);
+.time { --plot: calc(2 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-4);
   color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; }
-.plot, .plot-row { display: flex; gap: var(--sp-4); }
+.plot { display: flex; gap: var(--sp-4); }
 .plot { position: relative; block-size: var(--plot); }
 .numbers { position: absolute; inset: 0 0 auto; pointer-events: none; }
 .numbers b { position: absolute; transform: translateX(-50%); line-height: var(--h-table-row); text-shadow: 0 0 3px var(--bg-canvas); }
 .drawing { position: relative; flex: 1; min-width: 0; }
 .drawing svg { display: block; width: 100%; height: 100%; background: var(--bg-canvas); }
-.volts, .ticks { display: flex; justify-content: space-between; }
-.volts { flex: none; flex-direction: column; width: 4ch; text-align: end; line-height: 1; }
+.volts { flex: none; display: flex; justify-content: space-between; flex-direction: column; width: 4ch; text-align: end; line-height: 1; }
 .volts i { font-style: normal; }
-.ticks { flex: 1; min-height: var(--h-table-row); }
+/* Along the foot of the lower plot, each at its line. */
+.ticks { position: absolute; inset: auto 0 0; overflow-x: clip; pointer-events: none; }
+.ticks span { position: absolute; inset-block-end: 0; padding-inline-start: var(--sp-2); line-height: 1; text-shadow: 0 0 3px var(--bg-canvas); }
 path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .command { stroke-width: 1; stroke-dasharray: 2 3; opacity: .7; }
 .pad .mirror { opacity: .65; }
@@ -147,5 +157,5 @@ path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: ro
 .legend > span { display: flex; align-items: center; gap: var(--sp-4); }
 .legend i { width: 12px; border-block-start: 2px solid currentColor; }
 .legend .dashed { border-block-start: 1px dashed currentColor; }
-small { margin-inline-start: auto; color: var(--text-muted); font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
+small { margin-inline-start: auto; white-space: nowrap; color: var(--text-muted); font: var(--fs-label) var(--font-mono); font-variant-numeric: tabular-nums; }
 </style>

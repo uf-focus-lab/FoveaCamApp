@@ -9,7 +9,7 @@ You may find the full license in project root directory.
   list; FIN review is SVG-only). Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 -->
 <script setup lang="ts">
-import { useMirrorVoltRange, usePendingWrites } from "@src/components/controller-session";
+import { useMirrorVoltRange, useOutputOff, usePendingWrites } from "@src/components/controller-session";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed, ref, shallowRef, watch, watchEffect } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
@@ -117,7 +117,9 @@ const baseline = useTripleBaseline(() => state.configPath);
 const connector = useConnectorState();
 const platform = computed(() => platformOf(connector.value));
 const running = computed(() => telemetry.sequence.phase !== "idle");
-const halted = computed(() => telemetry.motion_status?.kind === "halted");
+/** The mirror output is off, as the pads show it, or the session holds the mirrors still. */
+const outputOff = useOutputOff();
+const halted = computed(() => !!outputOff.value || telemetry.motion_status?.kind === "halted");
 const blocked = computed(() => blocks({
   platform: platform.value,
   sequence: telemetry.sequence,
@@ -230,7 +232,7 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
         </StreamView>
         <MarkerTargetInputs class="marker" :session="session" role="C" :detected="!!telemetry.detection.C" />
         <div class="action-row ui-controls native-controls">
-          <UiButton :variant="fitNext ? 'default' : 'primary'" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
+          <UiButton :variant="fitNext || halted ? 'default' : 'primary'" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
           <UiButton :variant="fitNext ? 'primary' : 'default'" :disabled="!!blocked.samples || !telemetry.records.length"
             :title="blocked.samples ?? (telemetry.records.length ? 'Fit the samples' : 'No samples yet')" @click="session.call('finalize', undefined)">Finalize</UiButton>
         </div>
@@ -414,6 +416,7 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
     grid-template-columns: 3ch 1ch 7ch 1ch 7ch 1fr;
     column-gap: var(--sp-4);
     block-size: var(--h-table-row);
+    overflow: clip; // the last row's button adds no height to scroll
     &:hover { background-color: var(--tint-1); }
   }
   span { color: var(--text-muted); }

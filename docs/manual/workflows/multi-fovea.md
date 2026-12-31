@@ -108,7 +108,7 @@ in fovea pixels, and turns amber past half a pixel. The **Amplitude** percentage
 beside it gives the share of the asked amplitude flown, amber below 100%.
 
 **1D ring** exposes during one turn of an orbit. Leave **Axis ratio** at 1
-for a circle. **Orbit phase** sets where on the orbit the turn starts.
+for a circle. **Phase** sets where on the orbit the turn starts.
 
 **2D strip** makes one linear pass. At 50 Hz the pass takes 20 ms.
 **Start** and **End** select the exposed portion of the pass.
@@ -120,8 +120,8 @@ revisit rate.
 stays perpendicular to it and holds the last reliable angle when the strip
 is hard to see. Turn the axis dial to take manual control. Zero points down.
 
-**Schedule phase** anchors the scan to the tour clock. At 50 Hz a 90° phase
-selects starts 5 ms after each 20 ms boundary. The exposure window applies
+**Phase** anchors the scan to the tour clock. At 50 Hz a phase of 1.571 rad
+(a quarter turn) selects starts 5 ms after each 20 ms boundary. The exposure window applies
 relative to that start. The tour clock alone cannot synchronize an
 independent LED clock.
 

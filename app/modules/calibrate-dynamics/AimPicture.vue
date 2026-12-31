@@ -196,9 +196,10 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
 .aim { --caption: var(--h-caption); --beside: calc(var(--caption) + var(--sp-6)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
-.n1 { grid-template-columns: minmax(0, var(--picture)); }
-.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
-.n3 { grid-template-columns: repeat(3, minmax(0, var(--picture))); }
+/* A column is never narrower than the one line of its caption, however low the picture. */
+.n1 { grid-template-columns: minmax(0, max(var(--picture), 44ch)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, max(var(--picture), 44ch))); }
+.n3 { grid-template-columns: repeat(3, minmax(0, max(var(--picture), 44ch))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--caption); padding-inline-end: var(--sp-4); min-width: 0; white-space: nowrap; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */
@@ -215,7 +216,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .pose { flex: 0 1 auto; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
 .readout { flex: none; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; }
+.frame { height: auto !important; max-inline-size: var(--picture); aspect-ratio: var(--ratio); margin: 0 !important; }
 .reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 5 5; }
 .reach.small path { stroke-dasharray: 3 3; }
 /* R's dashes fall in L's gaps: coinciding outlines show both colours. */

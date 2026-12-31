@@ -98,8 +98,9 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
 .axes { --beside: calc(var(--h-caption) + 2 * var(--sp-6) + var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
-.n1 { grid-template-columns: minmax(0, var(--picture)); }
-.n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
+/* A column is never narrower than the one line of its caption, however low the picture. */
+.n1 { grid-template-columns: minmax(0, max(var(--picture), 66ch)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, max(var(--picture), 66ch))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-caption); min-width: 0; white-space: nowrap; }
 .readouts { margin-left: auto; display: flex; gap: var(--sp-12); min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
@@ -109,7 +110,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .angle { min-width: 8ch; }
 .fits { min-width: 9ch; color: var(--warn); }
 .hidden { visibility: hidden; }
-.frame { height: auto !important; aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
+.frame { height: auto !important; max-inline-size: var(--picture); aspect-ratio: var(--ratio); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
