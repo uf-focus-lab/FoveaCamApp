@@ -379,7 +379,7 @@ window.addEventListener("keydown", (e) => {
       </StreamView>
       <div class="view-row ui-controls native-controls">
         <UiRow label="Zoom" inline><UiNumberField v-model="state.zoom" label="Zoom" bounded :min="1" /></UiRow>
-        <UiButton class="capture" icon="crosshair" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
+        <UiButton class="capture" icon="camera" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
       </div>
     </div>
     <div class="view">
@@ -442,31 +442,37 @@ window.addEventListener("keydown", (e) => {
         <span> {{ plusSign(state.shift.toFixed(4)) }}&deg; </span>
       </RangeSlider>
     </UiPanel>
-    <UiPanel title="Capture at Set Points" hint="x, y in degrees, then distance and shift, one point a line">
-      <SetPointsEditor :points="points" />
-      <RangeSlider
-        v-model="state.cap_stack"
-        :min="1"
-        :max="200"
-        :neutral="1"
-        :step="10"
-      >
-        <span>Capture Stack</span>
-        <span>{{ state.cap_stack }}</span>
-      </RangeSlider>
-      <UiButton
-        :icon="capturing ? 'stop' : 'grid'"
-        :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
-        :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
-        @click="runRaster"
-      >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
-    </UiPanel>
-    <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
-    <UiPanel title="Capture Mode">
-      <UiSegmented v-model="captureMode" :options="CAPTURE_OPTIONS" wide :pending="capturePending" label="Capture mode" />
-      <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
-        <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
+    <UiPanel class="capture-panel wide" title="Capture">
+      <div class="capture-columns">
+        <div>
+          <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
+          <UiSegmented v-model="captureMode" :options="CAPTURE_OPTIONS" wide :pending="capturePending" label="Capture mode" />
+          <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
+            <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
+          </div>
+        </div>
+        <div>
+          <SetPointsEditor :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
+          <RangeSlider
+            v-model="state.cap_stack"
+            :min="1"
+            :max="200"
+            :neutral="1"
+            :step="10"
+          >
+            <span>Capture Stack</span>
+            <span>{{ state.cap_stack }}</span>
+          </RangeSlider>
+          <UiButton
+            :icon="capturing ? 'stop' : 'grid'"
+            :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
+            :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
+            @click="runRaster"
+          >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
+        </div>
       </div>
+    </UiPanel>
+    <UiPanel>
       <UiRow label="Remote" title="What the remote display shows">
         <UiSelect v-model="state.remote_content" class="remote" label="Remote display" :options="REMOTE_OPTIONS" />
       </UiRow>
@@ -518,6 +524,10 @@ window.addEventListener("keydown", (e) => {
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 .remote { inline-size: var(--w-choice); }
+/* As wide as two panels of a drawer. */
+.capture-panel.wide { flex: 2 1 calc(var(--w-slider) + var(--w-slider-min)); max-inline-size: calc(var(--w-slider) + var(--w-slider) + 3 * var(--sp-8)); }
+.capture-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
+.capture-columns > div { display: flex; flex-direction: column; gap: var(--sp-2); min-inline-size: 0; }
 .capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
 .warning { color: var(--warn); }
 .fault { color: var(--danger-text); }

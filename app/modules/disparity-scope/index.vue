@@ -185,7 +185,7 @@ const pidRef = (dof: Dof) => useLocalEcho(
 const pidVerge = pidRef("verge");
 const commandedVergence = computed(() => degrees(vergeToVergence(pidVerge.value)));
 const commandedDistance = computed(() => telemetry.commanded_distance === Infinity ? "∞" : `${(telemetry.commanded_distance / 1000).toFixed(3)} m`);
-const VERGE_TITLE = "Convergence control, the square root of baseline over distance (no unit; 0 is parallel), the angle between the mirrors that it commands, and the distance they then meet at. Vergence under the picture is the angle modelled from where the mirrors are";
+const vergeTitle = computed(() => `The angle between the mirrors that it commands, and the distance they then meet at · ${pidVerge.value.toFixed(3)}, the square root of baseline over distance (0 is parallel). Vergence under the picture is the angle modelled from where the mirrors are`);
 const pidPanX = pidRef("panX");
 const pidPanY = pidRef("panY");
 const pidVshift = pidRef("v_shift");
@@ -520,9 +520,9 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
           />
         </span>
       </template>
-      <RangeSlider v-model="pidVerge" :title="VERGE_TITLE" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
+      <RangeSlider v-model="pidVerge" :title="vergeTitle" :min="vergeLimits[0]" :max="vergeLimits[1]" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Verge</span>
-        <span>{{ pidVerge.toFixed(3) }} &middot; {{ commandedVergence.toFixed(3) }}&deg; &middot; {{ commandedDistance }}</span>
+        <span>{{ commandedVergence.toFixed(3) }}&deg; &middot; {{ commandedDistance }}</span>
       </RangeSlider>
       <RangeSlider v-model="pidPanX" :min="-shiftLimit" :max="shiftLimit" :neutral="0" :step="0.01" :color="vergenceSliderColor">
         <span>Pan X</span>

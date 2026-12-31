@@ -135,8 +135,8 @@ The drawer's columns, left to right:
   **disabled** (auto-vergence is already off there; the slider is the way
   back).
 
-  Each slider shows its value. **Verge** has no unit; beside it stand the angle between the mirrors that it
-  commands and the distance at which they then meet. **Vergence** under the picture is the angle the mirrors
+  Each slider shows its value. **Verge** shows the angle between the mirrors that it
+  commands and the distance at which they then meet; hover it for its own value, which has no unit. **Vergence** under the picture is the angle the mirrors
   have. The loop's state stands under the picture too; a warning glyph beside it marks a refused
   mirror command or planner fault; hover it for the name. The ↺
   **reset** zeroes the loop state — under auto the eyes re-converge fresh;

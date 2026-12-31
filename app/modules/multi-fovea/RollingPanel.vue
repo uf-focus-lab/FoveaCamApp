@@ -547,7 +547,7 @@ b { color: var(--tint); }
   .labelled { padding-inline: 0; width: var(--h-control); flex: none; }
   .labelled :deep(.button-label) { display: none; }
 }
-@container roster (width < 600px) {
+@container roster (width < 700px) {
   .target-actions { flex-wrap: wrap; align-content: center; row-gap: var(--sp-4); }
 }
 @container desk (width < 1050px) {
