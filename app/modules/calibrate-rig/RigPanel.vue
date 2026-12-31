@@ -19,6 +19,7 @@ import PendingWrites from "@src/components/PendingWrites.vue";
 import { displayRow } from "@src/components/telecanvas/canvas-readout";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import StreamView from "@src/components/StreamView.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
@@ -78,7 +79,7 @@ const brief = computed(() => changes.value.filter(({ name }) => name === "baseli
 const clear = computed(() => run.value.phase === "waiting" && props.telemetry.motion_status?.kind !== "halted" && !displayFault(props.display.canvas));
 const owed = computed(() => save.value.action === "resend" || props.telemetry.saved?.controller === "pending");
 
-/** What loses something takes a second press. */
+/** Start over an unsaved result takes a second press. */
 const { armed, press } = useArmed();
 const blocked = computed(() => startBlock(props.telemetry.blocked, props.display.canvas));
 const unsaved = computed(() => { const { apply } = props.telemetry; return !!apply && !apply.fault && !apply.saved; });
@@ -92,7 +93,6 @@ function applyOrResend() {
   if (save.value.action === "resend") emit("resend");
   else emit("apply");
 }
-const revert = () => { if (press("revert", true)) emit("revert"); };
 
 /** The chips that found no room in their line; none is ever cut. */
 const chipRow = ref<HTMLElement | null>(null), hidden = ref(0);
@@ -207,8 +207,8 @@ function fit(role: string) {
       <div class="press">
           <UiButton class="keep" :icon="save.action === 'resend' ? 'refresh' : 'check'" :variant="save.primary ? 'primary' : 'default'" :disabled="!!save.block"
             :pending="pending === 'apply' || pending === 'resend'" :title="save.block ?? save.title" @click="applyOrResend">{{ save.label }}</UiButton>
-          <UiButton class="keep" :class="{ armed: armed === 'revert' }" icon="reset" :disabled="!!undo.block"
-            :pending="pending === 'revert'" :title="undo.block ?? (armed === 'revert' ? `Press again to go back\n${undo.title}` : undo.title)" @click="revert">{{ armed === "revert" ? "Revert?" : undo.label }}</UiButton>
+          <ConfirmPopover icon="reset" :action="undo.label" labelled danger :title="undo.title" :disabled="!!undo.block || pending === 'revert'" :disabled-reason="undo.block ?? undefined"
+            @confirm="emit('revert')" />
           <span class="marks"><span class="outcome" :class="mark?.state" :title="mark?.title"><template v-if="mark"><StateGlyph :state="mark.state" :title="mark.title" :size="12" />{{ mark.label }}</template></span>
             <PendingWrites :count="pendingWrites" /></span>
       </div>
@@ -224,7 +224,7 @@ function fit(role: string) {
 .bar { flex: 0 0 calc(var(--h-control) + 2 * var(--sp-6)); box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-6); padding-inline: var(--sp-8); border-block-end: 1px solid var(--border); }
 .run { inline-size: var(--w-select); justify-content: start; }
 .run.active { border-color: var(--text); }
-.run.armed, .keep.armed { border-color: var(--warn); color: var(--warn); }
+.run.armed { border-color: var(--warn); color: var(--warn); }
 .places { flex: none; display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); margin-inline-end: calc(-1 * var(--sp-4)); }
 .placements { flex: none; inline-size: var(--w-short); }
 .bar > .now { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-6); margin-inline-start: var(--sp-6); white-space: nowrap; }

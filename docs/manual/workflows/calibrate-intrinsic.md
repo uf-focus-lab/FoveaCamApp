@@ -33,7 +33,7 @@ The bin clears that camera's stored calibration and is disabled when there is no
 
 ### Reviewing and removing samples
 
-The **Samples** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Double-click a picture to enlarge it. To remove one, press the **✕** in its corner, then **Delete?**; without the second press it is kept. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
+The **Samples** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Double-click a picture to enlarge it. To remove one, press the bin in its corner, then **Delete sample**. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
 
 ### Reading the RMS quality number
 

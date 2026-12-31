@@ -56,7 +56,7 @@ A code beside the platform:
 - **Local**: the controller refused its copy or is not connected. Connect it, then press **Resend**.
 - `newer_on_controller` means that the controller got another calibration meanwhile, from another computer. **Resend** replaces it with this one.
 
-**Revert**, pressed twice, puts back the calibration from before, drift included. It works after a restart too, until
+**Revert**, once confirmed, puts back the calibration from before, drift included. It works after a restart too, until
 anything it would replace is calibrated or edited again; its tooltip then names what changed.
 
 - After two runs **Revert** returns to the first run only, not to the calibration before both.

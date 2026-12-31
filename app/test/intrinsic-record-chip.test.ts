@@ -19,7 +19,7 @@ beforeEach(() => {
     addEventListener: (type: string, listener: (event: object) => void) => { listeners[type] = listener; }, removeEventListener: (type: string) => { delete listeners[type]; } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 /** An event as the page sends it: up from `target` until it is stopped. */
 function send(target: Node, handler: string, init: object = {}) {
@@ -38,11 +38,6 @@ async function enter(button: Node, repeat = false) {
   await nextTick();
 }
 
-const chip = async () => {
-  const call = vi.fn(), tree = await mount(RecordChip, () => ({ record: { id: 7, width: 2, height: 2, data: new Uint8Array(4) }, session: { call } }));
-  const cross = tree.find(({ props }) => String(props.class).includes("delete"))!;
-  return { call, cross, async click(detail = 1) { send(cross, "onClick", { detail }); await nextTick(); } };
-};
 const popover = (onConfirm = vi.fn()) => opened(ConfirmPopover, { icon: "trash", action: "Delete permanently", danger: true, onConfirm }, onConfirm);
 async function opened(component: Component, props: Record<string, unknown>, call: ReturnType<typeof vi.fn>) {
   const tree = await mount(component, () => props);
@@ -57,23 +52,14 @@ async function opened(component: Component, props: Record<string, unknown>, call
 }
 const isConfirm = ({ props }: Node) => String(props.class).includes("confirm-action");
 
-it("the cross deletes that sample at its second press", async () => {
-  const { call, cross, click } = await chip();
-  await click();
-  expect(call).not.toHaveBeenCalled();
-  expect(cross.props.title).toBe("Press again to delete the sample");
-  await click();
-  expect(call).toHaveBeenCalledExactlyOnceWith("removeRecord", { id: 7 });
-});
-
-it("neither the second click of a double click nor a late press deletes", async () => {
-  vi.useFakeTimers();
-  const { call, click } = await chip();
-  await click();
-  await click(2);
-  vi.advanceTimersByTime(3000);
-  await click();
-  expect(call).not.toHaveBeenCalled();
+it("deletes that sample once confirmed", async () => {
+  const removed = vi.fn();
+  const { ask, find, click } = await opened(RecordChip, { record: { id: 7, width: 2, height: 2, data: new Uint8Array(4) }, session: { call: removed } }, removed);
+  ask();
+  await nextTick();
+  expect(removed).not.toHaveBeenCalled();
+  await click(find(isConfirm));
+  expect(removed).toHaveBeenCalledExactlyOnceWith("removeRecord", { id: 7 });
 });
 
 it("a held Enter on the trigger does not answer, nor ask again", async () => {
