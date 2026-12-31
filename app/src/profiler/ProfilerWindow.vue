@@ -419,7 +419,7 @@ watch(activeTab, (t) => {
 
     <div
       class="tab-content"
-      :class="{ immersive: shownTab === 'graph', both: wide }"
+      :class="{ immersive: shownTab === 'graph', both: wide && shownTab !== 'graph' }"
       ref="tabContent"
     >
       <!-- ============ GRAPH (primary — gets the freed vertical space) ====== -->

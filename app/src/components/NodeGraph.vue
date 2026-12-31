@@ -21,6 +21,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import TitleBarButton from "./TitleBarButton.vue";
+import UiEmpty from "../ui/UiEmpty.vue";
 import {
   effectiveOpacity,
   hoverDistances,
@@ -676,9 +677,7 @@ onBeforeUnmount(() => {
       </table>
     </div>
 
-    <div v-if="nodeEls.length === 0" class="empty">
-      No pipeline nodes
-    </div>
+    <UiEmpty v-if="nodeEls.length === 0" icon="graph">No pipeline nodes</UiEmpty>
   </div>
 </template>
 
@@ -865,15 +864,5 @@ onBeforeUnmount(() => {
     }
   }
 
-  .empty {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #667;
-    font-size: var(--fs-label);
-    pointer-events: none;
-  }
 }
 </style>
