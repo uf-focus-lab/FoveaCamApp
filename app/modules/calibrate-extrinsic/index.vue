@@ -128,6 +128,11 @@ const blocked = computed(() => blocks({
 /** The step the procedure is at: the one blue button. */
 const fitNext = computed(() => gridDone(telemetry.sequence) && !blocked.value.samples && telemetry.records.length > 0);
 
+/** A halt is named over the pad, where there is one to name it on. */
+const captionOf = (eye: "L" | "R") => {
+  const status = statusOver(telemetry.motion_status, eye);
+  return status?.kind === "halted" && !padBlock.value ? { ...status, text: "" } : status;
+};
 const captureFault = shallowRef<SequenceFault | null>(null);
 async function capture() {
   captureFault.value = null;
@@ -189,7 +194,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
     <div class="camera-row cameras">
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="captionOf('L')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
             :points="telemetry.detection.L.points"
@@ -248,12 +253,12 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
         <div class="samples ui-controls native-controls">
           <span>Samples {{ telemetry.records.length }}</span>
           <span v-if="captureFault" class="fault" role="alert" :title="inWords(captureFault).title">
-            <StateGlyph state="fault" :size="12" :title="inWords(captureFault).title" /><span>{{ inWords(captureFault).text }}</span>
+            <StateGlyph state="fault" :size="12" :title="inWords(captureFault).title" /><span>{{ inWords(captureFault).text.replace(/^The marker is /, "") }}</span>
           </span>
           <span class="clear"><ConfirmPopover class="ui-small" icon="trash" action="Delete all samples" danger :disabled="!!blocked.samples || !telemetry.records.length"
             :disabled-reason="blocked.samples ?? 'No samples yet'" @confirm="session.call('clearRecords', undefined)" /></span>
         </div>
-        <div class="records">
+        <div class="list"><div class="records">
           <div
             v-for="[index, record] in [...telemetry.records.entries()].reverse()"
             :key="index"
@@ -266,11 +271,11 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
             <button type="button" class="delete" :disabled="!!blocked.samples" :title="blocked.samples ?? `Delete sample ${index + 1}`"
               :aria-label="`Delete sample ${index + 1}`" @click="session.call('removeRecord', { index })"><UiIcon name="close" :size="10" /></button>
           </div>
-        </div>
+        </div></div>
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-          <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'R')" @follow="session.call('follow', undefined)" /></template>
+          <template #title><FollowTag :status="captionOf('R')" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
             :points="telemetry.detection.R.points"
@@ -460,11 +465,13 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   .clear { flex: none; margin-inline-start: auto; }
 }
 
-// The rest of the window's height, at least five rows.
+// The rest of the window's height in whole rows, at least five; the newest is first.
+.list { inline-size: 100%; flex: 1 0 calc(5 * var(--h-table-row)); container-type: size; }
 .records {
-  inline-size: 100%;
-  flex: 1 0 calc(5 * var(--h-table-row));
-  block-size: 0;
+  max-block-size: round(down, 100cqb, var(--h-table-row));
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--w-slider-min) + var(--sp-8)), 1fr));
+  column-gap: var(--sp-12);
   overflow-y: scroll;
   scrollbar-width: thin;
   font-size: var(--fs-label);
@@ -473,8 +480,8 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   white-space: nowrap;
   & > * {
     display: grid;
-    grid-template-columns: 3ch 1ch 7ch 1ch 7ch auto;
-    column-gap: var(--sp-6);
+    grid-template-columns: 3ch 1ch 7ch 1ch 7ch 1fr;
+    column-gap: var(--sp-4);
     block-size: var(--h-table-row);
     &:hover { background-color: var(--tint-1); }
   }
