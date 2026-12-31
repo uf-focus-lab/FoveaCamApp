@@ -10,7 +10,6 @@ import {
   deriveTopology,
   edgeDetail,
   edgeLabel,
-  edgeWarns,
   effectiveOpacity,
   hoverDistances,
   hoverOpacity,
@@ -389,10 +388,8 @@ describe("FIFO queue edges", () => {
 
   it("warns only when hwm >= capacity (backpressure engaged), never as a drop", () => {
     expect(isBackpressured(fifo)).toBe(false);
-    expect(edgeWarns(fifo)).toBe(false);
     const full: GraphEdge = { ...fifo, queue: { highWater: 8, capacity: 8, depth: 8 } };
     expect(isBackpressured(full)).toBe(true);
-    expect(edgeWarns(full)).toBe(true);
     expect(isDropping(full)).toBe(false); // a FIFO edge never reads as a drop
   });
 
@@ -400,7 +397,7 @@ describe("FIFO queue edges", () => {
     const t = deriveTopology([], PIPES, 1, 0);
     t.edges[0] = { ...t.edges[0], queue: { highWater: 8, capacity: 8, depth: 8 } };
     const edges = toElements(t).filter((e) => e.group === "edges");
-    expect(edges[0].classes).toBe("dropping"); // shared warn styling
+    expect(edges[0].classes).toBe("blocked");
     expect((edges[0].data.detail as HoverDetail).rows).toContainEqual([
       "queue",
       "hwm 8 / cap 8 (10s) · now 8",

@@ -293,17 +293,11 @@ export function isBackpressured(e: GraphEdge): boolean {
   return !!e.queue && e.queue.highWater >= e.queue.capacity;
 }
 
-/** The always-on edge WARNING styling (`edge.dropping` class): lossy links
- *  actually dropping OR FIFO links actually backpressured. */
-export function edgeWarns(e: GraphEdge): boolean {
-  return isDropping(e) || isBackpressured(e);
-}
-
 /** Always-on edge caption — the EFFECTIVE rate only: min(tx, rx) when both
  *  directions are metered (the slower side is what downstream actually
  *  receives), the single metered direction otherwise. Everything else
  *  (bytes/s, worst gap, drops, consumers) lives in the hover card; the
- *  warning-red `edge.dropping` styling stays always-on. */
+ *  classes `blocked` (red) and `dropping` (amber) stay always-on. */
 export function edgeLabel(e: GraphEdge): string {
   const tx = txOf(e)?.hz;
   const rx = e.rx?.hz;
@@ -538,7 +532,7 @@ export function toElements(t0: GraphTopology): GraphElement[] {
         lane: lane.lane,
         lanes: lane.lanes,
       },
-      classes: isIdle ? "idle" : edgeWarns(e) ? "dropping" : "",
+      classes: isIdle ? "idle" : isBackpressured(e) ? "blocked" : isDropping(e) ? "dropping" : "",
     });
   }
   return els;

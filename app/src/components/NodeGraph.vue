@@ -268,6 +268,7 @@ interface EdgeView {
   midY: number;
   label: string;
   dropping: boolean;
+  blocked: boolean;
   idle: boolean;
 }
 
@@ -302,6 +303,7 @@ const edgeViews = computed<EdgeView[]>(() =>
       midY: mid.y,
       label: String(el.data.label ?? ""),
       dropping: cls.includes("dropping"),
+      blocked: cls.includes("blocked"),
       idle: cls.includes("idle"),
     };
   }),
@@ -592,11 +594,11 @@ onBeforeUnmount(() => {
             <path class="edge-hit" :class="{ hovered: hoveredId === e.id }" :d="e.d" />
             <path
               class="edge-line"
-              :class="{ dropping: e.dropping, idle: e.idle, marching: marching(e.id, e.idle) }"
+              :class="{ dropping: e.dropping, blocked: e.blocked, idle: e.idle, marching: marching(e.id, e.idle) }"
               :d="e.d"
               marker-end="url(#ng-arrow)"
             />
-            <text v-if="e.label" class="edge-label" :class="{ dropping: e.dropping, idle: e.idle }" :x="e.midX" :y="e.midY - 4" text-anchor="middle">{{ e.label }}</text>
+            <text v-if="e.label" class="edge-label" :class="{ dropping: e.dropping, blocked: e.blocked, idle: e.idle }" :x="e.midX" :y="e.midY - 4" text-anchor="middle">{{ e.label }}</text>
           </g>
 
           <!-- Nodes -->
@@ -730,7 +732,11 @@ onBeforeUnmount(() => {
       fill: none;
       stroke: #4a525c;
       stroke-width: 1.5;
+      // A latest-wins link passes over frames by design; a full queue stops its producer.
       &.dropping {
+        stroke: color-mix(in srgb, var(--warn) 60%, #4a525c);
+      }
+      &.blocked {
         stroke: #a8323e;
       }
       // IDLE link: static dashed + desaturated (no march — no flow to animate).
@@ -751,6 +757,9 @@ onBeforeUnmount(() => {
       paint-order: stroke;
       font: var(--fs-label) var(--font-mono, monospace);
       &.dropping {
+        fill: var(--warn);
+      }
+      &.blocked {
         fill: #ff8896;
       }
       &.idle {

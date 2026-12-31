@@ -37,7 +37,7 @@ diffs by element id). It applies two display normalizations, BOTH here so
 derivation. Dangling edges are skipped defensively. Node data carries `id`,
 `kind`, `label`, `detail`, optional `util` (0..1) and `roleColor`; edge data
 carries `source`, `target`, `label`, `lane`, `lanes`; the `classes` string
-carries `idle` / `saturated` / `dropping`.
+carries `idle` / `saturated` / `dropping` / `blocked`.
 
 - **Labels** — `nodeLabel`: in an application context a leased camera shows its
   ROLE (L/C/R from `GraphTopology.roles`) instead of its serial; middleware shows
@@ -100,8 +100,8 @@ false-idle); idle and saturated are mutually exclusive by construction.
   direction. Bytes/s, worst gaps, drops, and consumers live in the hover card.
 - `isDropping` — a lossy (latest-wins) link actually dropping; `isBackpressured` —
   a FIFO (lossless) link whose consumer queue hit capacity over the window (it
-  actually blocked its producer). `edgeWarns` = either → the always-on red
-  `edge.dropping` styling. FIFO edges show the high-water mark IN PLACE OF the drops
+  actually blocked its producer). Always on: `edge.dropping` amber, since a latest-wins link
+  passes over frames by design; `edge.blocked` red. FIFO edges show the high-water mark IN PLACE OF the drops
   row (drops and queue are mutually exclusive in practice).
 - `edgeLanes` — same-direction parallel edges (identical `from`→`to`, distinct
   port) fan onto small vertical attachment offsets so the perpendicular stems stay
@@ -167,7 +167,7 @@ model space.
 - **Edges** — `<path>` from `graph-interactions.edgePath` (cubic with horizontal
   tangents; source right face → target left face, `laneOffset` fanning for
   same-direction parallels), an arrowhead marker (`context-stroke` so warn/idle
-  edges match), and a rate label with a background rect. `.dropping` = warn red,
+  edges match), and a rate label with a background rect. `.dropping` = amber, `.blocked` = red,
   `.idle` = static dashed + desaturated.
 - **Layout** (`graph-layout.layoutDag`, LR Sugiyama-lite) re-runs ONLY on
   membership change (node/edge id set) — the 1 Hz stats refresh never re-scrambles

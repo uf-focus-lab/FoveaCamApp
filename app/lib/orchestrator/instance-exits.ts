@@ -10,13 +10,13 @@
 import type { StepOutcome, TeardownCause, TeardownStep } from "./instance-messages.js";
 
 export const EXIT_OUTCOMES = {
-  acked: "The instance confirmed mirrors disarmed and cameras closed.",
-  "mirrors-not-disarmed": "The controller did not acknowledge the disable.",
+  acked: "The app closed as it should: mirrors disarmed, cameras closed.",
+  "mirrors-not-disarmed": "The controller did not confirm that the mirrors were switched off.",
   "cameras-not-released": "A camera did not close in time.",
-  "reap-deadline": "MAIN's deadline ended a teardown that was still running.",
-  "cold-exit": "The instance ended itself after an uncaught error or a SIGTERM; it never acks.",
-  "died-in-teardown": "The process ended during a teardown step.",
-  died: "The process ended with no teardown: a native fault, a signal or out of memory.",
+  "reap-deadline": "The app took too long to close and was ended.",
+  "cold-exit": "The app stopped itself after an error or when told to by the system, before it could confirm that the mirrors were off.",
+  "died-in-teardown": "The app ended while it was closing.",
+  died: "The app crashed or was killed: nothing was closed in order.",
 } as const;
 export type ExitOutcome = keyof typeof EXIT_OUTCOMES;
 
