@@ -11,7 +11,8 @@ import type { MultiFoveaContract } from "./contract";
 import { mirrors, useMirrorScope } from "./mirror-paths";
 import { scopeLimit, timeTraces, xyTraces, type Box } from "./mirror-scope";
 
-const props = defineProps<{ session: Session<MultiFoveaContract>; focus?: { id: string; color: string } }>();
+const props = defineProps<{ session: Session<MultiFoveaContract>; focus?: { id: string; color: string };
+  /** Whose windows they are. */ targets?: readonly { id: string; number: number; color: string }[] }>();
 const root = ref<HTMLElement>();
 const onScreen = ref(true);
 const pageShown = ref(typeof document === "undefined" || document.visibilityState === "visible");
@@ -38,6 +39,7 @@ const plots = computed(() => mirrors.map(({ eye, color, label }) => {
     xy: s && xyTraces(s, eye, props.focus?.id),
     time: s && showTime.value ? timeTraces(s, eye, limit.value, box, props.focus?.id) : null };
 }));
+const badges = computed(() => new Map(props.targets?.map(target => [target.id, target])));
 const ink = (w: { focus: boolean; ok: boolean }) => !w.ok ? "var(--danger-text)" : w.focus ? props.focus?.color : "var(--text-muted)";
 const ms = (us: number) => (us / 1000).toFixed(2);
 const volts = (p: { x: number; y: number }) => p.x.toFixed(2) + ", " + p.y.toFixed(2) + " V";
@@ -76,7 +78,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
     <div v-if="showTime" class="time">
       <div v-for="{ eye, color, label, time } in plots" :key="eye" class="plot" :data-eye="eye">
         <span class="volts"><i v-for="i in 3" :key="i">{{ scope ? (2 - i) * limit : "" }}</i></span>
-        <svg :viewBox="`0 0 ${box.width} ${box.height}`" preserveAspectRatio="none" role="img" :aria-label="label + ' over time'">
+        <div class="drawing"><svg :viewBox="`0 0 ${box.width} ${box.height}`" preserveAspectRatio="none" role="img" :aria-label="label + ' over time'">
           <g v-for="i in 5" :key="i">
             <path :d="`M0 ${(i - 1) * box.height / 4}h${box.width}`" :stroke="i === 3 ? '#ffffff42' : '#ffffff1a'" />
             <path :d="`M${(i - 1) * box.width / 4} 0v${box.height}`" stroke="#ffffff1a" />
@@ -96,6 +98,9 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
             </template>
           </g>
         </svg>
+        <!-- Each window's target; the drawing is stretched, so its text is not in it. -->
+        <div class="numbers" aria-hidden="true"><template v-for="(w, i) in time?.windows ?? []" :key="i"><b v-if="badges.get(w.id)"
+          :style="{ insetInlineStart: `${100 * (w.x + w.width / 2) / box.width}%`, color: badges.get(w.id)!.color }">{{ badges.get(w.id)!.number }}</b></template></div></div>
         <UiCameraMark class="eye" :role="eye" />
       </div>
       <div class="plot-row"><span class="volts" /><div class="ticks"><span v-for="i in 5" :key="i">{{ scope ? +(scope.spanUs * (i - 1) / 4000).toFixed(1) : "" }}{{ i === 5 ? " ms" : "" }}</span></div></div>
@@ -112,12 +117,15 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 .pad > .eye { inset: var(--sp-4) auto auto var(--sp-6); }
 .at { position: absolute; inset: auto var(--sp-6) var(--sp-4) auto; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; }
 .plot > .eye { inset-inline-end: var(--sp-4); }
-/* Both share one axis of time, and the height that the panel has left. */
-.time { flex: 1 1 calc(4 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-2);
+/* Both share one axis of time. The plots keep their height, so that the controls under them stand still. */
+.time { --plot: calc(2 * var(--h-control)); display: flex; flex-direction: column; gap: var(--sp-6);
   color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; }
 .plot, .plot-row { display: flex; gap: var(--sp-4); }
-.plot { position: relative; flex: 1 1 0; min-height: 0; }
-.plot svg { flex: 1; min-width: 0; height: 100%; background: var(--bg-canvas); }
+.plot { position: relative; block-size: var(--plot); }
+.numbers { position: absolute; inset: 0 0 auto; pointer-events: none; }
+.numbers b { position: absolute; transform: translateX(-50%); line-height: var(--h-table-row); text-shadow: 0 0 3px var(--bg-canvas); }
+.drawing { position: relative; flex: 1; min-width: 0; }
+.drawing svg { display: block; width: 100%; height: 100%; background: var(--bg-canvas); }
 .volts, .ticks { display: flex; justify-content: space-between; }
 .volts { flex: none; flex-direction: column; width: 4ch; text-align: end; line-height: 1; }
 .volts i { font-style: normal; }

@@ -9,6 +9,8 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import StreamView from "@src/components/StreamView.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import type { RollingField } from "./planner/field";
+import type { TargetRefusal } from "./planner/refusal";
+import { targetFaultTitle } from "./fault-title";
 import type { OverlayPath } from "./mirror-paths";
 import { fieldOutline, badgePositions, calloutPosition, centerOf, centeredBox, fixedAim, foveaBox, seedBox, widePoint,
   type TargetBadge } from "./rolling-view";
@@ -19,7 +21,7 @@ const props = defineProps<{
   region: RollingField | null;
   steeringEyes?: "L" | "R" | "stereo" | "either";
   frame: Size;
-  marks: Array<TargetBadge & { box: Rect | null; patch: Rect | null; aim: Point2d | null; enabled: boolean; tracked: boolean; autoSelected: boolean; eyes: "L" | "R" | "stereo" }>;
+  marks: Array<TargetBadge & { box: Rect | null; patch: Rect | null; aim: Point2d | null; enabled: boolean; tracked: boolean; autoSelected: boolean; eyes: "L" | "R" | "stereo"; fault?: TargetRefusal }>;
   selected: number;
   hovered?: string;
   paths: readonly OverlayPath[];
@@ -162,6 +164,11 @@ function place(point: Point2d | null) {
             <g v-if="labels.has(i)" :transform="`translate(${labels.get(i)!.x} ${labels.get(i)!.y}) scale(${unit})`">
               <rect width="17" height="17" rx="2" fill="currentColor" />
               <text x="8.5" y="13" text-anchor="middle" font-size="12" font-weight="600" fill="#101317">{{ mark.number }}</text>
+              <g v-if="mark.fault" class="fault" transform="translate(19 0)">
+                <title>{{ targetFaultTitle(mark.fault) }}</title>
+                <rect width="17" height="17" rx="2" />
+                <path d="M5 5l7 7m0-7l-7 7" />
+              </g>
             </g>
             <circle v-if="mark.aim" :cx="mark.aim.x - mark.box.x" :cy="mark.aim.y - mark.box.y"
               :r="unit * 2.2" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" />
@@ -190,6 +197,8 @@ function place(point: Point2d | null) {
 .wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
 .placing :deep(canvas) { cursor: crosshair; }
 .moving :deep(canvas) { cursor: grabbing; }
+.fault rect { fill: var(--danger); }
+.fault path { stroke: #fff; stroke-width: 2; }
 .trajectory { stroke-dasharray: 4 8; animation: march 600ms linear infinite; }
 .trajectory[data-eye="R"] { animation-delay: -300ms; }
 @keyframes march { to { stroke-dashoffset: -12; } }

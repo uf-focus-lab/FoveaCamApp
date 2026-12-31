@@ -127,6 +127,9 @@ its tracker is re-armed, so its last applied visit flies on meanwhile. The sessi
 does not try a refused target revision again on its own (track joins,
 strip axes, vergence distances): an edit of that target, steering it,
 reseeding it, a recalibration or a change of motion profile does.
+A target whose newest edit the planner refused carries the reason in one word, white on red, on its card and in the
+timing row, and a red cross beside its number on the wide picture; the tooltip has the full reason.
+The volts-over-time plots have one height whatever the target, and each window its target's number.
 The tour button is Start or Stop and nothing else; what is wrong is a mark
 in a fixed slot beside it. A tour the planner stops because it cannot plan
 within its lead shows a red error icon there, **Tour stopped** in its tooltip; nothing
