@@ -2699,12 +2699,14 @@ function onPanelResizeUp(): void {
 
   .tracks {
     position: relative;
+    display: flex;
+    flex-direction: column;
     flex-grow: 1;
     overflow-y: auto;
     overflow-x: hidden;
     padding-block-end: var(--sp-4);
     // The ruler's strip.
-    &::before { content: ""; display: block; block-size: var(--h-caption); }
+    &::before { content: ""; flex: none; block-size: var(--h-caption); }
     min-height: 0;
 
     // Bleed strips: dimmed hatched areas outside [0,duration]. They
@@ -2765,6 +2767,7 @@ function onPanelResizeUp(): void {
     // Insertion indicator between lanes — an accent bar shown while a
     // block drag hovers a lane boundary. SNAP: instant.
     .lane-insert {
+      flex: none;
       height: 3px;
       margin: 0 var(--sp-8);
       border-radius: var(--radius);
@@ -2826,12 +2829,14 @@ function onPanelResizeUp(): void {
     }
 
     &[data-visit-tracks] .lane {
-      height: var(--h-table-row);
+      flex-basis: var(--h-table-row);
     }
 
     .lane {
       position: relative;
-      height: var(--h-control);
+      // Few tracks share the height, up to three rows each.
+      flex: 1 0 var(--h-control);
+      max-block-size: calc(3 * var(--h-control));
       margin: var(--sp-2) 0;
       background: #ffffff06;
       overflow: hidden;
@@ -2842,6 +2847,7 @@ function onPanelResizeUp(): void {
       &.drop-ok { background: #0af2; }
       &.drop-bad { background: #f552; }
       &.new-row {
+        flex: none;
         height: var(--h-row);
         border: 1px dashed var(--tint-1);
         border-radius: var(--radius);
