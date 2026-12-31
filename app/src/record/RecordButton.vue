@@ -202,12 +202,12 @@ function handleClick() {
   }
 }
 
-// Under the row of captions; its padding bridges the way of the pointer from the button.
+// Under the row of captions; the room over it bridges the way of the pointer from the button.
 .streams {
   position: absolute;
   inset: 100% 0 auto auto;
   z-index: 100;
-  padding-block-start: calc(var(--sp-4) + var(--sp-8) + var(--h-caption) + var(--sp-2));
+  &::before { content: ""; display: block; block-size: calc(var(--sp-4) + var(--sp-8) + var(--h-caption) + var(--sp-2)); }
   &.kept { pointer-events: none; > * { pointer-events: auto; } }
   -webkit-app-region: no-drag;
 }

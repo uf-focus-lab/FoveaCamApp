@@ -65,8 +65,7 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
   .content { position: relative; }
   .camera { display: contents; }
   .caption { display: none; }
-  .chosen { grid-area: 1 / 1; position: absolute; inset: 0 auto auto 12ch; inline-size: var(--w-slider); min-block-size: 0; block-size: var(--h-caption); }
-  .chosen :deep(> .ui-control) { block-size: 100%; min-block-size: 0; }
+  .chosen { grid-area: 1 / 1; position: absolute; inset: 0 auto auto var(--w-label); margin-inline-start: var(--sp-4); inline-size: var(--w-slider); block-size: var(--h-caption); }
 }
 @media (min-aspect-ratio: 3/2) {
   .content { --beneath: 0px; --side: calc(var(--w-slider) + var(--sp-8)); grid-template-columns: max-content minmax(0, 1fr); }
