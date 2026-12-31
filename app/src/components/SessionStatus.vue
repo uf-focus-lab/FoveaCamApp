@@ -6,6 +6,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { computed, effectScope, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { reopenSession, useSessionStatus } from "@lib/orchestrator/client";
+import ElementSize from "@lib/element-size";
 import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "./StateGlyph.vue";
@@ -17,15 +18,11 @@ const ROW_PX = 20;
 const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
 const error = computed(() => status.value?.error ?? null);
 const closed = ref(false);
-/** Less room than this between the title and the icons, and the reason stands in a row under the bar. */
-const REASON_PX = 264;
-const below = ref(false);
-watch(useTemplateRef<HTMLElement>("slot"), (slot, _, onCleanup) => {
-  if (!slot) return;
-  const observer = new ResizeObserver(([entry]) => { below.value = entry!.contentRect.width < REASON_PX; });
-  observer.observe(slot);
-  onCleanup(() => observer.disconnect());
-});
+/** What stands beside the reason in the bar: its mark, two buttons, and the paddings. */
+const BESIDE_PX = 104;
+/** Without room for all of it between the title and the icons, the reason stands in a row under the bar. */
+const room = new ElementSize(useTemplateRef<HTMLElement>("slot")), reason = new ElementSize(useTemplateRef<HTMLElement>("whole"));
+const below = computed(() => room.width > 0 && room.width < reason.width + BESIDE_PX);
 watch(error, () => { closed.value = false; });
 watch(() => error.value && below.value && !closed.value ? ROW_PX : 0, (height) => { row.value = height; }, { immediate: true });
 
@@ -41,7 +38,7 @@ watch(
 </script>
 
 <template>
-  <div v-if="error" ref="slot" class="slot"></div>
+  <div v-if="error" ref="slot" class="slot" aria-hidden="true"><span ref="whole">{{ error }}</span></div>
   <div v-if="error" class="notice ui-controls native-controls" :class="{ below, closed }">
     <div class="session-error">
       <UiButton v-if="closed" icon="error" variant="quiet" :title="error" :aria-label="error" :disabled="down" @click="closed = false" />
@@ -59,7 +56,7 @@ watch(
 /* The one app error identity: --danger family, instantly visible (no fade), role="alert".
    Its box never changes under the pointer: the whole reason is its title. */
 .slot, .notice { position: absolute; inset: 0; }
-.slot { visibility: hidden; }
+.slot { visibility: hidden; overflow: hidden; font-size: var(--fs-label); white-space: nowrap; }
 .notice { display: flex; align-items: center; justify-content: flex-end; padding-inline: var(--sp-12); }
 .session-error {
   -webkit-app-region: no-drag;

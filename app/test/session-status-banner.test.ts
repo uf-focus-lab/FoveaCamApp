@@ -7,6 +7,8 @@ import { renderToString } from "vue/server-renderer";
 const status = vi.hoisted(() => ({ error: null as string | null, progress: null, reopen: false }));
 vi.mock("@lib/orchestrator/client", () => ({ useSessionStatus: () => status, reopenSession: () => {} }));
 
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+
 import SessionStatus from "@src/components/SessionStatus.vue";
 
 const render = () => renderToString(createSSRApp({ render: () => h(SessionStatus, { name: "kit" }) }));
