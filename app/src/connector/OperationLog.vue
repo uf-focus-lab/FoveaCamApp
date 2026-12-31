@@ -142,7 +142,7 @@ function details(operation: Operation) {
 .row {
   display: grid; grid-template-columns: 12ch minmax(11ch, 15ch) 1ch minmax(0, max-content) minmax(0, 1fr) 7ch 14px;
   align-items: center; gap: var(--sp-6); box-sizing: border-box; inline-size: 100%; block-size: var(--h-caption); padding: 0 var(--sp-12) 0 var(--sp-8); border: 0;
-  background: none; color: var(--text-dim); font: var(--fs-label)/var(--h-caption) var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
+  background: none; color: var(--text-strong); font: var(--fs-label)/var(--h-caption) var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
 }
 .stop { position: absolute; inset: 1px var(--sp-8) auto auto; }
 .row:hover { background: var(--ui-hover); }
@@ -160,11 +160,11 @@ function details(operation: Operation) {
 .details { padding: var(--sp-2) var(--sp-8) var(--sp-6) var(--sp-12); font-size: var(--fs-label); }
 .part { display: grid; grid-template-columns: 8ch minmax(0, 1fr) var(--h-control); align-items: start; }
 .part > span { color: var(--ui-muted); font: var(--fs-label)/var(--h-caption) var(--ui-mono); }
-.part > .acked { inline-size: 7ch; color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: end; }
+.part > .acked { inline-size: 7ch; color: var(--text-strong); font-variant-numeric: tabular-nums; text-align: end; }
 /* Sent, not acknowledged yet: the ring is dotted and still. */
 .sent :deep(.mark) { border: 1.5px dotted currentColor; animation: none; }
 pre {
-  max-block-size: calc(9 * var(--h-table-row)); margin: var(--sp-2) 0; overflow: auto; color: var(--text-dim); font: var(--fs-label)/var(--h-table-row) var(--ui-mono);
+  max-block-size: calc(9 * var(--h-table-row)); margin: var(--sp-2) 0; overflow: auto; color: var(--text-strong); font: var(--fs-label)/var(--h-table-row) var(--ui-mono);
   white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }
 /* The bar and four entries. */

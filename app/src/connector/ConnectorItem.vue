@@ -55,7 +55,7 @@ watch(() => state.value.lastTrafficAt, (at) => {
 .icon { display: grid; }
 .mark {
   position: absolute; inset: -1px calc(-1 * var(--sp-4)) auto auto; min-inline-size: 12px; box-sizing: border-box; padding: 0 var(--sp-2); border-radius: var(--radius);
-  background: var(--accent-count); color: white; font: 600 var(--fs-label)/1.2 var(--ui-mono); text-align: center; pointer-events: none;
+  background: var(--accent-count); color: white; font: var(--fw-strong) var(--fs-label)/1.2 var(--ui-mono); text-align: center; pointer-events: none;
 }
 .fault .mark { background: var(--danger); }
 .mark.bare { inset: 1px 0 auto auto; min-inline-size: 7px; block-size: 7px; padding: 0; outline: 1.5px solid var(--bg-chrome); }

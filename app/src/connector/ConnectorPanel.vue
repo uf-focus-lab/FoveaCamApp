@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { AgentStatus } from "@lib/agent/types";
 import { dialUrl } from "@lib/connector/dial-url";
@@ -131,7 +132,7 @@ function run(command: string, moves: boolean) {
 
 <template>
   <div class="connector-panel">
-    <header>
+    <UiPageBar wrap>
       <UiSegmented class="reach" :title="'Where accessories and HTTP clients can connect from' + (code?.enabled ? '\n' + 'A change turns Code off' : '')" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
         @update:model-value="$event && apply(reachPatch($event))">
         <template #option="{ option }">
@@ -156,7 +157,7 @@ function run(command: string, moves: boolean) {
           @update:model-value="setCodeAccess" />
         <CopyButton :copy="() => bridge.copyAgentConnection()" title="Copy code connection and token" :disabled="!code?.enabled" />
       </div>
-    </header>
+    </UiPageBar>
 
     <RowScroller class="peers" label="Accessories">
       <div v-if="fault" class="none refused" role="alert" :title="fault"><StateGlyph state="fault" :size="12" :title="fault" /><span>{{ fault }}</span></div>
@@ -215,7 +216,6 @@ function run(command: string, moves: boolean) {
 
 <style scoped>
 .connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); padding: var(--sp-6) var(--sp-8); border-block-end: 1px solid var(--ui-divider); }
 .url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: var(--fs-label); white-space: nowrap; }
 .url.off > span, .url.off .host-choice { color: var(--text-faint); }
 /* As wide as the longest IPv4 address, so the port and Copy stay in place. */
@@ -255,21 +255,21 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); 
 .peer:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .kind { display: grid; place-items: center; color: var(--ui-accent); }
 .name, .last, .owner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.age { color: var(--ui-muted); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.age { color: var(--ui-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .last i { color: var(--ui-muted); font-style: normal; }
-.last { font-family: var(--ui-mono); font-size: var(--fs-label); color: var(--text-dim); }
+.last { font-family: var(--ui-mono); font-size: var(--fs-label); color: var(--text-strong); }
 
 .last.warning { color: var(--warn); }
 .last.fault { color: var(--danger-text); }
 .outcome { display: grid; place-items: center; }
-.group { display: grid; grid-template-columns: minmax(0, var(--w-choice)) minmax(0, 1fr); column-gap: var(--sp-8); margin-block-end: var(--sp-2); padding-inline-start: var(--sp-4); }
-.owner { line-height: var(--h-caption); }
+.group { display: grid; grid-template-columns: minmax(0, var(--w-label-wide)) minmax(0, 1fr); column-gap: var(--sp-8); margin-block-end: var(--sp-2); padding-inline-start: var(--sp-4); }
+.owner { color: var(--text-muted); font-size: var(--fs-label); line-height: var(--h-caption); }
 .list { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-8); }
-.command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-dim); font-family: var(--ui-mono); font-size: var(--fs-label); line-height: var(--h-caption); scroll-snap-align: start; }
+.command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-strong); font-family: var(--ui-mono); font-size: var(--fs-label); line-height: var(--h-caption); scroll-snap-align: start; }
 .command.unavailable { color: var(--text-faint); }
 .unavailable .text { text-decoration: line-through; }
 .armed .moves { color: inherit !important; }
-.commands .run { font: inherit; gap: var(--sp-4); padding: 0 var(--sp-6) 0 var(--sp-4); font-weight: normal; }
+.commands .run { font: inherit; gap: var(--sp-4); padding: 0 var(--sp-6) 0 var(--sp-4); font-weight: var(--fw-text); }
 .commands .run :deep(.button-label) { display: inline-flex; align-items: center; gap: var(--sp-4); }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
 @media (max-height: 420px) { .commands { --least-rows: 2; --most-rows: 2; } }
