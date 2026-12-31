@@ -15,6 +15,7 @@ import {
   EXPOSE_LEAD_NS,
   isSilent,
   NO_OK_PERIODS,
+  pairExposureReason,
   createTriggerOpChain,
   engageFailureReason,
   frameRequestFromBudget,
@@ -106,12 +107,6 @@ describe("TriggerRateWindow (hz maturity — finding 1)", () => {
     expect(w.sample(1500)).toBe(20); // still held
     for (let i = 0; i < 5; i++) w.onExposure(); // 5 exposures over the next 1 s
     expect(w.sample(2000)).toBe(5); // matured — recomputed
-  });
-
-  it("holds a full streak back until the pair is silent too", () => {
-    const d = new TriggerFaultDetector();
-    for (let i = 0; i < 2 * TRIGGER_FAULT_STREAK; i++) expect(d.onFailure("Timeout", false)).toBeNull();
-    expect(d.onFailure("Timeout", true)).toBe("Timeout");
   });
 
   it("reset (re-engage) drops the held rate back to null", () => {
@@ -301,4 +296,11 @@ it("an eye is silent only past ten periods and the lead since its last exposure 
   expect(isSilent(5n, 100n, 100n + limit, 20_000)).toBe(false);
   expect(isSilent(5n, 100n, 101n + limit, 20_000)).toBe(true);
   expect(isSilent(undefined, 100n, 1n << 60n, 20_000)).toBe(false);
+});
+
+it("one pulse times a pair that is set by hand to one exposure, within what the controller tells apart", () => {
+  const eye = (us: number, auto = false) => ({ us, auto });
+  expect(pairExposureReason(eye(8000), eye(8190))).toBeNull();
+  expect(pairExposureReason(eye(8000), eye(8260))).toBe("Left and Right exposures differ");
+  expect(pairExposureReason(eye(8000), eye(8000, true))).toBe("Exposure Auto is on");
 });

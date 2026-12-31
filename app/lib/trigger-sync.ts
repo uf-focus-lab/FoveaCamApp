@@ -58,6 +58,15 @@ export function triggerBlockReason(p: TriggerPreconditions): string | null {
   return null;
 }
 
+type EyeExposure = { us: number; auto: boolean };
+/** The controller calls a frame short of its pulse from 250 µs on; the rest is for the strobe's jitter. */
+export const PAIR_PULSE_TOLERANCE_US = 200;
+/** Why one pulse cannot time both foveas, or null when it can. */
+export function pairExposureReason(L: EyeExposure, R: EyeExposure): string | null {
+  if (L.auto || R.auto) return "Exposure Auto is on";
+  return Math.abs(L.us - R.us) > PAIR_PULSE_TOLERANCE_US ? "Left and Right exposures differ" : null;
+}
+
 /** Live trigger-sync readout while ENGAGED (spec §trigger-sync): achieved exposure
  *  rate, the derived pulse width, and cumulative scheduler outcome counters
  *  for this engagement (counters update at the publish throttle).

@@ -34,6 +34,12 @@ const { createApp } = createRenderer<Node, Node>({
     parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, child);
   },
   remove(child) { child.parent?.children.splice(child.parent.children.indexOf(child), 1); },
+  insertStaticContent(_, parent) {
+    const child = node("#static");
+    child.parent = parent;
+    parent.children.push(child);
+    return [child, child];
+  },
   patchProp(el, key, _, value) { el.props[key] = value; },
 });
 

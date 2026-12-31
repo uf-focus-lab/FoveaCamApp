@@ -12,7 +12,7 @@ vi.mock("@orchestrator/store-hub", async (original) => ({ ...await original<obje
 const report = vi.hoisted(() => vi.fn());
 vi.mock("@orchestrator/diagnostics", async (original) => ({ ...await original<object>(), report }));
 import { createTriggerSync } from "@orchestrator/trigger-sync";
-import { exposureChange } from "@orchestrator/camera-settings";
+import { exposureFollower } from "@orchestrator/camera-settings";
 import { TRIGGER_FAULT_STREAK } from "@lib/trigger-sync";
 
 const lease = { camera: { exposure: 1000, frame_rate_range: { max: 100 }, getFeature: () => "" } };
@@ -42,11 +42,12 @@ it.each([
 });
 
 describe("an exposure edit under trigger sync", () => {
-  async function engaged() {
+  async function engaged(set: { L?: object; R?: object } = {}, engages = true) {
     let now = 0;
+    report.mockClear();
     const order: string[] = [], records = new Set<(record: object) => void>(), published: Record<string, unknown> = {};
     const camera = (serial: string) => ({ serial, exposure: 8000, gain: 0, frame_rate_range: { max: 1000 }, getFeature: () => "" });
-    const L = camera("L"), R = camera("R");
+    const L = Object.assign(camera("L"), set.L), R = Object.assign(camera("R"), set.R);
     const motion = { onExposure: (cb: (record: object) => void) => (records.add(cb), () => records.delete(cb)), onFault: () => () => {} };
     const triple = { settleTimeUs: 0, leases: { L: { camera: L }, R: { camera: R } } }, controller = { connected: true, enabled: true };
     const sync = createTriggerSync({
@@ -56,16 +57,17 @@ describe("an exposure edit under trigger sync", () => {
     });
     sync.setActive(true);
     sync.tick();
-    await vi.waitFor(() => expect(sync.engaged).toBe(true));
-    order.length = 0;
-    const edit = (us: number) => exposureChange("L")!(() => { order.push(`write ${us}`); L.exposure = R.exposure = us; });
+    if (engages) await vi.waitFor(() => expect(sync.engaged).toBe(true));
+    else await vi.waitFor(() => expect(published.trigger_blocked).toBeTruthy());
+    if (engages) order.length = 0;
+    const edit = (us: number) => exposureFollower("L")!.change(() => { order.push(`write ${us}`); L.exposure = R.exposure = us; });
     const fail = (times: number) => { for (let i = 0; i < times; i++) for (const tell of [...records]) tell({ cameras: ["L", "R"], status: "Timeout", reason: null, triggerNs: null, releaseNs: null }); };
-    return { sync, order, L, published, edit, fail, pass: (ms: number) => { now += ms; } };
+    return { sync, order, L, R, published, edit, fail, pass: (ms: number) => { now += ms; } };
   }
 
   it("stops, sets both cameras, and exposes once with the new pulse; its save and a gain restart nothing", async () => {
     const { sync, order, L, edit } = await engaged();
-    expect(exposureChange("R")).toBe(exposureChange("L"));
+    expect(exposureFollower("R")).toBe(exposureFollower("L"));
     await edit(12_000);
     expect(order).toEqual(["stop", "write 12000", "expose 12000"]);
     L.gain = 30;
@@ -73,7 +75,7 @@ describe("an exposure edit under trigger sync", () => {
     await edit(5000);
     expect(order.slice(3)).toEqual(["stop", "write 5000", "expose 5000"]);
     await sync.stop();
-    expect(exposureChange("L")).toBeUndefined();
+    expect(exposureFollower("L")).toBeUndefined();
   });
 
   it("waits for the one before to settle", async () => {
@@ -99,5 +101,56 @@ describe("an exposure edit under trigger sync", () => {
     fail(1);
     await vi.waitFor(() => expect(sync.engaged).toBe(false));
     expect(published.trigger_blocked).toMatch("hardware trigger fault");
+  });
+
+  it("settles by the longer period, so a long frame under way is none of the new ones", async () => {
+    const { sync, L, R, edit } = await engaged({ L: { exposure: 60_000 }, R: { exposure: 60_000 } });
+    const from = performance.now();
+    await edit(1000);
+    expect(performance.now() - from).toBeGreaterThan(115);
+    expect([L.exposure, R.exposure]).toEqual([1000, 1000]);
+    await sync.stop();
+  });
+
+  it("asks again after a stop that threw", async () => {
+    const { sync, order, edit } = await engaged();
+    const push = vi.spyOn(order, "push").mockImplementationOnce(() => { throw new Error("no"); });
+    await expect(edit(5000)).rejects.toThrow("no");
+    push.mockRestore();
+    expect(order).toEqual(["expose 8000"]);
+    await edit(6000);
+    expect(order.slice(1)).toEqual(["stop", "write 6000", "expose 6000"]);
+    await sync.stop();
+  });
+
+  it("stopped while it settles, asks for nothing more", async () => {
+    const { sync, order, edit } = await engaged();
+    const settling = edit(6000), next = edit(7000);
+    await Promise.resolve();
+    await sync.stop();
+    await Promise.all([settling, next]);
+    expect(order.filter((step) => step.startsWith("expose"))).toEqual(["expose 6000"]);
+    expect(order.at(-1)).toBe("write 7000");
+  });
+
+  it("that leaves the pair unequal ends trigger sync with that reason, not a wiring fault", async () => {
+    const { sync, order, R, published } = await engaged();
+    await exposureFollower("L")!.change(() => { R.exposure = 5000; });
+    await vi.waitFor(() => expect(sync.engaged).toBe(false));
+    expect(order.filter((step) => step !== "stop")).toEqual([]);
+    expect(published.trigger_blocked).toBe("Left and Right exposures differ");
+  });
+
+  it.each([[{ R: { exposure: 5000 } }, "Left and Right exposures differ"],
+    [{ R: { exposure_auto_available: true, exposure_auto: "Continuous" } }, "Exposure Auto is on"]])("is not begun over %o, told once, and is once that is mended", async (set, reason) => {
+    const { sync, order, R, published } = await engaged(set, false);
+    sync.tick();
+    await new Promise((done) => setTimeout(done, 5));
+    expect([sync.engaged, order, published.trigger_blocked]).toEqual([false, [], reason]);
+    expect(report.mock.calls).toEqual([["trigger-sync", `Trigger sync is off: ${reason}`, "error"]]);
+    Object.assign(R, { exposure: 8000, exposure_auto: "Off" });
+    sync.tick();
+    await vi.waitFor(() => expect(sync.engaged).toBe(true));
+    await sync.stop();
   });
 });

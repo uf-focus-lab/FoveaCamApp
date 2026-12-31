@@ -23,7 +23,7 @@ function heldRange(camera: ValuesCamera, key: CameraValueKey, value: number) {
   return { min: value / 2, max: value * 2 };
 }
 
-type OwnValue = Omit<CameraValue, "other" | "autoBlocked">;
+type OwnValue = Omit<CameraValue, "other" | "timedBy">;
 
 /** `holder`: who holds the value now; `own`: the camera's own, which comes back after. A trigger-width
  *  exposure has no value meanwhile: the own one stands in for it. */
@@ -92,6 +92,15 @@ export function writeCameraValues<T extends ValuesCamera & { serial: string }>(c
     }
   }
   return { taken, refused };
+}
+
+/** As {@link writeCameraValues}, but every camera or none: when one refuses, the others get their exposure back. */
+export function writeOneExposure<T extends ValuesCamera & { serial: string }>(cameras: T[], edit: { value?: number; auto?: AutoMode }) {
+  const before = new Map(cameras.map((camera) => [camera, camera.exposure]));
+  const { taken, refused } = writeCameraValues(cameras, "exposure", edit);
+  if (!refused.length) return { taken, refused };
+  const back = taken.flatMap(({ camera }) => writeCameraValues([camera], "exposure", { value: before.get(camera)! }).refused);
+  return { taken: [], refused: [...refused, ...back] };
 }
 
 // --- saving -------------------------------------------------------------------
