@@ -35,9 +35,13 @@ export const DISARM_REASON: Record<ControllerDisarm, string> = {
   unknown: "unknown cause",
 };
 
+export const PROFILE_NAME: Record<ControllerGrant["profile"], string> = { lifted: "Lifted", baseline: "Baseline", unknown: "Unknown" };
+
+export const BASELINE_FILTER = "120 Hz";
+
 export function grantTitle({ profile, grant }: ControllerGrant): string {
   if (profile === "lifted") return "Lifted profile";
-  if (profile === "baseline") return `Baseline profile, 120 Hz filter · ${GRANT_REASON[grant]}`;
+  if (profile === "baseline") return `Baseline profile, ${BASELINE_FILTER} filter · ${GRANT_REASON[grant]}`;
   return "Profile unknown";
 }
 

@@ -22,5 +22,5 @@ const pending = usePendingWrites();
 </template>
 
 <style scoped>
-.calibration-state { display: inline-flex; align-items: center; gap: var(--sp-2); margin-inline: var(--sp-2); }
+.calibration-state { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-inline-size: var(--h-control); }
 </style>
