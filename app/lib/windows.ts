@@ -162,6 +162,8 @@ export const APP_REGISTRY = {
     title: "Mirror Dynamics",
     session: "calibrate-dynamics",
     group: "calibration",
+    // Below, the plots stand under each other and the Scan and Fit steps scroll.
+    smallest: { minWidth: 1001, minHeight: 600 },
   },
   // --- utilities ------------------------------------------------------
   "manage-cameras": {
