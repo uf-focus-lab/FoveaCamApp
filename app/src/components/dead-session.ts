@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { onUnmounted, watch, type Ref } from "vue";
+import { onUnmounted, provide, watch, type InjectionKey, type Ref } from "vue";
 
 const CONTROLS = "button, input, select, textarea, a, label, [contenteditable], [draggable=true]";
 /** What only shows more of the page. */
@@ -17,9 +17,13 @@ export function verdict(target: Element | null, page: Element | null, key?: { ke
   return { stop: true, prevent: !!nearest };
 }
 
+/** Whether the window's session died, for what stands outside its page. */
+export const PAGE_DEAD: InjectionKey<Ref<boolean>> = Symbol("page dead");
+
 /** Once `dead`, nothing on the page can be operated, while it still scrolls, opens its drawer and shows its titles.
  *  Call it in the window's setup: its listeners must come before the page's own. */
 export function guardDeadSession(page: Ref<HTMLElement | null>, dead: Ref<boolean>): void {
+  provide(PAGE_DEAD, dead);
   const stop = (event: Event) => {
     if (!dead.value) return;
     const target = event.target instanceof Element ? event.target : null;

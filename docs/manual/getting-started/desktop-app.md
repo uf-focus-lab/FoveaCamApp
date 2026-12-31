@@ -32,7 +32,7 @@ Click any button to open that app in its own window. The Welcome window reappear
 
 | App | Group | What it does |
 |---|---|---|
-| [Manage Cameras](./manage-cameras.md) | Utilities | Discover connected cameras, assign roles, and tune each camera's exposure, gain, frame rate, and pixel format. |
+| [Manage Cameras](./manage-cameras.md) | Utilities | Discover connected cameras, assign roles, and tune each camera's frame rate, black level and pixel format. |
 | [Single Capture](../workflows/single-capture.md) | Applications | Pick one camera and watch its live view. |
 | [Manual Control](../workflows/manual-control.md) | Applications | Hand-drive the MEMS mirrors and foveate the scene manually. |
 | [Tracking - Multi](../workflows/multi-fovea.md) | Applications | Multi-fovea tracking — follow several targets at once. |

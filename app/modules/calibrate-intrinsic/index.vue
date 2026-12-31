@@ -206,7 +206,7 @@ const pendingWrites = usePendingWrites();
 <style scoped>
 .hidden { visibility: hidden; }
 
-.items { max-inline-size: 100ch; margin-inline: auto; padding: var(--sp-8); }
+.items { max-inline-size: 120ch; margin-inline: auto; padding: var(--sp-8); }
 .refresh { display: flex; margin-inline-start: auto; }
 .actions { display: flex; gap: var(--sp-4); margin-inline-start: auto; }
 .facts { display: flex; gap: var(--sp-12); color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }

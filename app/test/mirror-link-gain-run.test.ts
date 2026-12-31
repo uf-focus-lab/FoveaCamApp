@@ -8,6 +8,7 @@ const calls: unknown[][] = [];
 vi.mock("@orchestrator/camera-settings", () => ({
   recordCameraSettings: (serial: string, { gain }: { gain: number }) => void calls.push(["record", serial, gain]),
   cameraSettingsRestored: (serial: string) => void calls.push(["restored", serial]),
+  ownCameraValues: () => () => {},
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async () => ({}), update: async () => {} }));
 import { mirrorLink } from "@modules/mirror-link/contract";

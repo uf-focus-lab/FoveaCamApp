@@ -2,7 +2,12 @@
 import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { placeBelow } from "./placement";
 
-const props = defineProps<{ anchor: HTMLElement | null | undefined; label: string }>();
+const props = defineProps<{
+  anchor: HTMLElement | null | undefined;
+  label: string;
+  /** Opens here, in window coordinates, instead of below the anchor. */
+  at?: { x: number; y: number };
+}>();
 const open = defineModel<boolean>("open", { default: false });
 const panel = useTemplateRef<HTMLElement>("panel");
 
@@ -14,10 +19,11 @@ watch(() => [props.anchor, panel.value] as const, ([anchor, el]) => {
 }, { immediate: true });
 
 function place() {
-  const el = panel.value, anchor = props.anchor;
-  if (!el || !anchor) return;
-  const { left, top } = placeBelow(anchor.getBoundingClientRect(), { width: el.offsetWidth, height: el.offsetHeight },
-    { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight });
+  const el = panel.value, { anchor, at } = props;
+  const from = at ? { left: at.x, top: at.y, right: at.x, bottom: at.y } : anchor?.getBoundingClientRect();
+  if (!el || !from) return;
+  const { left, top } = placeBelow(from, { width: el.offsetWidth, height: el.offsetHeight },
+    { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight }, at ? 0 : undefined);
   Object.assign(el.style, { left: `${left}px`, top: `${top}px` });
 }
 

@@ -57,6 +57,17 @@ it("keeps the page after a refused Unify", async () => {
   expect(button.props.disabled).toBeFalsy();
 });
 
+it("offers Unify beside the other controls while only exposure or gain differ", async () => {
+  const shown = async (key: string) => {
+    const { tree, format } = await open("pair", { pair: { ...pair, divergent: [key] } });
+    return { format: !!format(), unify: tree.some(({ props }) => props.title?.startsWith("Copy the left")),
+      test: tree.some(({ props }) => props.title?.startsWith("Fires a real")) };
+  };
+  expect(await shown("exposure")).toEqual({ format: true, unify: true, test: true });
+  expect(await shown("gain_auto")).toEqual({ format: true, unify: true, test: true });
+  expect(await shown("pixel_format")).toEqual({ format: false, unify: true, test: true });
+});
+
 it.each(["single", "pair"] as const)("offers no format while the triggers are tested (%s)", async (variant) => {
   expect((await open(variant, { trigger_testing: true })).format().props.disabled).toBe(true);
 });

@@ -16,7 +16,7 @@ const mat = computed(() => makeMat(props.record.data, [props.record.height, prop
 <template>
   <div class="record-chip">
     <ConfirmPopover icon="trash" action="Delete sample" danger @confirm="session.call('removeRecord', { id: record.id })">
-      <FrameView :mat="mat" width="100%" />
+      <FrameView :info="false" :mat="mat" width="100%" />
     </ConfirmPopover>
   </div>
 </template>

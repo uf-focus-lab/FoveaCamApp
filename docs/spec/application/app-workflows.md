@@ -2,7 +2,7 @@
 
 ## Manage Cameras
 
-Enumerate cameras by serial and render each live feed next to its settings. Give the operator a way to assign a role and identify its camera. The fovea pair shares exposure, gain, black level and pixel format. If saved pair settings disagree on link, ask the operator which side to keep before applying shared values. Preserve role assignments and camera settings between apps.
+Enumerate cameras by serial and render each live feed next to its settings. Give the operator a way to assign a role and identify its camera. The fovea pair shares exposure, gain, black level and pixel format. If saved pair settings disagree on link, ask the operator which side to keep before applying shared values. Exposure and gain are set in the [menu of a tile](./camera-controls.md), here as in every app, one camera at a time. Preserve role assignments and camera settings between apps.
 
 The trigger test captures a software-triggered frame first, then checks for a hardware-triggered frame when a controller is connected and the mirrors are free: the test leases both mirrors, holds them where they are, and sends one exposure request per fovea camera. The wide camera is never triggered. Report the tested roles and failures per camera, and restore preview acquisition afterward. Live trigger sync validates the strobe feedback separately through the [exposure records](../controller/serial-protocol.md#exposure). [Operator controls](../../manual/getting-started/manage-cameras.md)
 

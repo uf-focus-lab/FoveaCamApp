@@ -35,6 +35,7 @@ import {
   type CameraLease,
 } from "@orchestrator/registry";
 import type { Eye } from "@lib/eyes";
+import { dropCameraValues, flushCameraValues } from "@orchestrator/camera-values";
 import { read, update, write } from "@orchestrator/store-hub";
 import { report } from "@orchestrator/diagnostics";
 import {
@@ -51,6 +52,7 @@ import {
   CAMERA_CONTROLS,
   PAIR_LINKED_CONTROLS,
   describeCamera,
+  blocksPair,
   pairDivergence,
   pairTriggerBudget,
   readControlFields,
@@ -178,8 +180,8 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
       publishedDivergent = [];
       return p;
     }
-    if (patch && publishedDivergent.length === 0 && p.divergent.length > 0)
-      return { ...p, divergent: [] };
+    if (patch && !publishedDivergent.some(blocksPair))
+      return { ...p, divergent: p.divergent.filter((key) => publishedDivergent.includes(key)) };
     publishedDivergent = p.divergent;
     return p;
   }
@@ -410,7 +412,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         // the explicit unify choice. Keyed off the PUBLISHED divergence (the
         // one the UI shows) — a raw recompute here races the two read-backs
         // of the PREVIOUS setPair and would refuse legit mid-drag writes.
-        if (publishedDivergent.length) return;
+        if (publishedDivergent.some(blocksPair)) return;
         pair.left.writer.submit(key, value);
         pair.right.writer.submit(key, value);
       },
@@ -420,6 +422,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         await applyPixelFormat(pair.left, format).then(() => applyPixelFormat(pair.right, format)).finally(publishViews);
       },
       async unifyPair({ source }) {
+        await flushCameraValues(); // so that no edit of either camera is saved on top
         const pair = pairEntries();
         if (!pair) return;
         const from =
@@ -435,6 +438,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         // A queued drag value (or its debounced persist) on the target must
         // not land on top of the unify.
         to.writer.clear();
+        dropCameraValues(to.serial);
         const patch: Record<string, unknown> = {};
         for (const ctrl of PAIR_LINKED_CONTROLS) {
           // Per-control guard: one refused write skips that control, the
@@ -500,6 +504,7 @@ function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<type
         // A queued drag value (or its debounced persist) must not land on
         // top of the reset.
         e.writer.clear();
+        dropCameraValues(serial);
         try {
           // Schema-driven reset: frame rate to auto (enable off), each auto
           // control to a one-shot "Once", black level only when available.

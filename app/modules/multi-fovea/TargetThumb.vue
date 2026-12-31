@@ -14,7 +14,7 @@ const crop = computed(() => {
 });
 </script>
 <template>
-  <FrameView class="thumb" :feed="crop && feed" :stages="crop ? { crop } : {}" :fullscreen="false" :overlay="false">
+  <FrameView class="thumb" :feed="crop && feed" :stages="crop ? { crop } : {}" :fullscreen="false" :info="false">
     <template #empty><i /></template>
   </FrameView>
 </template>

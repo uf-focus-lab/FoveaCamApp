@@ -142,7 +142,7 @@ function toggleLink() {
     <div class="feeds">
       <div v-for="{ eye, color, enabled, unused, tile } in feeds" :key="eye" :data-eye="eye">
         <div class="feed" :data-eye="eye">
-          <FrameView :feed="tile?.feed" :stages="tile?.stages" :fullscreen="false" :overlay="false">
+          <FrameView :feed="tile?.feed" :stages="tile?.stages" :fullscreen="false" :info="false">
             <template #suffix><CameraFault :role="eye" :faults="session.telemetry.streamFaults" /></template>
             <template #empty>
               <div v-if="unused" class="unused">Fovea unused</div>

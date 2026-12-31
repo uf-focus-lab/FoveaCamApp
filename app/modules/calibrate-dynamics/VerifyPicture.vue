@@ -121,7 +121,7 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
           <dd v-for="v in c.params" :key="v.label" :title="v.title">{{ v.label }} <s>{{ v.was }}</s>→<b>{{ v.now }}</b></dd>
         </div>
       </dl>
-      <FrameView class="frame" :mat="p.mat" :stages="{ range: stretch(p.mat) }" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
+      <FrameView class="frame" :mat="p.mat" :stages="{ range: stretch(p.mat) }" :fullscreen="false" :info="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.view" class="overlay">
           <ellipse v-for="r in p.view.before" :key="'b' + r.hz" class="before" :cx="r.x" :cy="r.y" :rx="r.a" :ry="r.b"
             :transform="rotate(r)" />

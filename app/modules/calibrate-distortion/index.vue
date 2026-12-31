@@ -189,6 +189,7 @@ function toMat(H: number[]) {
 
 <style scoped>
 .cameras {
+  --w-number: var(--w-select); /* "1000.0 mm" */
   /* Two captions and the rows between the pictures. */
   --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + var(--sp-2) + var(--h-control) + var(--h-row));
 }

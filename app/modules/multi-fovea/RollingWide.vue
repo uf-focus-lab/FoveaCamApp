@@ -184,8 +184,8 @@ function place(point: Point2d | null) {
 <style scoped>
 .wide { margin: 0 !important; width: 100%; aspect-ratio: var(--frame-ratio); flex: none; container: wide / inline-size; }
 .wide :deep(> .title) { height: var(--header); font-size: var(--fs-title); color: var(--text-strong);
-  white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
-.wide :deep(> .title .title-slot) { display: contents; }
+  white-space: nowrap; }
+.wide :deep(> .title .title-slot) { gap: inherit; overflow-x: auto; scrollbar-width: thin; }
 .wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
 .placing :deep(canvas) { cursor: crosshair; }
 .moving :deep(canvas) { cursor: grabbing; }
@@ -197,14 +197,14 @@ function place(point: Point2d | null) {
 }
 @container wide (width < 625px) {
   .wide :deep(.loop-rate) { display: none; }
-  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
-  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
-}
-@container wide (width < 520px) {
-  .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
 }
 @container wide (width < 700px) {
-  .wide :deep(> .title > span:first-child) { display: none; }
+  .wide :deep(> .title > .title-text) { display: none; }
+  .wide :deep(.wide-tools) { gap: var(--sp-4); font-size: var(--fs-body); }
+  .wide :deep(.wide-tools .well) { padding-inline: var(--sp-4); gap: 1px; }
+  .wide :deep(.wide-tools .number) { max-width: var(--w-label); }
+  /* It is in the menu. Project stays: it is the drag handle. */
+  .wide :deep(> .title > .fullscreen) { display: none; }
 }
 .bounds { pointer-events: none; position: absolute; inset: 0; z-index: 2; }
 .callout { position: absolute; width: fit-content; display: grid; gap: var(--sp-4);

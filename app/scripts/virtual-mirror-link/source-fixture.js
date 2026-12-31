@@ -4,6 +4,7 @@ import { APP_CONFIG_PATH } from '@lib/config-schema';
 import { IDLE_TELECANVAS_STATUS, IDLE_TELECANVAS_TARGET, NO_CANVAS, teleCanvasTargetOf } from '@lib/telecanvas';
 import { wireDecode, wireEncode } from '@lib/store-codec';
 import { Channel, topic } from '@lib/orchestrator/protocol';
+import { installCamerasFixture } from './cameras-fixture.js';
 import { controller, system } from '@lib/orchestrator/contracts';
 import { nodeId } from '@lib/orchestrator/graph-contract';
 import { parsePane } from '@lib/projection/descriptor';
@@ -431,6 +432,8 @@ function connectOrchestrator() {
     return { pipeId, shmName: pipeId, spec: pipeSpec(pipeId, frame), ringDepth: 3, epoch: 1 };
   });
   ch.handle(topic.command('pipes', 'disconnectPipe'), dispose);
+  const own = ['exposure', 'gain'];
+  installCamerasFixture(ch, { serials, without: appId === 'multi-fovea' ? { L: own, C: own, R: own } : {} });
   ch.handle(topic.command('system', 'listCameras'), () => connected ? cameras : []);
   profiler?.installProfilerFixtures?.(ch);
   window.postMessage('orchestrator:port', '*', [port2]);

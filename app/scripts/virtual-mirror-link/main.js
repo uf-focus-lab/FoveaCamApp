@@ -6,6 +6,7 @@ import { applyOps } from "@lib/store-patch";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { decodeSnapshot, encodeSnapshot, snapshotRoles } from "./session-snapshot.mjs";
 import { Channel, topic } from "@lib/orchestrator/protocol";
+import { installCamerasFixture } from "./cameras-fixture.js";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
@@ -528,6 +529,7 @@ window.foveaBridge = new Proxy({
       pipeId, shmName: pipeId, spec: { ...frameReferences[rolesByPipe.get(pipeId)].spec, id: pipeId }, ringDepth: 3, epoch: 1,
     }));
     ch.handle(topic.command("pipes", "disconnectPipe"), () => {});
+    installCamerasFixture(ch, { serials: state.serials, without: { L: ["gain"], R: ["gain"] }, holder: () => scanning ? "MirrorLink" : null });
     ch.handle(topic.command(name, "getDecoderInspection"), ({ side, id }) => {
       if (saveProbe) saveProbe.reads++;
       const inspection = inspections[side];

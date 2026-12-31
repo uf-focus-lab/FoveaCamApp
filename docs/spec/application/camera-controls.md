@@ -1,0 +1,82 @@
+# Camera controls
+
+Exposure and gain of a camera are set where its picture is: in the menu of any tile that shows one
+camera, in every rig app. The saved value is the camera's own setting, the one every app starts from
+and the one Unify copies in Manage Cameras. There is no second store.
+
+## Session
+
+Source: `app/orchestrator/sessions/cameras.ts`, `app/orchestrator/camera-values.ts`.
+Contract: `app/lib/orchestrator/camera-contract.ts`.
+
+The `cameras` session runs in every app instance, like `controller` and `pipes`, and does nothing
+until asked. It takes no camera lease: it reaches a camera only while the app holds it.
+
+| Command | Answer |
+|---|---|
+| `cameraValues({ serial })` | per key `value`, `min`, `max`, `auto`, `holder`; null for a value with no row here, and for a camera that is not open |
+| `setCameraValue({ serial, key, value?, auto? })` | writes the running camera, saves it, answers as above; refused while the app sets the value |
+| `setFoveaSync({ on })` | saves the setting; writes no camera |
+
+Exposure is in µs, gain in dB. A value is clamped to the camera's range and takes the camera out of
+auto. `auto` is the camera's own mode: `Once`, `Continuous`, or `Off`, which alone keeps the value the
+camera found. Edits are saved 300 ms after the last one, and at the end of the session. Unify saves
+pending edits before it copies; Reset Config drops those of its camera. Under trigger sync a saved exposure sets the pulse anew.
+
+### Both foveas {#sync}
+
+`fovea_sync` in the `config` document, on by default, is one setting for every app. While it is on, an
+edit of either fovea camera (value, Auto, Auto once) sets both in one command; `editedCameras` decides.
+Turning it on writes nothing: the next edit does, and only its own key. Each menu shows its own
+camera's value; a row whose other camera has another one (`differs`) says so with a warning glyph,
+the other value in its tooltip. A value is clamped to the range both cameras have. When auto ends, both
+keep the value that the edited camera found. A row is held while either camera an edit would set is
+held, and both are checked before either is written. If one camera then refuses, the command fails with
+its serial, the other keeps and saves the value, the menu shows what the cameras have, and the glyph's
+tooltip gives the reason.
+The answer's `synced` is null, and there is no toggle, for a camera that is not one of a pair.
+
+A value cannot be claimed by a peer: claims cover the static state of a session.
+
+## Who sets a value {#owner}
+
+Two controls never set the same value. One rule, in `app/orchestrator/camera-settings.ts`:
+
+- **The app has its own control for it** (`ownCameraValues(serial, keys)`, until its scope ends): the
+  menu has no such row. The app may put its own control in the `menu` slot of the tile.
+- **A run overrides it now** (`recordCameraSettings`: the value to put back is recorded): the row
+  stays, disabled, with a lock and the app's name as tooltip.
+- **Else** the row sets it.
+
+| App | Exposure L, R | Gain L, R | Wide camera |
+|---|---|---|---|
+| MirrorLink | row; held while it scans | its Preview Gain and Scan Gain, the page's own values | rows |
+| Tracking - Multi | no row: each target | no row: each target | no row: fields on the page |
+| Whole Rig, Mirror Dynamics | row; held while a run holds the camera | the same | the same |
+| every other app, trigger sync included | row | row | rows |
+
+## Tile menu {#tile-menu}
+
+Source: `app/src/components/TileMenu.vue`, opened by `FrameView`. The rows are `CameraRows.vue`; only
+an app window provides them (`CAMERA_ROWS`), so a projection or a recording has no camera controls.
+
+A right click opens it at the pointer; the button in the caption opens it from there. It lists:
+
+1. the tile's `info` lines, with `infoHints` as tooltips;
+2. Exposure and Gain of the tile's camera (`cameraOf`: the serial in its pipe id), then what the app
+   puts in the `menu` slot;
+3. Project to window and Fullscreen, where the tile has them.
+
+- The frame goes on under it. It is drawn outside the tile, so the tile sees the pointer leave and
+  steering stops, as under a drawer. While a drag steers, no menu opens.
+- One is open at a time. A press outside, with any button, or Escape closes it, and that press does
+  nothing else (`swallowPress`): it steers no mirror, presses no button, resets no slider and opens
+  no other menu.
+- It closes when its camera goes or the session ends.
+- Up and Down go between the rows; Left and Right move a slider.
+- A row ends in **Auto** and **Auto once**, or in the lock while a run holds the value: its height is
+  the same in every state. A value the camera lacks has no row.
+- It opens once the camera has answered which rows there are, or after 200 ms without them.
+- On a fovea, the link button above these rows syncs the two cameras. It governs these rows alone: what
+  the app adds stands in its own section, so MirrorLink's gain rows follow the link on its page.
+- `:info="false"` makes a tile without a menu.

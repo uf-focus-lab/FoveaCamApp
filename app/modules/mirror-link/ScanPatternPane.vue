@@ -100,7 +100,7 @@ const frequencyHint = computed(() => {
 <style scoped lang="scss">
 /* What is asked for, and beside it what is flown. */
 .scan-pattern { container-type: inline-size; min-inline-size: 0; display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-8); }
-.settings, .outcome { display: grid; align-content: start; gap: var(--sp-4); min-inline-size: 0; }
+.settings, .outcome { display: grid; align-content: start; gap: var(--sp-2); min-inline-size: 0; }
 .settings { flex: 8 1 var(--w-side); }
 .outcome { grid-template-columns: minmax(0, 188px); flex: 1 1 var(--w-slider-min); }
 .parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: var(--sp-2) var(--sp-4); }

@@ -1,6 +1,6 @@
 # Manage Cameras
 
-Manage Cameras is the utility where you set up the rig's cameras: see what is connected, assign each camera its role (left fovea, wide-angle center, or right fovea), and tune its exposure, gain, frame rate, and pixel format. Settings you change here are saved per camera and reused by every other app, so this is normally the first place you visit after connecting hardware.
+Manage Cameras is the utility where you set up the rig's cameras: see what is connected, assign each camera its role (left fovea, wide-angle center, or right fovea), and set its frame rate, black level, and pixel format. Exposure and gain are set in the menu of the camera's picture, [here and in every other app](#exposure-and-gain). Settings you change here are saved per camera and reused by every other app, so this is normally the first place you visit after connecting hardware.
 
 **Prerequisites:** the cameras connected and powered. No calibration or MEMS controller is needed.
 
@@ -12,7 +12,7 @@ If a camera is listed but held by another process, the app shows an error — **
 
 Each slider has a live readout on its right, and the slider is disabled (dimmed) whenever the corresponding "auto" mode is on, so you always edit the value that is actually in effect. While you drag, the knob follows your hand; the readout settles on the value the camera actually applied (the camera may clamp or quantize slightly).
 
-**Click-to-type.** On any manual slider, click the readout value itself: it turns into a small input in the same spot. Type an exact number in the readout's units (FPS, ms, or dB) and press **Enter** (or click away) to apply; **Esc** cancels.
+**Click-to-type.** On any manual slider, click the readout value itself: it turns into a small input in the same spot. Type an exact number in the readout's units and press **Enter** (or click away) to apply; **Esc** cancels.
 
 **Snap points.** Some sliders show small tick marks at their edges. While dragging with the mouse, the knob snaps exactly onto a tick when you get close (within about 0.5% of the slider's width); keyboard arrows are never snapped, so you can still fine-step past a tick.
 
@@ -35,12 +35,12 @@ Roles are how the stereo and tracking apps know which camera is which, so assign
 
 The moment one camera holds **Fovea Left** and another holds **Fovea Right**, the two are **linked** and a shared **Fovea Pair** strip appears above the columns. The left and right fovea cameras are hardware-triggered together — one trigger pulse exposes both — so their imaging settings must match; the pair panel makes that structural instead of something you maintain by hand:
 
-- **One set of controls for both cameras.** Exposure, Gain, Black Level (with their auto modes), and Pixel Format move to the pair panel; every edit there is applied to **both** cameras together and saved into **both** cameras' configurations (there is no separate "pair" config — each camera's saved config stays complete on its own, so calibration and the other apps read exactly what they always did).
+- **One set of controls for both cameras.** Black Level (with its auto mode) and Pixel Format move to the pair panel; every edit there is applied to **both** cameras together and saved into **both** cameras' configurations (there is no separate "pair" config — each camera's saved config stays complete on its own, so calibration and the other apps read exactly what they always did).
 - **The L/R columns collapse.** While linked, each fovea camera's own column shows its live preview, its **Role** dropdown, and read-only value rows. **Changing either camera's Role is how you unlink** — set it to [ NONE ] (or another role) and the full per-camera controls come back.
 - **Frame Rate is not part of the pair panel.** A per-camera frame-rate setting is meaningless for a hardware-triggered camera — the trigger decides when frames happen. The linked columns still show the current readout.
 - **One camera per role.** If two cameras claim the same fovea role, the link cannot form — a warning above the columns says which role is duplicated; fix the Roles and the pair panel appears.
 
-**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left settings** or **Use Right settings**. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear.
+**If the two configs differ when the link forms**, the pair panel does not guess: it lists what differs and asks — **Use Left settings** or **Use Right settings**. A different exposure or gain set later in one camera's menu, with **L + R** off, brings the question back. Nothing is overwritten until you choose; picking a side copies that camera's exposure/gain/black-level/pixel-format settings onto the other, after which the shared controls appear. A difference in exposure or gain alone keeps the shared controls in place, beside the two buttons.
 
 **Trigger budget.** The rate at the right end of the pair strip is the highest trigger rate the current exposure settings allow. Its tooltip names what binds it, the exposure or the camera's readout, and the margins. The trigger pulse must cover the slower eye's exposure, and the interval between triggers adds the camera-reported readout floor plus a small fixed overhead margin. The tracking apps derive their trigger pulse and pacing from these same settings — exposure is authoritative; lengthen the pair's exposure and the achievable trigger rate drops accordingly. The per-triple settle hold ([Settings](../workflows/settings.md#per-triple-settings)) adds on top when a tracking app drives the trigger.
 
@@ -67,15 +67,16 @@ The **Frame Rate** group has a mode dropdown — **Manual** or **Auto** — and 
 
 The slider carries snap ticks at **50, 60, 100, and 120 FPS** (those within the camera's range), so the common video and anti-flicker rates land exactly.
 
-### Exposure
+### Exposure and Gain
 
-The **Exposure** group has a mode dropdown — **Manual**, **Auto once**, or **Auto** (continuous) — and a logarithmic slider (readout in ms). The slider is active only in **Manual**; the two auto modes let the camera set exposure itself (once, or continuously).
+Right-click a camera's picture, or press the **…** button in its caption: the menu shows what the picture is, then **Exposure** and **Gain** of that camera. The same menu is on the camera pictures of every app, and the value is saved as that camera's setting.
 
-Snap ticks sit at the anti-flicker exposures — **1/50 s (20 ms), 1/60 s (≈16.67 ms), 1/100 s (10 ms), 1/120 s (≈8.33 ms)** — and at each round decade (0.1 ms, 1 ms, 10 ms, …) inside the camera's range. Exposing for exactly one mains half-period is what kills the rolling brightness bands under 50/60 Hz artificial light, and the ticks make those values land precisely. Click-to-type takes the value in **milliseconds**.
+- Drag the slider, or click its readout and type a value (ms, dB).
+- **Auto** hands the value to the camera. Press it again to keep the value the camera found. The button beside it is **Auto once**: the camera sets the value now, then leaves it.
+- On a fovea camera, **L + R** above the sliders sets both fovea cameras with each edit. It is on at first; the choice holds in every app. Turning it on changes nothing until the next edit; a warning sign on a row shows that the other camera has another value.
+- A lock means something else sets the value now, for example a MirrorLink scan; hover it for the name.
 
-### Gain
-
-The **Gain** group works the same way: **Manual** / **Auto once** / **Auto** and a slider (in dB), active only in **Manual**.
+The exposure slider is logarithmic. It snaps to the anti-flicker exposures — **1/50 s (20 ms), 1/60 s (≈16.67 ms), 1/100 s (10 ms), 1/120 s (≈8.33 ms)** — and to each round decade (0.1 ms, 1 ms, 10 ms, …) inside the camera's range. Exposing for exactly one mains half-period is what kills the rolling brightness bands under 50/60 Hz artificial light.
 
 ### Black Level
 
@@ -105,18 +106,18 @@ Assigning both fovea roles links the two cameras into the [Fovea Pair](#fovea-pa
 
 1. Assign **Fovea Left** and **Fovea Right** so the **Fovea Pair** panel appears.
 2. If prompted that the configs differ, pick **Use Left settings** or **Use Right settings**.
-3. Edit **Exposure**, **Gain**, **Black Level**, or **Pixel Format** in the pair panel — both cameras follow together, and both linked columns' readouts confirm it.
-4. Check the trigger budget at the right end of the strip: it shows the maximum trigger rate the chosen exposure allows.
+3. Edit **Black Level** or **Pixel Format** in the pair panel — both cameras follow together.
+4. Set **Exposure** and **Gain** in the menu of either fovea picture; with **L + R** on, both cameras follow.
+5. Check the trigger budget at the right end of the strip: it shows the maximum trigger rate the chosen exposure allows.
 
-### To tune exposure, gain, or frame rate
+### To tune exposure or gain
 
-1. Set the setting's mode dropdown to **Manual**.
-2. Drag the slider until the preview and readout look right, or click the readout and type an exact value.
-3. Repeat for other controls. Values are saved as you change them.
+1. Right-click the camera's picture, in any app.
+2. Drag the slider until the picture looks right, or click the readout and type an exact value. It is saved as you change it.
 
 ### To eliminate light flicker
 
-1. Set **Exposure** to **Manual**.
+1. Open the menu of the camera's picture; if **Auto** is pressed at **Exposure**, release it.
 2. Drag the slider onto the tick matching your mains frequency: **20 ms (1/50 s)** or **16.67 ms (1/60 s)** for full rejection, **10 ms (1/100 s)** or **8.33 ms (1/120 s)** if you need a shorter exposure. The knob snaps onto the tick exactly.
 3. If the frame rate also beats against the lighting, set **Frame Rate** to **Manual** and snap it to 50/60/100/120 FPS.
 

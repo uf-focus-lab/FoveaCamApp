@@ -69,7 +69,7 @@ const AXIS_LABEL_CH = 10;
         <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state, { flashes: c.flashesOnly && c.state === 'good' }]" :title="c.title"
           :disabled="!(canRerun && c.state === 'rejected')" :aria-label="c.title"
           @click="emit('rerun', { eye: row.eye, block: c.block })">
-          <FrameView class="thumb" :mat="c.mat" :fullscreen="false" :overlay="false">
+          <FrameView class="thumb" :mat="c.mat" :fullscreen="false" :info="false">
             <template #empty><span class="empty" /></template>
           </FrameView>
           <span v-if="c.reason" class="reason">{{ labels[c.reason] }}</span>

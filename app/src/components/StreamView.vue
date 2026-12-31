@@ -31,6 +31,11 @@ const props = defineProps({
     required: false,
     default: null,
   },
+  /** What the menu calls the tile, where its title says something else. */
+  name: {
+    type: String,
+    default: undefined,
+  },
   footnote: {
     type: String,
     required: false,
@@ -56,11 +61,6 @@ const props = defineProps({
   stages: {
     type: NoCheck<Stages>(),
     default: () => ({}),
-  },
-  overlay: {
-    type: Object as () => Record<string, string>,
-    required: false,
-    default: {},
   },
   invert: {
     type: Boolean,
@@ -116,8 +116,8 @@ const stallSeconds = computed<number | null>(() => {
   return idleMs > threshold ? idleMs / 1000 : null;
 });
 
-const overlay = computed(() => {
-  const result: Record<string, string> = { ...(props.overlay ?? {}) };
+const info = computed(() => {
+  const result: Record<string, string> = {};
   const m = meters.value;
   if (picture.value) result["Resolution"] = `${picture.value.shape[1]} × ${picture.value.shape[0]}`;
   if (m && inspectorOn.value) {
@@ -165,9 +165,10 @@ if (props.projectable) publishTile(tile, () => projection.value);
     :other="other"
     :stages="stages"
     :stalled="feed ? stallSeconds : null"
-    :overlay="overlay"
-    :overlay-hints="HINTS"
+    :info="info"
+    :info-hints="HINTS"
     :title="title"
+    :name="name"
     :footnote="footnote"
     :theme="theme"
     :invert="invert"

@@ -11,7 +11,7 @@ You may find the full license in project root directory.
   spec: docs/spec/application/windows.md#window-manager
 -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onUnmounted, provide, ref, watch } from "vue";
 import TitleBar from "../components/TitleBar.vue";
 import Controller from "../components/Controller.vue";
 import CalibrationState from "../components/CalibrationState.vue";
@@ -25,6 +25,8 @@ import { guardDeadSession } from "../components/dead-session";
 import "../components/dead-session.css";
 import { overlay } from "../components/overlay";
 import ErrorTray from "../components/ErrorTray.vue";
+import CameraRows from "../components/CameraRows.vue";
+import { CAMERA_ROWS } from "../components/tile-menu";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import { inTray } from "@lib/orchestrator/command-failure";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
@@ -40,6 +42,7 @@ const props = defineProps<{ appId: string }>();
 const meta = appRegistry[props.appId];
 const moduleComponent = meta ? defineAsyncComponent(meta.loader) : null;
 const session = meta?.session ?? null;
+if (!meta?.offline) provide(CAMERA_ROWS, CameraRows);
 /** One row for each failure: a refused command has its own, from the session client. */
 function reportFailure(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);

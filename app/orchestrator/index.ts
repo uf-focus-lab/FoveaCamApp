@@ -33,6 +33,7 @@ import { setGraph } from "./graph.js";
 import { topologyFold } from "./graph-topology.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
+import { camerasSession } from "./sessions/cameras.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { motionNode } from "./motion-node.js";
 import { createTeardown } from "./teardown.js";
@@ -98,6 +99,7 @@ setGraph(Graph, pipeBroker.sync);
 motionNode();
 followScanLaps(laps => motionNode().setLaps(laps));
 hub.add(controllerSession());
+hub.add(camerasSession(process.env.FOVEA_APP));
 
 const appSession = buildAppSession(process.env.FOVEA_APP);
 const tellOpened = (error: string | null) =>
