@@ -6,9 +6,9 @@ import { normalizeScanHz, SCAN_HZ_DIGITS, SCAN_HZ_RANGE, sweepUs, ZIGZAG_MAX_BAT
 import type { ScopePatch } from './scope-interaction';
 
 export const SCAN_PATTERNS = [
-  { value: 'ellipse', label: 'Ring' },
+  { value: 'ellipse', label: 'Ring', title: 'Orbits around the target' },
   { value: 'zigzag', label: 'Snake', title: 'Rows across the target; no decoder reads it' },
-  { value: 'sawtooth', label: 'Sawtooth' },
+  { value: 'sawtooth', label: 'Sawtooth', title: 'Sweeps along one line, then a fast return' },
 ] as const;
 
 /** Tooltip of a planner refusal, or only of one that names this key. */

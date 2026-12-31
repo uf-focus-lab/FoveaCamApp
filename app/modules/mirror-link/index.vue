@@ -708,8 +708,10 @@ const { "ring-L": stripL, "ring-R": stripR } = useFrames(session, [
 ]);
 const RING_VIEW_TITLE =
   "What the decoder sees of this eye: the polar image, the ring against its threshold, or the frame boundaries · Segments also decodes packets";
+/** Switched on for a camera that has no undistortion. */
+const rectifyIdle = (side: Eye) => !waiting.value && state.display_profiles[side].rectify && !state.rectifyPipes[side];
 function rectifyTitle(side: Eye) {
-  return waiting.value ?? (state.display_profiles[side].rectify && !state.rectifyPipes[side]
+  return waiting.value ?? (rectifyIdle(side)
     ? "On, not in effect: no undistortion for this camera · the picture is as taken"
     : "Rectify the picture for the mirrors' rest pose");
 }
@@ -1006,17 +1008,21 @@ const statusR = computed(() => ringStatus("R"));
         </div>
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
           <div v-for="side in eyes" :key="side" class="display-eye" :aria-label="`${side} gain and display`">
-            <h4 class="text-subheading">{{ side === "L" ? "Left" : "Right" }}</h4>
-            <RangeSlider v-for="gain in gainRows(side)" :key="gain.mode" class="gain-slider" v-bind="gain.slider">
-              <span>{{ gain.name }}</span>
-              <span>{{ gain.readout }}<span class="text-unit">{{ gain.unit }}</span></span>
-            </RangeSlider>
-            <div class="display-toggles">
+            <div class="display-toggle">
+              <h4 class="text-subheading">{{ side === "L" ? "Left" : "Right" }}</h4>
               <UiRow inline label="Invert" :title="waiting ?? `${side} invert brightness`">
                 <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`" :disabled="!!waiting" :title="waiting ?? `${side} invert brightness`"
                   @update:model-value="patchDisplay(side, { output_invert: $event })" />
               </UiRow>
+            </div>
+            <RangeSlider v-for="gain in gainRows(side)" :key="gain.mode" class="gain-slider" v-bind="gain.slider">
+              <span>{{ gain.name }}</span>
+              <span>{{ gain.readout }}<span class="text-unit">{{ gain.unit }}</span></span>
+            </RangeSlider>
+            <div class="display-toggle">
+              <span />
               <UiRow inline label="Rectify" :title="rectifyTitle(side)">
+                <StateGlyph v-if="rectifyIdle(side)" state="warning" :title="rectifyTitle(side)" />
                 <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :disabled="!telemetry.ready" :title="rectifyTitle(side)"
                   @update:model-value="patchDisplay(side, { rectify: $event })" />
               </UiRow>
@@ -1351,7 +1357,7 @@ const statusR = computed(() => ringStatus("R"));
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
 .display-eye { --w-label: var(--w-label-wide); display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
 h4 { line-height: var(--h-table-row); }
-.display-toggles { display: flex; justify-content: space-between; gap: var(--sp-2); > * { flex: none; } }
+.display-toggle { display: flex; align-items: center; justify-content: space-between; > * { flex: none; } }
 .scan-controls { margin-block-start: var(--sp-4); }
 :is(.display-eye, .scan-eye, .room-eye):nth-child(1) { grid-column: 1; }
 :is(.display-eye, .scan-eye, .room-eye):nth-child(2) { grid-column: 3; }

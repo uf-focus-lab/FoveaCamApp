@@ -27,15 +27,17 @@ export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
 export const limitText = ({ limited_by, residual }: ScanTelemetry) => !limited_by ? ""
   : ` · limited by ${limited_by}${residual.errorRad === null ? "" : `, residual ${(residual.errorRad * 1000).toFixed(2)} mrad`}`;
 
+const windowShare = (scan: ScanTelemetry) => `window ${scan.windows.map(windowText).join(" + ")} ms, ${validText(scan.valid_fraction)} of the period`;
 const shortWindowText = (scan: ScanTelemetry) =>
-  `window ${scan.windows.map(windowText).join(" + ")} ms, ${validText(scan.valid_fraction)} of the period · target ${VALID_TARGET}% at 1°${limitText(scan)}`;
+  `${windowShare(scan)} · target ${VALID_TARGET}% at 1°${limitText(scan)}`;
 /** Why this eye's window is too short, or null. */
 export const shortWindow = (scan: ScanTelemetry): string | null =>
   windowShort(scan.valid_fraction) ? `Exposure ${shortWindowText(scan)}` : null;
 
 export interface ScanMark { role: "L" | "C" | "R"; state: "ok" | "warning" | "pending" | "fault"; title: string | null }
 /** A mark a flying eye: as expected, below it, still following an edit, or without its camera; and the wide
- *  camera when it has no pictures. `concern` holds for the whole scan. A null title leaves the scan's own. */
+ *  camera when it has no pictures. `concern` holds for the whole scan. A null title leaves the scan's own; beside an eye
+ *  whose window is too short it is this eye's window. */
 export function scanMarks({ scans, failed, settling, concern, wideStalled }: {
   scans: Eyes; failed: { role: ScanMark["role"]; title: string }[]; settling: boolean; concern: string | null; wideStalled: boolean;
 }): ScanMark[] {
@@ -49,7 +51,8 @@ export function scanMarks({ scans, failed, settling, concern, wideStalled }: {
     if (settling) return [{ role, state: "pending", title: "Settling" }];
     const short = shortWindow(scan);
     if (short) return [{ role, state: "warning", title: short }];
-    return [scan.residual.clean ? { role, state: "ok", title: null } : { role, state: "warning", title: residualTitle(scan.residual) }];
+    const other = scans[role === "L" ? "R" : "L"];
+    return [scan.residual.clean ? { role, state: "ok", title: other && shortWindow(other) ? `Exposure ${windowShare(scan)}` : null } : { role, state: "warning", title: residualTitle(scan.residual) }];
   });
 }
 
