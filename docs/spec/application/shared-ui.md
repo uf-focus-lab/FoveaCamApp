@@ -19,7 +19,7 @@ For numeric plots and spatial readouts, the [chart design specification](./chart
 
 Every icon-only control has a `title`. `UiToggle` uses its label; pass a `title` where the row around it has one, since the inner tooltip hides the outer.
 
-Title-bar icons share one idle tone and a 24 × 24 px target (`TitleBarButton`). The error tray turns amber with a warning triangle for warnings and red with the fault glyph for errors; its panel is a `UiPopover`. The controller's chip is filled while the mirror output is on, neutral and struck through while it is off, red and struck through while disconnected; a press opens its card. A status too long for its place is cut with an ellipsis and has the whole of it as its `title`; a session's error that the bar gives less than 240 px stands in a 20 px row under the bar, over the page.
+Title-bar icons share one idle tone and a 24 × 24 px target (`TitleBarButton`). The error tray turns amber with a warning triangle for warnings and red with the fault glyph for errors; its panel is a `UiPopover`. The controller's chip is filled while the mirror output is on, neutral and struck through while it is off, red and struck through while disconnected; a press opens its card. A status too long for its place is cut with an ellipsis and has the whole of it as its `title`; a session's error that the bar gives less than 264 px stands in a 20 px row of its own under the bar, and the page starts below it.
 
 ## Drop-in replacements
 

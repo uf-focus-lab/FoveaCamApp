@@ -11,6 +11,9 @@ import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "./StateGlyph.vue";
 
 const props = defineProps<{ name: string | null | undefined; down?: boolean }>();
+/** The height of its row under the bar, which the page gives it; 0 while it is in the bar. */
+const row = defineModel<number>("row", { default: 0 });
+const ROW_PX = 20;
 const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
 const error = computed(() => status.value?.error ?? null);
 const closed = ref(false);
@@ -24,6 +27,7 @@ watch(useTemplateRef<HTMLElement>("slot"), (slot, _, onCleanup) => {
   onCleanup(() => observer.disconnect());
 });
 watch(error, () => { closed.value = false; });
+watch(() => error.value && below.value && !closed.value ? ROW_PX : 0, (height) => { row.value = height; }, { immediate: true });
 
 watch(
   () => props.name,
@@ -74,7 +78,6 @@ watch(
 }
 .reason { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .closed .session-error { padding: 0; border: 0; background: none; }
-/* Over the page, so nothing on it moves. */
 .below:not(.closed) { position: fixed; inset: var(--title-bar-bottom) 0 auto; block-size: var(--h-caption); padding: 0; }
 .below:not(.closed) .session-error { flex: 1; block-size: 100%; border-width: 0 0 1px; border-radius: 0; padding-inline: var(--sp-8); }
 .below:not(.closed) .reason { flex: 1; }

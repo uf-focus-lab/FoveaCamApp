@@ -63,7 +63,9 @@ async function resetSubApp() {
 }
 
 const titleBarHeight = ref(0);
-const pageTop = computed(() => titleBarHeight.value + (crashShown.value ? CRASH_BAR_HEIGHT : 0));
+const errorRow = ref(0);
+const barBottom = computed(() => titleBarHeight.value + errorRow.value);
+const pageTop = computed(() => barBottom.value + (crashShown.value ? CRASH_BAR_HEIGHT : 0));
 const page = ref<HTMLElement | null>(null);
 guardDeadSession(page, sessionDown);
 watch(sessionDown, (down) => { if (down) overlay.value = null; });
@@ -188,7 +190,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <CrashReport :top="titleBarHeight" />
+  <CrashReport :top="barBottom" />
   <div ref="page" class="main" :class="{ 'dead-session': sessionDown }" :aria-disabled="sessionDown || undefined" :style="{ top: pageTop + 'px', '--page-height': `calc(100vh - ${pageTop}px)` }">
     <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
       role="status" aria-live="polite" @click="captureNotice = ''">
@@ -219,7 +221,7 @@ onUnmounted(() => {
     @height="(h) => (titleBarHeight = h)"
     @back-to-home="backToHome"
   >
-    <template #notice><SessionStatus :name="meta?.session" :down="sessionDown" /></template>
+    <template #notice><SessionStatus v-model:row="errorRow" :name="meta?.session" :down="sessionDown" /></template>
     <RecordButton v-if="!meta?.offline" />
     <button
       v-if="!meta?.offline"
