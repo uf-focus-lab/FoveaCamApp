@@ -313,7 +313,8 @@ If the controller cuts the mirrors itself (for example when the computer
 stalls long enough for its lease to run out), the step fails with the cause,
 such as **Controller cut the mirrors: host stalled**, at once whatever the
 run is doing, and **Start** becomes **Re-arm**: press it to switch the mirror
-output back on, then **Start**.
+output back on, then **Start**. While the output is off for any other reason,
+the top bar shows **halted**: switch it on before **Start**.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror
