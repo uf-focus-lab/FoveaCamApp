@@ -47,9 +47,9 @@ const { parameter: p } = defineProps<{ parameter: Parameter }>();
 </template>
 
 <style scoped>
-/* The slider goes below where it would be shorter than a slider may be; both end where the picture does. */
-.parameter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2) var(--sp-4); }
+/* The slider goes below where it would be shorter than a slider may be; it stands beside its mode. */
+.parameter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); }
 .name { flex: 0 0 var(--w-label); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
-.choice { flex: none; margin-inline-end: auto; display: grid; inline-size: var(--w-select); }
+.choice { flex: none; display: grid; inline-size: var(--w-select); }
 .parameter > :not(.name, .choice) { flex: 1 1 var(--w-slider-min); min-inline-size: var(--w-slider-min); }
 </style>

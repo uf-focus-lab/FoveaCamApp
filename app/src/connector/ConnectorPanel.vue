@@ -4,6 +4,7 @@ import type { AgentStatus } from "@lib/agent/types";
 import { dialUrl } from "@lib/connector/dial-url";
 import type { ConnectorConfig } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
@@ -180,7 +181,7 @@ function run(command: string, moves: boolean) {
         <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
         <span v-if="peer.dial" class="dial-acts ui-small">
           <UiButton v-if="peer.dial.state === 'error'" variant="quiet" icon="refresh" title="Dial now" :aria-label="`Dial ${peer.name} now`" @click="bridge.redialConnectorPeer(peer.dial.url)" />
-          <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Remove" :aria-label="`Remove ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
+          <ConfirmPopover v-if="peer.dial.owner === 'settings'" icon="trash" :action="`Remove ${peer.name}`" danger :disabled="applying" @confirm="removeDial(peer.dial.url)" />
         </span>
       </div>
       <div v-if="!peers.length && !fault" class="none">No accessories</div>

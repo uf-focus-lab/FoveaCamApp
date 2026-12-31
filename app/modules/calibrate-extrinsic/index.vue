@@ -268,8 +268,8 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
             <span class="index">{{ index + 1 }}</span>
             <span>X</span><span class="angle">{{ angle(record.C.angle.x) }}</span>
             <span>Y</span><span class="angle">{{ angle(record.C.angle.y) }}</span>
-            <button type="button" class="delete" :disabled="!!blocked.samples" :title="blocked.samples ?? `Delete sample ${index + 1}`"
-              :aria-label="`Delete sample ${index + 1}`" @click="session.call('removeRecord', { index })"><UiIcon name="close" :size="10" /></button>
+            <span class="delete ui-controls ui-small"><ConfirmPopover icon="trash" :action="`Delete sample ${index + 1}`" danger :disabled="!!blocked.samples"
+              :disabled-reason="blocked.samples ?? undefined" @confirm="session.call('removeRecord', { index })" /></span>
           </div>
         </div></div>
       </div>
@@ -488,10 +488,8 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
   span { color: var(--text-muted); }
   .index, .angle { text-align: end; }
   .angle { color: var(--text); }
-  .delete { justify-self: end; display: grid; place-items: center; block-size: var(--h-table-row); padding: 0 var(--sp-2); border: 0; background: none; color: var(--text-muted); cursor: pointer; opacity: 0; }
-  .delete:hover { color: var(--text); }
-  .delete:disabled { visibility: hidden; }
-  :hover > .delete, .delete:focus-visible { opacity: 1; }
+  .delete { justify-self: end; margin-block: calc(-1 * var(--sp-4)); opacity: 0; }
+  :hover > .delete, .delete:focus-within { opacity: 1; }
 }
 
 .spring { flex: 1; }

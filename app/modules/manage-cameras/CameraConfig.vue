@@ -32,6 +32,7 @@ import {
 import Badge from "@src/components/Badge.vue";
 import StreamView from "@src/components/StreamView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
@@ -426,8 +427,8 @@ const triggerReadout = computed<TriggerReadout>(() => {
           <StateGlyph :class="{ hidden: !formatBusy }" state="pending" :title="FORMAT_BUSY" />
         </UiRow>
         <ParameterRow v-for="c in available" :key="c.key" :parameter="c" />
-        <UiButton class="reset-config" variant="danger"
-          title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @click="reset">Reset Config</UiButton>
+        <span class="reset-config"><ConfirmPopover icon="reset" action="Reset Config" labelled danger
+          title="Reset this camera to auto (run once), clear its role, and erase its saved configuration" @confirm="reset" /></span>
       </template>
     </div>
   </section>
@@ -448,7 +449,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
   grid-template-columns: repeat(3, var(--tile));
   gap: var(--sp-2) var(--sp-8);
 }
-.reset-config { justify-self: end; }
+.reset-config { justify-self: end; margin-block-start: var(--sp-8); }
 .hidden { visibility: hidden; }
 
 .linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--accent-bright); font-size: var(--fs-label); }
