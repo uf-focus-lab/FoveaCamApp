@@ -63,8 +63,10 @@ describe("an exposure edit under trigger sync", () => {
     else await vi.waitFor(() => expect(published.trigger_blocked).toBeTruthy());
     if (engages) order.length = 0;
     const edit = (us: number) => exposureFollower("L")!.change(() => { order.push(`write ${us}`); L.exposure = R.exposure = us; });
-    const fail = (times: number, triggerNs: bigint | null = null) => { for (let i = 0; i < times; i++) for (const tell of [...records]) tell({ cameras: ["L", "R"], status: "Timeout", reason: null, triggerNs, releaseNs: null }); };
-    return { sync, order, L, R, published, edit, fail, pass: (ms: number) => { clock.ms += ms; } };
+    const tell = (status: string, times: number, triggerNs: bigint | null) => { for (let i = 0; i < times; i++) for (const cb of [...records]) cb({ cameras: ["L", "R"], status, reason: null, triggerNs, releaseNs: null }); };
+    const fail = (times: number, triggerNs: bigint | null = null) => tell("Timeout", times, triggerNs);
+    const good = (triggerNs: bigint | null = null) => tell("Ok", 1, triggerNs);
+    return { sync, order, L, R, published, edit, fail, good, pass: (ms: number) => { clock.ms += ms; } };
   }
 
   it("stops, sets both cameras, and exposes once with the new pulse; its save and a gain restart nothing", async () => {
@@ -100,13 +102,13 @@ describe("an exposure edit under trigger sync", () => {
     fail(2 * TRIGGER_FAULT_STREAK);
     expect(sync.engaged).toBe(true);
     pass(1000);
-    fail(1);
+    fail(TRIGGER_FAULT_STREAK);
     await vi.waitFor(() => expect(sync.engaged).toBe(false));
     expect(published.trigger_blocked).toMatch("hardware trigger fault");
   });
 
   it("that a frame failed under is no news, though the frame is told of once the edit has settled; a later one is", async () => {
-    const { sync, edit, fail, pass } = await engaged();
+    const { sync, edit, fail, good, pass } = await engaged();
     pass(1000);
     const settling = edit(5000);
     await Promise.resolve();
@@ -116,8 +118,31 @@ describe("an exposure edit under trigger sync", () => {
     await settling;
     fail(1, during);
     expect(report).not.toHaveBeenCalled();
-    fail(1, during + 60_000_000n);
+    pass(20);
+    good();
+    fail(1, during + 80_000_000n);
     expect(report.mock.calls).toEqual([["trigger-sync", "Exposure Timeout", "warning"]]);
+    await sync.stop();
+  });
+
+  it("from 6 to 5 ms is settled by its first good exposure, which the mirrors may hold back past two periods", async () => {
+    const { sync, L, R, edit, fail, good, pass } = await engaged({ L: { frame_rate_range: { max: 80 } }, R: { frame_rate_range: { max: 80 } } });
+    await edit(6000);
+    pass(1000);
+    good();
+    const asked = BigInt(clock.ms) * 1_000_000n, at = (ms: number) => asked + BigInt(ms) * 1_000_000n;
+    const settling = edit(5000);
+    pass(30);
+    await settling;
+    pass(16);
+    good(at(20));
+    fail(1, at(36));
+    expect(report).not.toHaveBeenCalled();
+    pass(14);
+    good(at(50));
+    fail(1, at(64));
+    expect(report.mock.calls).toEqual([["trigger-sync", "Exposure Timeout", "warning"]]);
+    expect([L.exposure, R.exposure]).toEqual([5000, 5000]);
     await sync.stop();
   });
 
