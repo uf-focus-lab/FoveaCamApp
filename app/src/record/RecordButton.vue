@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { overlay } from "@src/components/overlay";
 import { sessionDown } from "@src/components/crash-bar";
-import { current_recording } from ".";
+import { current_recording, type StreamInfo } from ".";
 import { elapsedText } from "./elapsed";
 import RecordControls from "./RecordControls.vue";
 
@@ -13,13 +13,25 @@ const isRecording = computed(
 const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
 const tooltip = computed(() => isRecording.value && !sessionDown.value ? actionLabel.value : unavailable.value || actionLabel.value);
 const streams = computed(() => current_recording.value?.streams);
+/** The table of the streams: a preview under the pointer, or kept open by the time's button until the recording ends. */
 const hover = ref(false);
+const kept = ref(false);
+/** The columns after the stream's name. A frame published is written or dropped, and a drop has one of the three causes. */
+const COLUMNS: { name: string; title: string; text(stream: StreamInfo): string; drops?: (stream: StreamInfo) => number }[] = [
+  { name: "pub", title: "Frames the stream offered", text: (s) => String(s.frames + s.dropped) },
+  { name: "wrote", title: "Frames written", text: (s) => String(s.frames) },
+  { name: "fps", title: "Frames written per second", text: (s) => s.fps.toFixed(1) },
+  { name: "size", title: "Written so far", text: (s) => formatSize(s.bytes) },
+  ...([["drops", "Frames lost, by any cause", (s) => s.dropped], ["queue", "Lost: the writer fell behind", (s) => s.droppedQueue ?? 0],
+    ["burst", "Lost: a burst arrived between two writes", (s) => s.droppedRing ?? 0], ["zip", "Lost: the compressor fell behind the camera", (s) => s.droppedUpstream ?? 0],
+  ] satisfies [string, string, (stream: StreamInfo) => number][]).map(([name, title, drops]) => ({ name, title, drops, text: (s: StreamInfo) => String(drops(s)) })),
+];
 const elapsed = ref(0);
 let clock: ReturnType<typeof setInterval> | undefined;
 watch(isRecording, (on) => {
   clearInterval(clock);
   elapsed.value = 0;
-  if (!on) return;
+  if (!on) return void (kept.value = false);
   const since = performance.now();
   clock = setInterval(() => (elapsed.value = performance.now() - since), 250);
 }, { immediate: true });
@@ -49,6 +61,7 @@ async function handleRecorderTrigger(): Promise<void> {
 
 let disposeTrigger: (() => void) | null = null;
 onMounted(() => {
+  window.addEventListener("keydown", closeTable);
   disposeTrigger =
     window.foveaBridge?.onRecorderTrigger?.(() => void handleRecorderTrigger()) ??
     null;
@@ -57,7 +70,11 @@ onBeforeUnmount(() => {
   disposeTrigger?.();
   disposeTrigger = null;
   clearInterval(clock);
+  window.removeEventListener("keydown", closeTable);
 });
+function closeTable(e: KeyboardEvent) {
+  if (e.key === "Escape") kept.value = hover.value = false;
+}
 
 function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024)
@@ -75,8 +92,9 @@ function handleClick() {
 </script>
 
 <template>
-  <div class="record-btn-wrap">
-    <span class="elapsed" :class="{ on: isRecording }" :aria-hidden="!isRecording" title="Recording time">{{ elapsedText(elapsed) }}</span>
+  <div class="record-btn-wrap" @mouseenter="hover = true" @mouseleave="hover = false">
+    <button type="button" class="elapsed" :class="{ on: isRecording }" :aria-expanded="isRecording && kept" :aria-hidden="!isRecording"
+      aria-label="Recorded streams" :title="kept ? 'Close the table of the streams' : 'Keep the table of the streams open'" @click="kept = !kept">{{ elapsedText(elapsed) }}</button>
     <button
       type="button"
       class="record-toggle"
@@ -85,44 +103,23 @@ function handleClick() {
       :aria-label="actionLabel"
       :disabled="sessionDown || !isRecording && !!unavailable"
       @click="handleClick"
-      @mouseenter="hover = true"
-      @mouseleave="hover = false"
     >
       <span class="outline"><span class="mark" /></span>
     </button>
-    <table v-if="isRecording && hover && streams" class="record-tooltip">
-      <thead>
-        <tr>
-          <th></th>
-          <th>pub</th>
-          <th>wrote</th>
-          <th>fps</th>
-          <th>size</th>
-          <th>drops</th>
-        </tr>
-      </thead>
-      <tbody>
-        <!-- published = written + drops (pinned invariant); the drops cell
-             splits writer behind (q), arrival burst (r) and compressor behind
-             (z). -->
-        <tr v-for="[name, info] of streams" :key="name">
-          <td class="stream-name">{{ name }}</td>
-          <td class="stream-pub">{{ info.frames + info.dropped }}</td>
-          <td class="stream-frames">{{ info.frames }}</td>
-          <td class="stream-fps">{{ info.fps.toFixed(1) }}</td>
-          <td class="stream-bytes">{{ formatSize(info.bytes) }}</td>
-          <td
-            v-if="info.dropped"
-            class="stream-dropped"
-            title="q: the writer fell behind&#10;r: a burst arrived between writes&#10;z: the compressor fell behind the camera"
-          >
-            -{{ info.dropped }}
-            <span class="drop-cause">(q{{ info.droppedQueue ?? 0 }}/r{{ info.droppedRing ?? 0 }}/z{{ info.droppedUpstream ?? 0 }})</span>
-          </td>
-          <td v-else class="stream-dropped ok">0</td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-if="isRecording && (hover || kept) && streams" class="streams">
+      <table aria-label="Recorded streams">
+        <thead>
+          <tr><th></th><th v-for="{ name, title } in COLUMNS" :key="name" :title="title">{{ name }}</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="[name, stream] of streams" :key="name">
+            <th scope="row">{{ name }}</th>
+            <td v-for="column in COLUMNS" :key="column.name" :title="column.title"
+              :class="column.drops && (column.drops(stream) ? 'lost' : 'none')">{{ column.text(stream) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </template>
 
@@ -135,6 +132,12 @@ function handleClick() {
 }
 // Keeps its place while nothing records.
 .elapsed {
+  block-size: var(--h-control);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  &:hover { text-decoration: underline; }
   min-inline-size: 5ch;
   color: var(--danger-text);
   font: var(--fs-label) var(--font-mono);
@@ -199,68 +202,30 @@ function handleClick() {
   }
 }
 
-.record-tooltip {
+// Its padding bridges the way of the pointer from the button.
+.streams {
   position: absolute;
-  top: 100%;
-  right: 0;
-  margin-top: var(--sp-4);
-  padding: var(--sp-6) var(--sp-8);
-  /* translucent panel wash (kept literal — no semantic token for the alpha) */
-  background: #222e;
-  backdrop-filter: blur(8px);
-  border: 1px solid var(--tint-3);
-  border-radius: var(--radius);
-  white-space: nowrap;
-  font-size: var(--fs-label);
+  inset: 100% 0 auto auto;
   z-index: 100;
-  pointer-events: none;
-
-  th {
-    font-family: var(--font-mono);
-    padding: 0 var(--sp-4) var(--sp-2);
-    color: var(--text-faint);
-    font-weight: var(--fw-strong);
-    text-align: right;
-    &:first-child {
-      text-align: left;
-    }
-  }
-
-  td {
-    font-family: var(--font-mono);
-    padding: 0 var(--sp-4);
-    &.stream-name {
-      color: var(--text-muted);
-    }
-    &.stream-pub {
-      color: var(--text-strong);
-      text-align: right;
-    }
-    &.stream-frames {
-      color: var(--text);
-      text-align: right;
-    }
-    &.stream-fps {
-      color: var(--ok);
-      text-align: right;
-    }
-    // Telemetry categorical accents (bytes blue / drop-cause dim red / drops-ok
-    // dim green) kept literal — a per-column palette, not a semantic role.
-    &.stream-bytes {
-      color: #8cf;
-      text-align: right;
-    }
-    &.stream-dropped {
-      color: var(--danger-text);
-      text-align: right;
-      &.ok {
-        color: #575;
-      }
-      .drop-cause {
-        color: #b77;
-        font-size: var(--fs-label);
-      }
-    }
-  }
+  padding-block-start: var(--sp-4);
+  -webkit-app-region: no-drag;
 }
+table {
+  display: block;
+  padding: var(--sp-6) var(--sp-8);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel-alt);
+  box-shadow: 0 6px 18px var(--shadow);
+  color: var(--text);
+  font: var(--fs-label)/var(--h-table-row) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+th, td { padding: 0 var(--sp-4); }
+th { color: var(--text-muted); font-weight: inherit; }
+th[scope] { text-align: start; }
+.none { color: var(--text-muted); }
+.lost { color: var(--danger-text); }
 </style>

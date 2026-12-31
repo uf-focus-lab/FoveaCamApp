@@ -31,11 +31,11 @@ Press `Cmd/Ctrl-R`. In a recording-capable window this toggles recording immedia
 
 ### To stop a recording
 
-Click the blinking red **Record** button (or press `Cmd/Ctrl-R`). Recording stops and the button returns to its hollow idle state. If the recording finalized successfully, the [Viewer](./viewer.md) opens automatically on the new `.fcap` file — one Viewer window per file.
+Click the red square of the **Record** button (or press `Cmd/Ctrl-R`). Recording stops and the button returns to its hollow idle state. If the recording finalized successfully, the [Viewer](./viewer.md) opens automatically on the new `.fcap` file — one Viewer window per file.
 
 ### Reading the recording stats
 
-While recording, hover the blinking **Record** button. A small table appears, one row per stream, with these columns:
+While recording, point at the **Record** button or the time beside it: a table appears, one row per stream. A click on the time keeps it open until the recording ends; another click or `Escape` closes it. Its columns, each with a tooltip:
 
 | Column | Meaning |
 |---|---|
@@ -43,12 +43,14 @@ While recording, hover the blinking **Record** button. A small table appears, on
 | **wrote** | Frames actually written to the `.fcap` file. |
 | **fps** | Current write rate. |
 | **size** | Bytes written so far for this stream. |
-| **drops** | Frames lost, shown as `-N (q…/r…)`. |
+| **drops** | Frames lost. |
+| **queue**, **burst**, **zip** | The same frames by their cause. |
 
-`pub` always equals `wrote` plus `drops` — the count is honest, so a climbing **drops** number means frames are genuinely not reaching disk. The two letters in the drops cell tell you *why*:
+`pub` always equals `wrote` plus `drops` — the count is honest, so a climbing **drops** number means frames are genuinely not reaching disk. The last three columns tell you *why*:
 
-- **q** — *queue* drops: frames piled up faster than they could be handed off to the writer (the recorder's in-memory queue overflowed). This points at the writer or disk being momentarily too slow.
-- **r** — *ring* drops: the reader fell behind the camera and the camera overwrote frames before they were read (the shared frame buffer lapped). This points at the source being faster than the recording pipeline can keep up.
+- **queue** — frames piled up faster than they could be handed off to the writer (the recorder's in-memory queue overflowed). This points at the writer or disk being momentarily too slow.
+- **burst** — the reader fell behind the camera and the camera overwrote frames before they were read (the shared frame buffer lapped). This points at the source being faster than the recording pipeline can keep up.
+- **zip** — the compressor fell behind the camera.
 
 A wide, full-rate, high-bit-depth stream can drop frames on purpose when the disk cannot keep up — some drops on such a stream are expected. If **drops** climbs steadily on every stream, stop, record fewer/lighter streams, or record to a faster disk.
 
@@ -62,7 +64,7 @@ By default recordings store the raw sensor data uncompressed. The **Compression*
 
 The method is read **when a recording starts**, so changing it applies to your *next* recording; a recording already running keeps the method it began with. Old recordings made before you changed the setting still open normally.
 
-Lossless zlib is not free: at full-rate 12-bit capture on all three cameras it may not keep up, in which case the recorder drops frames rather than stall — watch the **drops** column in the record-button hover (see [Reading the recording stats](#reading-the-recording-stats)). When you need every frame guaranteed, record with compression set to **None**.
+Lossless zlib is not free: at full-rate 12-bit capture on all three cameras it may not keep up, in which case the recorder drops frames rather than stall — watch the **drops** column of the recording table (see [Reading the recording stats](#reading-the-recording-stats)). When you need every frame guaranteed, record with compression set to **None**.
 
 Every recording also stores the controller's exposure records for the fovea streams, so each hardware-triggered fovea frame keeps its exposure times and mirror path. [Tracking - Multi](./multi-fovea.md) adds the target roster, which the Viewer uses to sort frames into one track per target.
 
