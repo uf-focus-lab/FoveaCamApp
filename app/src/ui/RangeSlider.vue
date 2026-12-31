@@ -551,16 +551,16 @@ function handleKeydown(e: KeyboardEvent) {
   }
   // Whole at every value, and inside both ends.
   .infill { z-index: 2; }
-  .cursor-line { background: currentColor; }
-  // Among glyphs a whole line reads as one of them.
-  .cursor-line.notched {
-    background:
-      linear-gradient(currentColor, currentColor) top / 100% 4px no-repeat,
-      linear-gradient(currentColor, currentColor) bottom / 100% 4px no-repeat;
+  // Two inward carets, at every value; the line joins them where it stands clear of the texts.
+  .cursor-line {
+    inset-inline-start: clamp(0px, round(calc(var(--at) - 3px), 1px), 100% - 6px);
+    inline-size: 6px;
+    background: currentColor;
+    clip-path: polygon(0 0, 100% 0, 4px 2.67px, 4px calc(100% - 2.67px), 100% 100%, 0 100%, 2px calc(100% - 2.67px), 2px 2.67px);
+    &.notched { clip-path: polygon(0 0, 100% 0, 50% 4px, 50% calc(100% - 4px), 100% 100%, 0 100%, 50% calc(100% - 4px), 50% 4px); }
   }
-  .cursor-line,
   .cursor {
-    inset-inline-start: clamp(0px, round(calc(var(--at) - 1px), 1px), 100% - 2px);
+    inset-inline-start: clamp(2px, round(calc(var(--at) - 1px), 1px), 100% - 4px);
     inline-size: 2px;
   }
   .cursor {

@@ -5,12 +5,19 @@ describe("the cursor among the texts", () => {
   // A 200 px track with "Gain" at its left and "3.0 dB" at its right.
   const texts = [[6, 32], [158, 194]] as const, at = (px: number) => cursorMeets(px / 200, 200, texts);
 
-  it("meets a text that its line touches", () => {
-    for (const px of [6, 20, 32, 158, 170, 194]) expect(at(px)).toBe(true);
+  it("leaves the carets alone within 4 px of a text", () => {
+    for (const px of [6, 20, 32, 36, 154, 158, 170, 194, 198]) expect(at(px), `${px}`).toBe(true);
   });
 
-  it("is a whole line at the ends and between the texts", () => {
-    for (const px of [0, 2, 40, 100, 150, 200]) expect(at(px)).toBe(false);
+  it("is joined by its line from 4 px on", () => {
+    for (const px of [37, 40, 100, 150, 153]) expect(at(px), `${px}`).toBe(false);
+  });
+
+  it("stands whole inside both ends", () => {
+    const end = (ratio: number, text: readonly [number, number]) => cursorMeets(ratio, 200, [text]);
+    // The line at 2 to 4 px and at 196 to 198 px.
+    expect([end(0, [7.5, 30]), end(0, [8, 30])]).toEqual([true, false]);
+    expect([end(1, [150, 192.5]), end(1, [150, 192])]).toEqual([true, false]);
   });
 
   it("knows no text in an empty lane", () => {
