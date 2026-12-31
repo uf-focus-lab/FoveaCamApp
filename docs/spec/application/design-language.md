@@ -199,7 +199,7 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
 | `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, a number, the slider at most |
-| `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160, `--w-side` 280 px | a small box; the least width of a slider and of a picture; a side panel |
+| `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160 px | a small box; the least width of a slider and of a picture |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |

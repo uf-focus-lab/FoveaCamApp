@@ -118,8 +118,8 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
       </StreamView>
       <div class="rows ui-controls native-controls">
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-        <UiRow label="Marker size"><UiNumberField class="wide" v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
-        <UiRow label="Marker zoom"><UiNumberField class="wide" v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
+        <UiRow label="Marker size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
+        <UiRow label="Marker zoom"><UiNumberField v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
       </div>
       <div class="homographies">
         <template v-for="role in (['L', 'R'] as const)" :key="role">
@@ -183,7 +183,6 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
 .homographies { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-4); inline-size: 100%; margin-block-start: var(--sp-4); }
 figure { margin: 0; }
 figcaption { block-size: var(--h-row); font-size: var(--fs-label); line-height: var(--h-row); font-weight: 600; }
-.wide { --w-number: var(--w-select); } /* "1000.0 mm" */
 .matrix { display: grid; grid-template-columns: repeat(3, 8ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
 .axis { display: inline-block; min-inline-size: 12ch; text-align: end; }
 </style>

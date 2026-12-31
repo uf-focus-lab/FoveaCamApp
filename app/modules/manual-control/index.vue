@@ -10,7 +10,7 @@ You may find the full license in project root directory.
   stay 100% renderer-local. Behavior spec: docs/spec/application/manual-control.md.
 -->
 <script setup lang="ts">
-import { useMirrorVoltRange } from "@src/components/controller-session";
+import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
@@ -195,6 +195,9 @@ const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
 const halted = computed(() => (isHalt(telemetry.motion_status) ? telemetry.motion_status : null));
+const outputOff = useOutputOff();
+/** The pad itself says that the output is off. */
+const haltTag = computed(() => outputOff.value ? null : halted.value);
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
@@ -311,7 +314,7 @@ window.addEventListener("keydown", (e) => {
         :theme="THEME.L"
       >
         <template #title>
-          <MotionStatusTag :status="halted" />
+          <MotionStatusTag :status="haltTag" />
           <span v-if="telemetry.split.l && !halted" class="split-tag" :style="{ color: THEME.L }">independent</span>
         </template>
       </StreamView>
@@ -402,7 +405,7 @@ window.addEventListener("keydown", (e) => {
         :theme="THEME.R"
       >
         <template #title>
-          <MotionStatusTag :status="halted" />
+          <MotionStatusTag :status="haltTag" />
           <span v-if="telemetry.split.r && !halted" class="split-tag" :style="{ color: THEME.R }">independent</span>
         </template>
       </StreamView>

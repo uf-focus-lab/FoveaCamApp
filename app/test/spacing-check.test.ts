@@ -40,7 +40,7 @@ it("takes a step as it is: no multiple, no sum, and no height or width for one",
 it("takes no multiple of a width, no token inside a query and none that a replace has cut", () => {
   expect(what("a { max-width: calc(3 * var(--w-slider)); } b { max-width: calc(var(--w-slider) + var(--w-label)); }")).toEqual(["max-width: calc(3 * var(--w-slider))"]);
   expect(what("@media (max-height: 4var(--h-caption)) { a { height: 1var(--h-row); } }")).toEqual(["height: 1var(--h-row)", "@media (max-height: 4var(--h-caption))"]);
-  expect(what("@container (width < var(--w-side)) { a { gap: 0; } }", { library: true })).toHaveLength(1);
+  expect(what("@container (width < var(--w-slider)) { a { gap: 0; } }", { library: true })).toHaveLength(1);
 });
 
 it("keeps the 10 px size for the numbers of an axis", () => {

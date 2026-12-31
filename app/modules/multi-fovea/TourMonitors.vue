@@ -7,6 +7,7 @@ import type { TargetTile } from "./frame-routing";
 import type { Session } from "@lib/orchestrator/client";
 import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiLinkToggle from "@src/ui/UiLinkToggle.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import VisitSlider from "./VisitSlider.vue";
@@ -187,9 +188,8 @@ function toggleLink() {
       </div>
     </div>
     <div class="link">
-      <UiButton :pressed="linked" :icon="linked ? 'link' : 'unlink'" :disabled="!definition?.enabled"
-        :title="!definition ? 'No target selected' : !definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
-        aria-label="Link fovea camera settings" @click="toggleLink" />
+      <UiLinkToggle :model-value="linked" name="Link fovea camera settings" :disabled="!definition?.enabled"
+        :title="!definition ? 'No target selected' : !definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'" @update:model-value="toggleLink" />
     </div>
   </section>
   <TourScope :session="session" :focus="target" />

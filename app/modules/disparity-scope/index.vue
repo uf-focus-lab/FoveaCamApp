@@ -19,7 +19,7 @@ import "@src/ui/native-controls.css";
 import { computed, ref, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
-import { useMirrorVoltRange } from "@src/components/controller-session";
+import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-session";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
@@ -302,7 +302,9 @@ const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockM
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const halted = computed(() => (isHalt(telemetry.fault) ? telemetry.fault : null));
-const overEye = (eye: "L" | "R") => halted.value ?? (refusalOf(telemetry.fault, eye) && telemetry.fault);
+const outputOff = useOutputOff();
+/** The pad itself says that the output is off. */
+const overEye = (eye: "L" | "R") => halted.value ? outputOff.value ? null : halted.value : refusalOf(telemetry.fault, eye) && telemetry.fault;
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
 const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.text : `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>

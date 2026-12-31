@@ -33,7 +33,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { useStalled } from "@src/composables/useStalled";
 import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInput";
 import { steadyFields } from "@src/composables/steady";
-import { useMirrorVoltRange } from "@src/components/controller-session";
+import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import { captureFeeds } from "@lib/surface/capture";
@@ -44,6 +44,7 @@ import PosPad from "@src/components/PosPad.vue";
 import Line2D from "@src/components/Line2D.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiLinkToggle from "@src/ui/UiLinkToggle.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
 import UiRow from "@src/ui/UiRow.vue";
@@ -515,6 +516,9 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
 );
 /** Shown over both eyes, and so not again beside the buttons. */
 const halted = computed(() => (isHalt(telemetry.scan_blocked) ? telemetry.scan_blocked : null));
+const outputOff = useOutputOff();
+/** The pad itself says that the output is off. */
+const haltTag = computed(() => outputOff.value ? null : halted.value);
 const wideStalled = useStalled(() => telemetry.ready, () => surface.framesOf(frameC.value));
 const scanStatus = computed(() => {
   const summary = scanSummary.value;
@@ -804,7 +808,7 @@ const statusR = computed(() => ringStatus("R"));
           :theme="THEME.L"
         >
           <template #title>
-            <MotionStatusTag :status="halted" />
+            <MotionStatusTag :status="haltTag" />
             <span v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" class="ring-status" :class="statusL.tone" :title="statusL.title">{{ statusL.text }}</span>
           </template>
           <template #suffix><CameraFault role="L" :faults="telemetry.stream_faults" /></template>
@@ -919,7 +923,7 @@ const statusR = computed(() => ringStatus("R"));
           :theme="THEME.R"
         >
           <template #title>
-            <MotionStatusTag :status="halted" />
+            <MotionStatusTag :status="haltTag" />
             <span v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" class="ring-status" :class="statusR.tone" :title="statusR.title">{{ statusR.text }}</span>
           </template>
           <template #suffix><CameraFault role="R" :faults="telemetry.stream_faults" /></template>
@@ -1028,9 +1032,9 @@ const statusR = computed(() => ringStatus("R"));
             </div>
           </div>
           <div class="display-divider" :title="waiting">
-            <UiButton class="join-profiles" :pressed="state.display_synced" :icon="state.display_synced ? 'link' : 'unlink'"
+            <UiLinkToggle class="join-profiles" :model-value="state.display_synced" name="Link gain and display controls"
               :title="waiting ?? (state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye')"
-              aria-label="Link gain and display controls" :disabled="!telemetry.ready" @click="toggleDisplaySync" />
+              :disabled="!telemetry.ready" @update:model-value="toggleDisplaySync" />
           </div>
         </div>
         <div class="scan-controls ui-controls native-controls" aria-label="Scan controls">
@@ -1041,9 +1045,9 @@ const statusR = computed(() => ringStatus("R"));
             :max-hz="scanControlLimit(side)" :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'"
             @patch="patchScanProfile(side, $event)" @reset-amplitude="resetZigzagAmplitude(side, $event)" />
           <div class="display-divider" :title="waiting">
-            <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
+            <UiLinkToggle class="join-profiles" :model-value="state.scan_synced" name="Link scan controls"
               :title="waiting ?? (state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye')"
-              aria-label="Link scan controls" :disabled="!telemetry.ready" @click="toggleScanSync" />
+              :disabled="!telemetry.ready" @update:model-value="toggleScanSync" />
           </div>
         </div>
       </div>

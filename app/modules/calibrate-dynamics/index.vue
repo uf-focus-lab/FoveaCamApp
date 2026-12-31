@@ -318,7 +318,7 @@ function exportDraft() {
         <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
           {{ field.caption }}
           <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
-            :digits="field.digits" :unit="field.unit" live  class="amount" :class="{ long: field.key === 'hz' }" :disabled="locked" @update:model-value="settings[field.key] = $event" />
+            :digits="field.digits" :unit="field.unit" live class="amount" :disabled="locked" @update:model-value="settings[field.key] = $event" />
         </label>
         <div class="switches">
         <label class="field" :title="switchTitle.autoGain">Auto gain
@@ -390,8 +390,7 @@ function exportDraft() {
 .controls { gap: var(--sp-12); flex-wrap: wrap; }
 .switches { display: flex; gap: var(--sp-8); }
 .field { display: flex; align-items: center; gap: var(--sp-4); font-size: var(--fs-label); white-space: nowrap; color: var(--text-muted); }
-.amount { inline-size: var(--w-label); }
-.amount.long { inline-size: var(--w-select); }
+.amount { inline-size: var(--ui-number-width); }
 .eyes { gap: var(--sp-4); }
 .actions { flex: none; margin-inline-start: auto; }
 .command { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font: var(--fs-label) var(--font-mono);

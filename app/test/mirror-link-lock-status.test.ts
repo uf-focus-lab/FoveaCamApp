@@ -28,7 +28,7 @@ async function drawn(props: { locked: boolean; feedback: LockFeedback | null }) 
   const slot = /<span class="(state-glyph[^"]*lock-glyph[^"]*)"[^>]*title="([^"]*)"/.exec(html);
   return {
     glyph: slot![1]!.includes("hidden") ? null : /warning|fault/.exec(slot![1]!)![0],
-    title: slot![2], label: /class="[^"]*\block\b[^"]*"[^>]*>\s*<span class="ui-row-label"[^>]*>([^<]*)</.exec(html)![1],
+    title: slot![2], label: /class="[^"]*\block\b[^"]*"[^>]*>\s*<span class="ui-row-label"[^>]*>(?:<span[^>]*>)*([^<]*)</.exec(html)![1],
   };
 }
 
