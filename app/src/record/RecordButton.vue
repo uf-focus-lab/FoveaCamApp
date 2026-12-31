@@ -106,7 +106,7 @@ function handleClick() {
     >
       <span class="outline"><span class="mark" /></span>
     </button>
-    <div v-if="isRecording && (hover || kept) && streams" class="streams">
+    <div v-if="isRecording && (hover || kept) && streams" class="streams" :class="{ kept }">
       <table aria-label="Recorded streams">
         <thead>
           <tr><th></th><th v-for="{ name, title } in COLUMNS" :key="name" :title="title">{{ name }}</th></tr>
@@ -202,12 +202,13 @@ function handleClick() {
   }
 }
 
-// Its padding bridges the way of the pointer from the button.
+// Under the row of captions; its padding bridges the way of the pointer from the button.
 .streams {
   position: absolute;
   inset: 100% 0 auto auto;
   z-index: 100;
-  padding-block-start: var(--sp-4);
+  padding-block-start: calc(var(--sp-4) + var(--sp-8) + var(--h-caption) + var(--sp-2));
+  &.kept { pointer-events: none; > * { pointer-events: auto; } }
   -webkit-app-region: no-drag;
 }
 table {
