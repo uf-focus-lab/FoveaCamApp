@@ -389,7 +389,7 @@ export function changeRows(apply: RigApply | null, saved: RigSaved | null = null
 
 /** A button beside the saved numbers. */
 export interface Save { action: "apply" | "resend" | "revert"; label: string; /** Why it does nothing now; null = it works. */ block: string | null; title: string; /** It is what `doing` asks for. */ primary: boolean }
-const because = ({ code, message }: RigFault) => `${code} · ${message}`;
+const because = ({ code, message }: RigFault) => `${message}\n${code}`;
 
 /** Saves a result, or sends the controller again what it refused. */
 export function saveOf(known: Known): Save {

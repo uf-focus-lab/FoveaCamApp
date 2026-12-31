@@ -114,10 +114,10 @@ describe("the calibration run's window", () => {
     const { run, apply } = STATES["Result, held"]!;
     expect((["L", "C", "R"] as const).flatMap(role => quantityRows(run, role, apply).filter(r => r.held).map(r => r.name)).sort()).toEqual([...apply!.held].sort());
     expect(changeRows(apply).filter(row => row.use === "writes")).toEqual([]);
-    expect(save("Result, held").block).toMatch(/^not_pinned/);
+    expect(save("Result, held").block).toMatch(/\nnot_pinned$/);
     for (const name of apply!.held) expect(saveMark(known("Result, held"))!.title).toContain(name);
     expect(save("Ready").block).toBe("Nothing measured yet");
-    expect(save("Result, worse than saved").block).toMatch(/^worse_than_saved/);
+    expect(save("Result, worse than saved").block).toMatch(/\nworse_than_saved$/);
   });
 
   it("says before the press what Apply writes and what it resets", () => {
@@ -133,7 +133,7 @@ describe("the calibration run's window", () => {
     expect(["Result, all pinned", "Saved", "Reverted", "Reverted, controller pending", "Restarted, controller pending"].map(primary)).toEqual(["apply", null, null, null, null]);
     for (const name of ["Saved, controller refused", "Reverted, controller refused", "Restarted, controller refused"]) expect(primary(name)).toBe("resend");
     expect(save("Saved, newer on the controller")).toMatchObject({ action: "resend", block: null, primary: false });
-    expect(save("Restarted, no controller")).toMatchObject({ action: "resend", block: expect.stringMatching(/^no_controller/) });
+    expect(save("Restarted, no controller")).toMatchObject({ action: "resend", block: expect.stringMatching(/\nno_controller$/) });
     // A result solved after a revert waits for Apply like any other.
     const { apply, ...rest } = known("Reverted");
     expect(saveOf({ ...rest, apply: { ...apply!, reverted: false } }).primary).toBe(true);
@@ -142,8 +142,8 @@ describe("the calibration run's window", () => {
   it("offers Revert while the run is what is stored, else says why not", () => {
     const undo = (name: string) => undoOf(known(name)).block;
     expect(["Saved", "Saved, controller pending", "Restarted after a save"].map(undo)).toEqual([null, null, null]);
-    expect(undo("Revert withdrawn")).toBe("changed_since · Calibrated or edited since: wide lens, baseline.");
-    expect([undo("Ready"), undo("Reverted")]).toEqual(["No run was saved", "nothing_saved · Already reverted."]);
+    expect(undo("Revert withdrawn")).toBe("Calibrated or edited since: wide lens, baseline.\nchanged_since");
+    expect([undo("Ready"), undo("Reverted")]).toEqual(["No run was saved", "Already reverted.\nnothing_saved"]);
     for (const name of ["Saved", "Restarted after a save"]) expect(changeRows(STATES[name]!.apply, STATES[name]!.saved).at(-1)).toMatchObject({ to: "stale", state: "warning" });
   });
 

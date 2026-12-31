@@ -83,7 +83,7 @@ const { armed, press } = useArmed();
 const blocked = computed(() => startBlock(props.telemetry.blocked, props.display.canvas));
 const unsaved = computed(() => { const { apply } = props.telemetry; return !!apply && !apply.fault && !apply.saved; });
 const startTitle = computed(() => running.value ? run.value.phase === "solving" ? "End the solve" : "End the capture and solve what it has"
-  : blocked.value ? `${blocked.value.code} · ${blocked.value.message}` : armed.value === "start" ? "The result is not saved: press again to discard it" : "Capture, then solve the whole rig");
+  : blocked.value ? `${blocked.value.message}\n${blocked.value.code}` : armed.value === "start" ? "The result is not saved: press again to discard it" : "Capture, then solve the whole rig");
 function startOrStop() {
   if (running.value) emit("stop");
   else if (press("start", unsaved.value)) emit("start");
@@ -263,7 +263,7 @@ function fit(role: string) {
 .evidence { flex: 0 1000 28ch; min-inline-size: var(--w-number); overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; }
 .evidence.none { color: var(--text-faint); }
 
-.cameras { flex: 1; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: var(--sp-8); padding: var(--sp-8); min-block-size: 0; }
+.cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: var(--sp-8); padding: var(--sp-8); min-block-size: 0; }
 /* What is left of the height stands under the three. */
 article { display: grid; grid-template-rows: minmax(0, auto) auto auto; align-content: start; min-block-size: 0; min-inline-size: 0; }
 .stage { aspect-ratio: 4 / 3; place-self: stretch; min-block-size: 0; display: grid; place-items: start center; }
@@ -292,6 +292,7 @@ small { color: var(--text-dim); font-size: inherit; }
 .quality b { display: block; block-size: 100%; background: var(--text-faint); }
 .quality .ok { background: var(--ok); }
 .quality .warning { background: var(--warn); }
+@media (min-height: 900px) { .row { block-size: var(--h-row); line-height: var(--h-row); } }
 
 footer { position: relative; flex: none; display: flex; border-block-start: 1px solid var(--border-strong); }
 .fold, .brief { display: none; }
@@ -323,13 +324,14 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
   .strip { gap: var(--sp-6); }
   .word { display: none; }
   .changes { column-gap: var(--sp-8); }
-  .changes > .change { grid-template-columns: 6ch minmax(0, 1fr) 1ch 7ch 11px; gap: var(--sp-4); }
+  .changes > .change { grid-template-columns: 7ch minmax(0, 1fr) 1ch 7ch 11px; gap: var(--sp-4); }
   .changes .unit { display: none; }
 }
 /* A low window keeps its height for the pictures: the details fold into one line and open over the tables. */
 @media (max-height: 700px) {
   article { grid-template-rows: auto auto minmax(0, 1fr); }
   .table { overflow-y: auto; scrollbar-width: thin; }
+  .row.carried { display: none; }
   footer { align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-8); }
   .fold { display: inline-flex; flex: none; }
   .brief { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-12); overflow: hidden; white-space: nowrap; font-size: var(--fs-label); }
