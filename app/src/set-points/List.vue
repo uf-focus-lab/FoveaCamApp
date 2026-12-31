@@ -2,6 +2,7 @@
 import { Scale } from "@lib/util/math";
 import Vector from "@lib/vector";
 import SetPoints from "@src/set-points";
+import { titleWhileCut } from "@src/ui/cut-title";
 import { computed, watch } from "vue";
 const props = defineProps<{
   select?: number | null;
@@ -47,8 +48,8 @@ function getUnit(i: number) {
       @mouseleave="emit('update:hover', null)"
     >
       <pre class="sequence">{{ (i + 1).toString().padStart(2, "0") }}</pre>
-      <pre class="coordinates">{{
-        p.map((v, j) => Scale.pm(v, 2, getUnit(j))).join(", ")
+      <pre class="coordinates" @pointerenter="titleWhileCut">{{
+        p.map((v, j) => Scale.pm(v, 2, getUnit(j)).replace(/ +/g, "")).join(", ")
       }}</pre>
     </button>
   </div>
@@ -101,5 +102,5 @@ pre { margin: 0; font-family: inherit; }
   text-align: right;
   .selected & { color: inherit; }
 }
-.coordinates { overflow: auto hidden; scrollbar-width: none; }
+.coordinates { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 </style>

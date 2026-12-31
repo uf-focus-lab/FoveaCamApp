@@ -36,6 +36,11 @@ const props = defineProps({
     type: String,
     default: undefined,
   },
+  /** The picture takes a drag: what one does. */
+  drags: {
+    type: String,
+    default: undefined,
+  },
   /** The caption shows the exposure and gain in force; not where the page has them beside the picture. */
   values: {
     type: Boolean,
@@ -178,6 +183,7 @@ if (props.projectable) publishTile(tile, () => projection.value);
     :info-hints="HINTS"
     :title="title"
     :name="name"
+    :drags="drags"
     :footnote="footnote"
     :theme="theme"
     :invert="invert"

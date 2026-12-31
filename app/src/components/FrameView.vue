@@ -83,6 +83,11 @@ const props = defineProps({
     type: NoCheck<false | Record<string, string>>(),
     default: () => ({}),
   },
+  /** The picture takes a drag: what one does. */
+  drags: {
+    type: String,
+    default: undefined,
+  },
   /** Tooltips of info lines, by name. */
   infoHints: {
     type: NoCheck<Record<string, string>>(),
@@ -421,6 +426,8 @@ function mouseEdge(point: FramePointer | null) {
         ref="canvas"
         :key="surface.generation.value"
         class="centered"
+        :class="{ drags }"
+        :title="drags"
         :style="canvasStyle"
         @mousedown="(e) => [track(e), mouseEdge(pointerAt(e))]"
         @mousemove="(e) => hover.push(pointerAt(e))"
@@ -449,6 +456,7 @@ function mouseEdge(point: FramePointer | null) {
 </template>
 
 <style scoped lang="scss">
+.drags { cursor: crosshair; }
 .container {
   position: relative;
   background: var(--bg-panel-alt);

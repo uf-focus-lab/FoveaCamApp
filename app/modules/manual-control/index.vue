@@ -223,6 +223,11 @@ const footprint = computed(() => {
 
 // --- capture / recording ----------------------------------------------
 
+const SPLIT_TITLE = "Split: an eye is aimed on its own · a drag on this picture brings both back together";
+/** What the pad does; a refusal or a shortfall says more, and is its frame's to tell. */
+const padTitle = (side: "L" | "R") => !telemetry.ready || telemetry.refused[side] || telemetry.short[side] ? undefined
+  : `Drag to aim the ${ROLE[side]} alone · a drag on ${ROLE.C} brings both back together`;
+
 const capture = new Capture(session, "manual-control");
 const recording = new Recording(session, "manual-control");
 
@@ -308,6 +313,7 @@ window.addEventListener("keydown", (e) => {
           :lim="mirrorRange"
           :color="THEME.L"
           aria-label="Left mirror position"
+          :title="padTitle('L')"
           :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => dragEye('l', p)"
@@ -335,10 +341,11 @@ window.addEventListener("keydown", (e) => {
         :title="ROLE.C"
         :feed="frameC"
         :theme="THEME.C"
+        drags="Drag to aim both foveas"
         v-model="cursor"
       >
         <template #title>
-          <StateGlyph v-if="isSplit" class="split" state="warning" icon="unlink" title="Split: an eye is aimed on its own. Drag here to reunify" />
+          <span v-if="isSplit" class="split" :title="SPLIT_TITLE"><StateGlyph state="warning" icon="unlink" :title="SPLIT_TITLE" /></span>
         </template>
         <circle
           :cx="target.x"
@@ -379,7 +386,7 @@ window.addEventListener("keydown", (e) => {
       </StreamView>
       <div class="view-row ui-controls native-controls">
         <UiRow label="Zoom" inline><UiNumberField v-model="state.zoom" label="Zoom" bounded :min="1" /></UiRow>
-        <UiButton class="capture" icon="camera" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</UiButton>
+        <UiButton class="capture" icon="camera" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Take the pictures of this pose, and open them to save'" @click="runOneShot">Capture</UiButton>
       </div>
     </div>
     <div class="view">
@@ -400,6 +407,7 @@ window.addEventListener("keydown", (e) => {
           :lim="mirrorRange"
           :color="THEME.R"
           aria-label="Right mirror position"
+          :title="padTitle('R')"
           :disabled="!telemetry.ready"
           class="ui-controls native-controls"
           @select="(p) => dragEye('r', p)"
@@ -442,13 +450,13 @@ window.addEventListener("keydown", (e) => {
         <span> {{ plusSign(state.shift.toFixed(4)) }}&deg; </span>
       </RangeSlider>
     </UiPanel>
-    <UiPanel class="capture-panel wide" title="Capture">
+    <UiPanel class="capture-panel wide" title="Trigger" hint="Who starts an exposure: each camera, or the controller for both foveas at once">
       <template #head>
         <UiButton
           class="raster"
           :icon="capturing ? 'stop' : 'grid'"
           :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
-          :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
+          :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Take the pictures of every set point in turn' : 'Add set points first')"
           @click="runRaster"
         >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
       </template>
@@ -522,6 +530,7 @@ window.addEventListener("keydown", (e) => {
 }
 .view-row { display: flex; gap: var(--sp-8); inline-size: 100%; margin-block-start: var(--sp-4); }
 .capture { flex: 1; }
+.split { display: inline-grid; place-items: center; inline-size: var(--h-caption); block-size: var(--h-caption); }
 .split-tag { font-size: var(--fs-label); white-space: nowrap; }
 .split-tag::before { content: "⟂ "; }
 @container caption (width < 345px) { .split-tag .word { display: none; } }

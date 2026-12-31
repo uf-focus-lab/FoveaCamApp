@@ -98,7 +98,7 @@ The rest of the drawer holds:
   `∞` when the slider is at its far end (parallel gaze).
 - **Vertical Shift** — a vertical toe adjustment in degrees, shown with a sign.
 - **Capture Stack** — how many frames are averaged into each capture shot.
-- **Capture Mode** — **Free-run** (each camera streams at its own rate) or
+- **Trigger** panel — **Free-run** (each camera streams at its own rate) or
   **Trigger sync** (one hardware pulse exposes both foveas as a true stereo
   pair, paced by the pair's exposure budget). See *Capturing and recording*.
 - **Zoom** (field above the drawer) — magnification of the sliced center crop.
@@ -130,7 +130,7 @@ The rest of the drawer holds:
   set-points list, **Raster Capture** falls back to a single shot.
 - If the capture preview stays on "loading" and never shows images, the shot
   timed out reading a frame; abort and retry.
-- **Capture Mode** (drawer) switches the foveas between **Free-run** and
+- **Trigger** panel (drawer) switches the foveas between **Free-run** and
   **Trigger sync**. In trigger sync a single hardware pulse exposes both foveas
   together once the mirrors have settled, so every frame pair is a true simultaneous stereo pair at a uniform
   rate set by the pair's exposure — the per-camera frame-rate setting no longer
