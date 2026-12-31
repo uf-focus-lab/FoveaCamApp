@@ -417,7 +417,6 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
     column-gap: var(--sp-4);
     block-size: var(--h-table-row);
     overflow: clip; // the last row's button adds no height to scroll
-    overflow-clip-margin: 2px;
     &:hover { background-color: var(--tint-1); }
   }
   span { color: var(--text-muted); }
