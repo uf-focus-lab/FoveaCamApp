@@ -34,7 +34,7 @@ import { subscribe } from "./store-hub.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const eyes = ["L", "R"] as const;
-/** An edit has settled this many of the longer period, old or new, after the new pulse is asked for: the frame under way
+/** An edit takes at least this many of the longer period, old or new, after the new pulse is asked for: the frame under way
  *  and the next one may still have the old exposure. */
 const SETTLE_PERIODS = 2;
 const DETACHED = "controller or camera pair detached";
@@ -107,6 +107,9 @@ async function restore(triple: CalibratedTriple): Promise<void> {
       report("trigger-sync", `Failed to restore ${eye} camera free-run: ${firstErrorLine(error, 120)}`, "error"));
 }
 
+const silent = ({ seenNs, settledNs, budget }: { seenNs: bigint; settledNs: bigint | null; budget: PairTriggerBudget }) =>
+  isSilent(seenNs, settledNs ?? 0n, hostNowNs(), budget.minIntervalMs * 1000);
+
 /** Owns one camera pair's trigger mode for the lifetime of an engagement. */
 export function createTriggerSync(opts: TriggerSyncOptions) {
   let active = false;
@@ -125,9 +128,9 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     rejects: number;
     timeouts: number;
     generation: number;
-    /** The last good exposure, or the engagement. */
+    /** When the last good exposure was triggered, or the engagement. */
     seenNs: bigint;
-    /** When the last edit had settled; null during one. */
+    /** Two periods after the last edit; null during one. */
     settledNs: bigint | null;
   } | null = null;
   const rate = new TriggerRateWindow();
@@ -172,8 +175,13 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     if (live && JSON.stringify(budgetFor(live.triple)) !== JSON.stringify(live.budget)) await retime(() => {});
   }).catch(error => report("trigger-sync", firstErrorLine(error, 120), "error"));
 
-  /** Whether an edit was settling at `atNs`: what fails then is our own doing, neither a fault nor news. */
-  const settling = (atNs: bigint) => !!live && (live.settledNs === null || atNs < live.settledNs);
+  /** Whether an edit was settling at `atNs`: what fails then is our own doing, neither a fault nor news. The new
+   *  exposures open only once the mirrors rest, so it settles with the first good one, unless that is long overdue. */
+  const settling = (atNs: bigint) => {
+    if (!live) return false;
+    const { seenNs, settledNs } = live;
+    return settledNs === null || atNs < settledNs || (seenNs < settledNs && !silent(live));
+  };
 
   function publishBlocked(reason: string | null): void {
     if (reason === blocked) return;
@@ -271,7 +279,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         reported.add(reason);
         report("trigger-sync", reason, "warning");
       }
-      const tripped = fault.onFailure(reason, isSilent(live.seenNs, live.settledNs ?? 0n, hostNowNs(), live.budget.minIntervalMs * 1000));
+      const tripped = fault.onFailure(reason, silent(live));
       if (!tripped) return;
       faulted = true;
       report("trigger-sync", triggerFaultMessage(tripped), "error");
@@ -284,7 +292,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
         live.frames++;
         rate.onExposure();
         fault.onExposure();
-        live.seenNs = hostNowNs();
+        live.seenNs = record.triggerNs ?? hostNowNs();
         if (sampler.shouldLog("exposure")) span("trigger-sync.exposure", 0, {
           frameId: record.frameId,
           exposureMs: record.triggerNs !== null && record.releaseNs !== null
