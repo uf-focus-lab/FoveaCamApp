@@ -9,6 +9,7 @@
 // floor). Vue-free so both sides + the unit test share the same rules.
 
 import type { Point2d } from "core/Geometry";
+import { OUTPUT_OFF } from "@lib/motion-status";
 
 /** The subset of a `MarkerTracker` the gate reads — a live `target` (null when
  *  that fovea's marker isn't currently locked). Structural so the gate unit-
@@ -51,6 +52,12 @@ export function driftUpdatable(derived: Point2d | null, saved: Point2d | null): 
 export function noMarker(role: "L" | "R" | "ALL", seen: Record<"L" | "C" | "R", unknown>): string | null {
   const missing = (["L", "C", "R"] as const).filter((camera) => (camera === "C" || role === "ALL" || role === camera) && !seen[camera]);
   return missing.length ? `No marker on ${missing.join(", ")}` : null;
+}
+
+/** Why an update of `role` cannot measure now. It reads the drift from where the mirrors hold the markers, so
+ *  mirrors that are switched off give it no value. */
+export function updateBlock(role: "L" | "R" | "ALL", halted: boolean, seen: Record<"L" | "C" | "R", unknown>): string | null {
+  return halted ? OUTPUT_OFF : noMarker(role, seen);
 }
 
 /** Why an update of `role` measured nothing; with every marker seen it is the mirror pose or a calibration that is missing. */

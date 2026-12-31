@@ -9,6 +9,7 @@ import {
   driftDelta,
   driftUpdatable,
   noMarker,
+  updateBlock,
   updateRefusal,
   DRIFT_NOISE_FLOOR_RAD,
   type LockState,
@@ -35,6 +36,15 @@ describe("drift-gate.gateOnLock", () => {
 
   it("nulls a null value regardless of lock", () => {
     expect(gateOnLock(null, locked)).toBeNull();
+  });
+});
+
+describe("drift-gate.updateBlock", () => {
+  const seen = { L: {}, C: {}, R: {} };
+  it("names the output before a missing marker, and nothing with both", () => {
+    expect(updateBlock("ALL", true, { ...seen, L: null })).toBe("The mirror output is switched off.");
+    expect(updateBlock("L", false, { ...seen, L: null })).toBe("No marker on L");
+    expect(updateBlock("ALL", false, seen)).toBeNull();
   });
 });
 
