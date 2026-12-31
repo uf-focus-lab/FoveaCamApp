@@ -46,6 +46,9 @@ const trace = (axis: 'x' | 'y') => {
   return data.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(2)} ${y(p.v).toFixed(2)}`).join(' ');
 };
 const ticks = [-.5, 0, .5, 1, 1.5];
+/** Below this width the numbers of the half periods run into their neighbours. */
+const HALVES_PX = 200;
+const numbered = (tick: number) => Number.isInteger(tick) || (drawn.width || 360) >= HALVES_PX;
 const reshape = frameLatest((patch: ScopePatch) => emit('patch', patch));
 let held: { pointer: number; startX: number; width: number; period: number; sweep: number; profile: ScanProfile; markers: WindowMarker[]; index: number; edge: ScopeEdge } | null = null;
 function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
@@ -87,7 +90,7 @@ onUnmounted(() => stop());
       <g :transform="`translate(${10 + 1.4 * labelSize} 0)`"><path d="M37 5h8" class="trace trace-y" /><text x="48" y="8">Y°</text></g>
       <text x="342" y="8" text-anchor="end">T {{ (period / 1000).toFixed(2) }} ms</text>
       <rect x="34" y="10" width="308" height="108" class="plot" />
-      <g v-for="tick in ticks" :key="tick"><path :d="`M${x(tick * period)} 10v108`" class="grid" /><text :x="x(tick * period)" y="133" text-anchor="middle">{{ tick === 0 ? '0' : `${tick}T` }}</text></g>
+      <g v-for="tick in ticks" :key="tick"><path :d="`M${x(tick * period)} 10v108`" class="grid" /><text v-if="numbered(tick)" :x="x(tick * period)" y="133" text-anchor="middle">{{ tick === 0 ? '0' : `${tick}T` }}</text></g>
       <path d="M34 66h308" class="zero" />
       <text v-if="available" x="29" y="22" text-anchor="end">+{{ extent.toPrecision(2) }}</text><text x="29" y="69" text-anchor="end">0</text><text v-if="available" x="29" y="115" text-anchor="end">−{{ extent.toPrecision(2) }}</text>
       <g :clip-path="`url(#${clipId})`">

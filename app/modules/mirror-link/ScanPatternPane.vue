@@ -82,7 +82,7 @@ const refusal = computed(() => refusedFor(props.refused));
 .plot { block-size: 100%; aspect-ratio: 360 / 137; min-inline-size: 0; }
 .flight-row {
   flex: none;
-  display: grid; grid-template-columns: 17ch 12px; align-content: start; column-gap: var(--sp-4);
+  display: grid; grid-template-columns: 15ch 12px; align-content: start; column-gap: var(--sp-4);
   font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums;
   .flown { display: contents; }
   .readout, .rate, :deep(.flown > span) { grid-column: 1; display: flex; justify-content: space-between; }
