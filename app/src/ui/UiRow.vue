@@ -7,7 +7,7 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
 <!-- Lanes from the left: label, mode, control, value. Without a control it is a read-out, and lower. -->
 <template>
   <div class="ui-row" :class="{ 'ui-row--readout': !$slots.default, 'ui-row--aligned': aligned, 'ui-row--inline': inline }">
-    <span class="ui-row-label"><span class="ui-row-name" @pointerenter="titleWhileCut">{{ label }}</span><slot name="mark" /></span>
+    <span class="ui-row-label"><span class="ui-row-words"><span class="ui-row-name" @pointerenter="titleWhileCut">{{ label }}</span><slot name="mark" /></span></span>
     <div v-if="$slots.mode" class="ui-row-mode"><slot name="mode" /></div>
     <div v-if="$slots.default" class="ui-row-control"><slot /></div>
     <span v-if="$slots.value" class="ui-row-value" @pointerenter="titleWhileCut"><slot name="value" /></span>
@@ -30,18 +30,15 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
 /* As wide as its lane or its words, and the first to give way in a narrow column. */
 .ui-row-label {
   flex: 0 1 auto;
-  display: grid;
-  grid-template-columns: minmax(0, max-content) auto;
-  justify-content: start;
-  align-items: center;
-  column-gap: var(--sp-4);
   min-inline-size: 0;
+  overflow: clip;
   color: var(--text-muted);
   font-size: var(--fs-label);
   white-space: nowrap;
 }
-.ui-row-label::after { content: ""; grid-column: 1 / -1; inline-size: var(--w-label); }
+.ui-row-label::after { content: ""; display: block; inline-size: var(--w-label); }
 .ui-row--inline .ui-row-label::after { content: none; }
+.ui-row-words { display: flex; align-items: center; gap: var(--sp-4); }
 .ui-row-name { overflow: hidden; text-overflow: ellipsis; }
 .ui-row-mode { flex: none; display: grid; inline-size: var(--w-select); }
 .ui-row-control {
