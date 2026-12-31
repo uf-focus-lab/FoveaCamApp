@@ -15,7 +15,9 @@ const emit = defineEmits<{
 
 const collapseHeight = 50;
 const viewportHeight = ref(window.innerHeight);
-/** As dragged; until then a drawer is as high as its content, up to 40 % of the window. */
+/** What a stage of smallest pictures needs, with the title bar. */
+const STAGE_MIN = 372;
+/** As dragged; until then a drawer is as high as its content, up to 40 % of the window and what the stage can give. */
 const dragged = ref<number>();
 const drawer = ref<HTMLDivElement | null>(null);
 const expanded = ref(remembered() ?? !!props.toggle);
@@ -28,7 +30,7 @@ function remembered(): boolean | undefined {
   }
 }
 const maxHeight = computed(() =>
-  Math.min(dragged.value ?? viewportHeight.value * 0.4, Math.max(0, viewportHeight.value - 80)),
+  Math.min(dragged.value ?? Math.max(collapseHeight, Math.min(viewportHeight.value * 0.4, viewportHeight.value - STAGE_MIN)), Math.max(0, viewportHeight.value - 80)),
 );
 let publishedHeight = 0;
 let observer: ResizeObserver | undefined;
