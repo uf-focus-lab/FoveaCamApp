@@ -97,6 +97,7 @@ import {
 } from "../viewer/sidecar";
 import {
   equalFractions,
+  MIN_TILE_FRACTION,
   reconcileFractions,
   resizeAtDivider,
 } from "../viewer/tile-split";
@@ -805,6 +806,35 @@ const effectiveTileSizes = computed(() =>
 function tileFlex(si: number): string {
   return `${effectiveTileSizes.value[si] ?? equalFractions(orderedSlots.value.length)[si] ?? 1} 1 0`;
 }
+/** Three pictures: the master as high as the panel, the others over each other beside it. */
+const trioLarge = computed(() => {
+  const slots = orderedSlots.value;
+  if (groupedVisits.value || slots.length !== 3 || slots.some(slot => slot.kind !== "tile")) return -1;
+  const at = slots.findIndex(slot => slot.kind === "tile" && slot.tile.channels.some(isMasterChannel));
+  return Math.max(0, at);
+});
+/** Where the large picture stands: right when it is the last in the order. */
+const trioRight = computed(() => trioLarge.value === 2);
+/** Whether its divider was dragged: the other two then share the rest equally, as no drag in the row leaves them. */
+const trioSized = computed(() => {
+  if (trioLarge.value < 0 || tileSizes.value.length !== 3) return false;
+  const [a, b] = tileSizes.value.filter((_, i) => i !== trioLarge.value);
+  return Math.abs(a! - b!) < 1e-6 && Math.abs(tileSizes.value[trioLarge.value]! - a!) > 1e-6;
+});
+const trioStyle = computed(() => {
+  const large = trioLarge.value;
+  if (large < 0) return undefined;
+  const slot = orderedSlots.value[large]!;
+  // Its width follows from the height until a divider was dragged.
+  return { "--ratio": slot.kind === "tile" ? tileRatio(slot.tile) : 4 / 3,
+    ...(trioSized.value ? { "--large": tileSizes.value[large] } : {}) };
+});
+function trioArea(si: number): Record<string, string> {
+  const large = trioLarge.value;
+  if (large < 0) return {};
+  const [big, side] = trioRight.value ? ["3", "1"] : ["1", "3"];
+  return { gridArea: si === large ? `1 / ${big} / span 2` : `${si > large ? si : si + 1} / ${side}` };
+}
 /** Stable per-slot key: real tiles key on their content, placeholders on track. */
 function slotKey(slot: TileSlot): string {
   return slot.kind === "tile" ? `t:${tileKey(slot.tile)}` : `p:${slot.track}:${slot.reason}`;
@@ -1410,8 +1440,13 @@ function registerTileEl(el: Element | null, i: number): void {
   if (el instanceof HTMLElement) tileEls.value[i] = el;
 }
 /** Insertion index (0..n) for a pointer x over the tile strip. */
-function tileInsertAtX(clientX: number): number {
+function tileInsertAt(clientX: number, clientY: number): number {
   const n = orderedSlots.value.length;
+  if (trioLarge.value >= 0) {
+    const over = tileEls.value.slice(0, n).findIndex(el => { const r = el.getBoundingClientRect(); return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom; });
+    const from = tileDrag.value!.fromIndex;
+    return over < 0 ? from : over > from ? over + 1 : over;
+  }
   for (let i = 0; i < n; i++) {
     const el = tileEls.value[i];
     if (!el) continue;
@@ -1428,7 +1463,7 @@ function onTileDragDown(e: PointerEvent, idx: number): void {
 function onTileDragMove(e: PointerEvent): void {
   const d = tileDrag.value;
   if (!d || e.pointerId !== d.pointerId) return;
-  tileDrag.value = { ...d, overIndex: tileInsertAtX(e.clientX), moved: true };
+  tileDrag.value = { ...d, overIndex: tileInsertAt(e.clientX, e.clientY), moved: true };
 }
 function onTileDragUp(e: PointerEvent): void {
   const d = tileDrag.value;
@@ -1690,7 +1725,7 @@ const previewFlex = computed(() =>
 // release. Pointer capture on the handle keeps events flowing while tile widths
 // (flex-grow) shift underneath.
 const tilesEl = ref<HTMLElement | null>(null);
-type TileDividerDrag = { index: number; pointerId: number; startX: number; startSizes: number[] };
+type TileDividerDrag = { index: number; pointerId: number; startX: number; startSizes: number[]; /** Share of the large picture of three. */ startLarge: number };
 const tileDividerDrag = ref<TileDividerDrag | null>(null);
 function onTileDividerDown(e: PointerEvent, index: number): void {
   if (e.button !== 0) return;
@@ -1701,6 +1736,7 @@ function onTileDividerDown(e: PointerEvent, index: number): void {
     pointerId: e.pointerId,
     startX: e.clientX,
     startSizes: [...effectiveTileSizes.value],
+    startLarge: trioLarge.value < 0 ? 0 : tileEls.value[trioLarge.value]!.offsetWidth / tilesEl.value!.clientWidth,
   };
 }
 function onTileDividerMove(e: PointerEvent): void {
@@ -1709,6 +1745,11 @@ function onTileDividerMove(e: PointerEvent): void {
   const w = tilesEl.value.clientWidth;
   if (w <= 0) return;
   const deltaFrac = (e.clientX - d.startX) / w;
+  if (trioLarge.value >= 0) {
+    const large = Math.min(1 - 2 * MIN_TILE_FRACTION, Math.max(MIN_TILE_FRACTION, d.startLarge + (trioRight.value ? -deltaFrac : deltaFrac)));
+    tileSizes.value = d.startSizes.map((_, i) => i === trioLarge.value ? large : (1 - large) / 2);
+    return;
+  }
   tileSizes.value = resizeAtDivider(d.startSizes, d.index, deltaFrac);
 }
 function onTileDividerUp(e: PointerEvent): void {
@@ -1829,8 +1870,8 @@ function onPanelResizeUp(): void {
     <div v-else-if="!file" class="notice">Opening {{ basename }}…</div>
     <template v-else>
       <!-- ===== PREVIEW AREA: tile strip + optional property panel ===== -->
-      <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits }" :style="{ flex: previewFlex }">
-        <section class="preview">
+      <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits && trioLarge < 0, single: !groupedVisits }" :style="{ flex: previewFlex }">
+        <section class="preview" :class="{ measured: trioLarge >= 0 }">
           <header class="preview-head">
             <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
             <span v-if="!master.designated" class="hint" title="No wide/center stream designated by the recorder — master is the first frame channel">
@@ -1848,20 +1889,21 @@ function onPanelResizeUp(): void {
         <div
           ref="tilesEl"
           class="tiles"
-          :class="{ reordering: tileDrag && tileDrag.moved, 'visit-grid': groupedVisits, enlarged: visibleSlots.length === 1 }"
+          :class="{ reordering: tileDrag && tileDrag.moved, 'visit-grid': groupedVisits, enlarged: visibleSlots.length === 1, trio: trioLarge >= 0, sized: trioSized, right: trioRight }"
+          :style="trioStyle"
           @pointermove="onTileDragMove"
           @pointerup="onTileDragUp"
           @pointercancel="onTileDragUp"
         >
           <template v-for="(slot, si) in visibleSlots" :key="slotKey(slot)">
             <!-- Drop indicator BEFORE the slot the drag currently targets. -->
-            <div v-if="tileDrag && tileDrag.moved && tileDrag.overIndex === si" class="tile-drop-indicator" />
+            <div v-if="trioLarge < 0 && tileDrag && tileDrag.moved && tileDrag.overIndex === si" class="tile-drop-indicator" />
 
             <!-- Divider between adjacent tiles: drag to resize the
                  pair. Faint at rest (borderless idiom), accent on hover; inert
                  during a reorder so it never clashes with the drop indicator. -->
             <div
-              v-if="si > 0 && !groupedVisits"
+              v-if="si > 0 && !groupedVisits && (trioLarge < 0 || si === 1)"
               class="tile-divider"
               title="Drag to resize"
               @pointerdown="onTileDividerDown($event, si - 1)"
@@ -1879,8 +1921,9 @@ function onPanelResizeUp(): void {
                 highlight: tileHighlighted(slot.tile),
                 focused: tileFocused(slot.tile),
                 dragging: tileDrag && tileDrag.moved && tileDrag.fromIndex === si,
+                drop: trioLarge >= 0 && tileDrag && tileDrag.moved && tileDrag.fromIndex !== si && (tileDrag.overIndex > tileDrag.fromIndex ? tileDrag.overIndex - 1 : tileDrag.overIndex) === si,
               }"
-              :style="{ flex: tileFlex(si), '--track-color': slotColor(slot) }"
+              :style="{ flex: tileFlex(si), ...trioArea(si), '--track-color': slotColor(slot) }"
               tabindex="0"
               title="Click to focus · drag the header to reorder · right-click for stream stats"
               @pointerenter="setHover(slot.tile.channels)"
@@ -2315,8 +2358,10 @@ function onPanelResizeUp(): void {
   // No higher than its pictures; the tracks get the rest.
   &.fitted { max-block-size: max-content; }
   &.fitted .tile-body { flex: 0 1 auto; order: 2; aspect-ratio: var(--ratio); }
-  // The icons of the picture stand over it.
-  &.fitted .tile::before { content: ""; flex: none; order: 1; block-size: var(--h-caption); }
+  // The icons of the picture stand in the head, which is still the handle.
+  &.single .tile-head::after { content: ""; flex: none; margin-inline-start: auto; inline-size: calc(2 * var(--h-caption)); }
+  &.single :deep(.frame-view > .title) { pointer-events: none; }
+  &.single :deep(.frame-view > .title > *) { pointer-events: auto; }
 }
 
 // ---- preview panel ----
@@ -2327,6 +2372,7 @@ function onPanelResizeUp(): void {
   min-width: 0;
   min-height: 0;
   background: var(--bg-chrome);
+  &.measured { container-type: size; }
 
   .preview-head {
     display: flex;
@@ -2387,7 +2433,7 @@ function onPanelResizeUp(): void {
     display: flex;
     flex-direction: row;
     width: 100%;
-    padding: var(--sp-6);
+    padding: var(--sp-8);
     // the tiles row ALWAYS fills 100% and never scrolls — widths are
     // flex-grow fractions, dividers carve the pairs.
     overflow: hidden;
@@ -2401,6 +2447,21 @@ function onPanelResizeUp(): void {
       // Clear of the picture's own icon, which stands over the head.
       .tile-head { padding-right: 0; &::after { content: ""; flex: none; inline-size: var(--h-caption); } }
       :deep(.title) { font-size: var(--fs-label); }
+    }
+    &.trio {
+      --around: calc(var(--h-control) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
+      --big: minmax(0, calc((100cqh - var(--around)) * var(--ratio)));
+      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-control) - 2 * var(--sp-8) - var(--sp-6)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
+      display: grid;
+      grid-template: repeat(2, minmax(0, 1fr)) / var(--big) var(--sp-6) var(--side);
+      row-gap: var(--sp-6);
+      &.right { grid-template-columns: var(--side) var(--sp-6) var(--big); }
+      &.sized { grid-template-columns: calc((100% - var(--sp-6)) * var(--large)) var(--sp-6) minmax(0, 1fr); }
+      &.sized.right { grid-template-columns: minmax(0, 1fr) var(--sp-6) calc((100% - var(--sp-6)) * var(--large)); }
+      .tile { align-self: start; max-block-size: 100%; }
+      .tile-divider { grid-area: 1 / 2 / span 2; }
+      .tile-body { flex: 0 1 auto; aspect-ratio: var(--ratio); }
+      .tile.drop { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
     }
     // While a tile reorder is in progress, the grabbed header reads as grabbing.
     &.reordering .tile.dragging {
@@ -2833,9 +2894,7 @@ function onPanelResizeUp(): void {
 
     .lane {
       position: relative;
-      // Few tracks share the height, up to three rows each.
-      flex: 1 0 var(--h-control);
-      max-block-size: calc(3 * var(--h-control));
+      flex: 0 0 var(--h-control);
       margin: var(--sp-2) 0;
       background: #ffffff06;
       overflow: hidden;

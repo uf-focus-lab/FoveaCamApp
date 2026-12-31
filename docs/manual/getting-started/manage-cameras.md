@@ -84,7 +84,7 @@ Where supported, the **Black Level** group offers the same **Manual** / **Auto o
 
 ### Reset Config
 
-The red-outlined **Reset Config** button at the bottom of the column returns the camera to automatic defaults — frame rate back to auto, each auto control set to run once, the role cleared — and erases that camera's saved configuration. It lives only on the full per-camera panel, so to reset a linked fovea camera, unlink first (change its Role), reset, then re-assign the role.
+The red **Reset Config** button at the bottom of the column asks once more, then returns the camera to automatic defaults — frame rate back to auto, each auto control set to run once, the role cleared — and erases that camera's saved configuration. It lives only on the full per-camera panel, so to reset a linked fovea camera, unlink first (change its Role), reset, then re-assign the role.
 
 ## Typical tasks
 
@@ -129,7 +129,7 @@ Assigning both fovea roles links the two cameras into the [Fovea Pair](#fovea-pa
 
 ### To start a camera over
 
-Click **Reset Config** in that camera's column to clear its role and return every control to auto defaults.
+Click **Reset Config** in that camera's column, and again to confirm, to clear its role and return every control to auto defaults.
 
 ## Notes
 

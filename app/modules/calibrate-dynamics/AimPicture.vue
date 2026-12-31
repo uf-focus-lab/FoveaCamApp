@@ -193,10 +193,8 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
 <style scoped>
 .frozen > figure { opacity: .45; }
 /* As wide as the page allows and no higher than it leaves: a picture's box is its picture. */
-.aim { --beside: calc(var(--h-caption) + 2 * var(--sp-6) + 2 * var(--h-table-row)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
-  display: grid; justify-content: start; align-content: start; gap: var(--sp-12); }
-figure + figure { position: relative; }
-figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 calc(-1 * var(--sp-12)); inline-size: 1px; background: var(--border); }
+.aim { --beside: calc(var(--h-caption) + var(--sp-6)); --picture: calc((100cqh - var(--beside)) * var(--ratio));
+  display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .n1 { grid-template-columns: minmax(0, var(--picture)); }
 .n2 { grid-template-columns: repeat(2, minmax(0, var(--picture))); }
 .n3 { grid-template-columns: repeat(3, minmax(0, var(--picture))); }
@@ -233,7 +231,8 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); min-width: 0;
 .candidate { stroke: var(--danger); stroke-width: 2px; }
 .brightest { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 3 3; }
 .edge { stroke: var(--danger); stroke-width: 4px; }
-/* Two lines kept for every tile: a long reason wraps instead of cutting. */
-.reason { margin: 0; height: calc(2 * var(--h-table-row)); line-height: var(--h-table-row); color: var(--danger-text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical; }
+/* Over the foot of its picture; a long one wraps. */
+.frame, .reason { grid-area: 2 / 1; }
+.reason { z-index: 1; align-self: end; margin: 0; padding: var(--sp-2) var(--sp-6); line-height: var(--h-table-row); background: color-mix(in srgb, var(--bg-canvas) 80%, transparent); color: var(--danger-text); }
+.reason:empty { display: none; }
 </style>

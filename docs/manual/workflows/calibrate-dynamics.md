@@ -269,7 +269,9 @@ not a measurement. A delay at zero reads **—**: not measured.
 
 **Mirror records** is the full table, Controller · Measured · Saved as, per
 axis; fold it to one row per eye, controller f₀ against what a save leaves
-(a low window opens folded). A mark stands beside each axis:
+(a low window opens folded). During Aim the gain that the
+stored records describe is drawn under it (dashed: right eye). A mark stands
+beside each axis:
 
 - **✓ consistent**: the stored f₀ lies inside a measured interval no wider
   than ±2%. The stored axis is kept.

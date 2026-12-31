@@ -214,7 +214,7 @@ const pendingWrites = usePendingWrites();
 .hidden { visibility: hidden; }
 
 .refresh { margin-inline-start: auto; }
-.camera { display: flex; align-items: center; padding-inline-end: var(--sp-2); border-inline-start: 2px solid transparent; }
+.camera { display: flex; align-items: center; border-inline-start: 2px solid transparent; }
 .camera:hover { background: var(--tint-1); }
 .camera.active { border-color: var(--text-strong); background: var(--tint-2); }
 .pick { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: auto auto 1fr; align-items: center; gap: 0 var(--sp-6); padding: var(--sp-2) var(--sp-6);
@@ -240,7 +240,7 @@ const pendingWrites = usePendingWrites();
   min-inline-size: var(--w-picture-min);
   aspect-ratio: 4 / 3;
 }
-.side { --row-max: none; --w-slider: 100%; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
+.side { --row-max: none; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
 .samples { flex: 1; min-block-size: 0; }
 .records {
   flex: 1;

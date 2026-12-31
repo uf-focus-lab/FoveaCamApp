@@ -65,10 +65,10 @@ onUnmounted(() => {
 .scroll {
   height: 100%;
   overflow-y: auto;
-  padding: var(--sp-12) var(--sp-12) var(--sp-12);
+  padding: var(--sp-8);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-12);
+  gap: var(--sp-8);
 }
 
 footer {

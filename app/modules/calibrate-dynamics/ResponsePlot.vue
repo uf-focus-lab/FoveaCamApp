@@ -10,6 +10,8 @@ const props = defineProps<{
   yUnit?: string;
   /** Preferred y tick steps, e.g. 90 for degrees. */
   ySteps?: readonly number[];
+  /** The y range while there is nothing to draw; without it the plot is empty. */
+  rest?: readonly [number, number];
   series: { name: string; color: string; dots: Point[]; line: Point[]; hollow?: boolean }[];
 }>();
 
@@ -25,7 +27,8 @@ const xTicks = computed(() => {
   return Array.from({ length: Math.floor(props.end / step + 1e-9) + 1 }, (_, i) => i * step);
 });
 const limits = computed(() => {
-  const ys = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y)).filter(Number.isFinite);
+  const drawn = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y)).filter(Number.isFinite);
+  const ys = drawn.length ? drawn : props.rest ?? [];
   if (!ys.length) return;
   const lo = Math.min(...ys), hi = Math.max(...ys);
   const step = niceStep(Math.max(hi - lo, 1e-6) / 2, props.ySteps);

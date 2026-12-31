@@ -62,7 +62,7 @@ If the recorder marked a wide/center stream, it becomes the **master** and its t
 
 ### Tile widths
 
-In the ordinary stream layout, tiles fill the width of the panel in one row — they never scroll sideways. To make one tile wider (and its neighbor narrower), **drag the thin divider** between them; the pair resizes and the rest stay put. Each tile keeps a minimum width so nothing collapses to nothing. Your sizes are saved in the layout sidecar.
+With three pictures the master stands large and the other two over each other beside it; **drag the divider** between them to set its width, and drag a header onto another tile to change places. With any other number, tiles fill the width of the panel in one row — they never scroll sideways. To make one tile wider (and its neighbor narrower), **drag the thin divider** between them; the pair resizes and the rest stay put. Each tile keeps a minimum width so nothing collapses to nothing. Your sizes are saved in the layout sidecar.
 
 ### 3D View (stereo pairs)
 
