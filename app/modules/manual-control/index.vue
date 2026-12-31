@@ -11,7 +11,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-session";
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, ref, shallowRef, useTemplateRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { isHalt } from "@lib/motion-status";
@@ -33,6 +33,7 @@ import { waitingForCameras } from "@src/components/not-ready";
 import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import TriggerLine from "@src/components/TriggerLine.vue";
 import PairMarks from "@src/components/PairMarks.vue";
 import { triggerStatus } from "@src/components/trigger-status";
 import FrameCursor from "@src/components/FrameCursor.vue";
@@ -69,6 +70,7 @@ const frameC = usePipeView(() =>
 const frameL = usePipeView(() => (state.serials?.L ? nodeId.undistort(state.serials.L) : null));
 const frameR = usePipeView(() => (state.serials?.R ? nodeId.undistort(state.serials.R) : null));
 
+const leftTile = useTemplateRef<InstanceType<typeof StreamView>>("leftTile");
 const points = new SetPoints(local("manual-control.set-points", ""));
 const drawer_height = ref(0);
 
@@ -292,6 +294,7 @@ window.addEventListener("keydown", (e) => {
   >
     <div class="view">
       <StreamView
+        ref="leftTile"
         class="stream"
         :title="ROLE.L"
         :feed="frameL"
@@ -443,16 +446,20 @@ window.addEventListener("keydown", (e) => {
       </RangeSlider>
     </UiPanel>
     <UiPanel class="capture-panel wide" title="Capture">
+      <template #head>
+        <UiButton
+          class="raster"
+          :icon="capturing ? 'stop' : 'grid'"
+          :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
+          :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
+          @click="runRaster"
+        >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
+      </template>
       <div class="capture-columns">
         <div>
           <!-- The choice stays enabled: the session decides when it takes effect (spec §trigger-sync). -->
           <UiSegmented v-model="captureMode" :options="CAPTURE_OPTIONS" wide :pending="capturePending" label="Capture mode" />
-          <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
-            <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
-          </div>
-        </div>
-        <div>
-          <SetPointsEditor class="points" :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
+          <TriggerLine :status="captureStatus" @exposure="leftTile?.openMenu()" />
           <RangeSlider
             v-model="state.cap_stack"
             :min="1"
@@ -463,12 +470,9 @@ window.addEventListener("keydown", (e) => {
             <span>Capture Stack</span>
             <span>{{ state.cap_stack }}</span>
           </RangeSlider>
-          <UiButton
-            :icon="capturing ? 'stop' : 'grid'"
-            :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
-            :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
-            @click="runRaster"
-          >{{ capturing ? "Abort" : "Raster Capture" }}</UiButton>
+        </div>
+        <div>
+          <SetPointsEditor class="points" :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
         </div>
       </div>
     </UiPanel>
@@ -487,8 +491,8 @@ window.addEventListener("keydown", (e) => {
         </RangeSlider>
       </template>
     </UiPanel>
-    <!-- Last, so that its coming and going moves no control. -->
-    <UiPanel v-if="listed">
+    <!-- Its place stays while it is empty, so that the first point moves no control. -->
+    <UiPanel :class="{ unlisted: !listed }">
       <SetPointsList
         :points="points"
         :unit="['°', '°', Scale.millimeters]"
@@ -526,10 +530,10 @@ window.addEventListener("keydown", (e) => {
 .remote { inline-size: var(--w-choice); }
 /* As wide as two panels of a drawer. */
 .capture-panel.wide { flex: 2 1 calc(var(--w-slider) + var(--w-slider-min)); max-inline-size: calc(var(--w-slider) + var(--w-slider) + 3 * var(--sp-8)); }
-.points { min-block-size: var(--h-control); }
+/* Four points in the height of three rows. */
+.points { line-height: var(--h-table-row); }
+.raster { inline-size: calc(50% - var(--sp-4)); margin-inline-start: auto; }
+@media (width < 1000px) { .unlisted { display: none; } }
 .capture-columns { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .capture-columns > div { display: flex; flex-direction: column; gap: var(--sp-2); min-inline-size: 0; }
-.capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
-.warning { color: var(--warn); }
-.fault { color: var(--danger-text); }
 </style>

@@ -26,7 +26,8 @@ it("tells free-run, waiting and paired apart by their glyphs, the reason or the 
   const off = { on: false, trigger: null, blocked: null };
   const trigger = { hz: 59.9, pulseMs: 7.4, frames: 1840, rejects: 0, timeouts: 1 };
   expect(triggerStatus(off)).toMatchObject({ state: "idle", text: "free-run" });
-  expect(triggerStatus({ ...off, on: true, blocked: "Left and Right exposures differ" })).toMatchObject({ state: "warning", text: "L ≠ R exposure", title: expect.stringContaining("exposures differ") });
+  expect(triggerStatus({ ...off, on: true, blocked: "Left and Right exposures differ" })).toMatchObject({ state: "warning", text: "L ≠ R exposure", exposure: true, title: expect.stringContaining("exposures differ") });
+  expect(triggerStatus({ ...off, on: true, blocked: "no controller connected" }).exposure).toBeUndefined();
   expect(triggerStatus({ ...off, on: true, trigger })).toEqual({ state: "ok", text: "≈ 59.9 Hz · pulse 7.4 ms", title: "Trigger sync, paired: ≈ 59.9 Hz · pulse 7.4 ms\n1840 frames, 0 rejects, 1 timeouts" });
   expect(triggerStatus({ ...off, on: true, trigger: { ...trigger, hz: null } }).text).toBe("paired · measuring…");
   expect(triggerStatus({ ...off, on: true, refused: { state: "fault", text: "halted", title: "The output is off" } as never })).toMatchObject({ state: "fault", text: "free-run — halted" });

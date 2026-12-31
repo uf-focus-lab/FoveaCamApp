@@ -66,6 +66,8 @@ const BLOCK_TEXT: Record<string, string> = {
   "Exposure Auto is on": "auto exposure",
   "Left and Right exposures differ": "L ≠ R exposure",
 };
+const EXPOSURE_AUTO = "Exposure Auto is on", EXPOSURE_DIFFERS = "Left and Right exposures differ";
+export const waitsForExposure = (reason: string | null) => reason === EXPOSURE_AUTO || reason === EXPOSURE_DIFFERS;
 /** What the status row says while engagement waits: the reason in a few words, whole in the tooltip. */
 export function triggerWaiting(reason: string | null): { text: string; tone: string; title: string } {
   const text = reason === null ? "waiting" : BLOCK_TEXT[reason] ?? reason.split(/ ?[:(]/, 1)[0]!.replace("hardware ", "");
@@ -77,8 +79,8 @@ type EyeExposure = { us: number; auto: boolean };
 export const PAIR_PULSE_TOLERANCE_US = 200;
 /** Why one pulse cannot time both foveas, or null when it can. */
 export function pairExposureReason(L: EyeExposure, R: EyeExposure): string | null {
-  if (L.auto || R.auto) return "Exposure Auto is on";
-  return Math.abs(L.us - R.us) > PAIR_PULSE_TOLERANCE_US ? "Left and Right exposures differ" : null;
+  if (L.auto || R.auto) return EXPOSURE_AUTO;
+  return Math.abs(L.us - R.us) > PAIR_PULSE_TOLERANCE_US ? EXPOSURE_DIFFERS : null;
 }
 
 /** Live trigger-sync readout while ENGAGED (spec §trigger-sync): achieved exposure

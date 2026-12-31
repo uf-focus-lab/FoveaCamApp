@@ -103,7 +103,10 @@ const props = defineProps({
 const pageFeed = pagePicture(() => (props.feed ? null : props.mat));
 const picture = computed(() => props.feed ?? pageFeed.value);
 const frameView = useTemplateRef<InstanceType<typeof FrameView>>("frameView");
-defineExpose({ snapshotDisplayedFrame: async () => (await frameView.value?.snapshotDisplayedFrame()) ?? null });
+defineExpose({
+  openMenu: () => frameView.value?.openMenu(),
+  snapshotDisplayedFrame: async () => (await frameView.value?.snapshotDisplayedFrame()) ?? null,
+});
 const inspectorOn = computed(() => props.inspector || inspectorMode.value);
 const meters = computed(() => (picture.value ? surface.stats.value[picture.value.ring] : undefined));
 

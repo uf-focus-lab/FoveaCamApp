@@ -16,7 +16,7 @@ import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
-import { computed, ref, watch } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useMirrorVoltRange, useOutputOff } from "@src/components/controller-session";
@@ -53,6 +53,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
 import { lockMark, repeatingMark, type LockMark } from "@src/components/vergence-lock";
+import TriggerLine from "@src/components/TriggerLine.vue";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import ClaimBadge from "@src/components/ClaimBadge.vue";
@@ -283,9 +284,11 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 /** The status slot: a fault first, else the vergence lock (values in `vergence-lock.ts`). */
-const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockMark(telemetry.vergence_lock)));
+const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockMark(telemetry.vergence_lock) ?? (telemetry.status === "locked" ? LOCKED : null)));
+const leftTile = useTemplateRef<InstanceType<typeof StreamView>>("leftTile");
+const LOCKED = { state: "ok", title: "Both eyes hold the target" } as const;
 const repeating = computed(() => telemetry.fault || sessionDown.value ? null : repeatingMark(telemetry.vergence_lock, telemetry.vergence_repeating));
-const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
+const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as Partial<LockMark>).icon);
 const halted = computed(() => (isHalt(telemetry.fault) ? telemetry.fault : null));
 const outputOff = useOutputOff();
 /** The pad itself says that the output is off. */
@@ -300,7 +303,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
     :style="{ '--drawer': drawer_height + 'px' }"
   >
     <div class="view">
-      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
+      <StreamView ref="leftTile" class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
         <template #title><MotionStatusTag :status="overEye('L')" /></template>
       </StreamView>
       <MirrorPad :refused="refusalOf(telemetry.fault, 'L')" :short="telemetry.short.L" :waiting="waitingForCameras(telemetry)">
@@ -476,9 +479,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         :pending="capturePending"
         label="Capture mode"
       />
-      <div class="text-status capture-status" :class="captureStatus.state" :title="captureStatus.title">
-        <StateGlyph :state="captureStatus.state" :title="captureStatus.title" />{{ captureStatus.text }}
-      </div>
+      <TriggerLine :status="captureStatus" @exposure="leftTile?.openMenu()" />
     </UiPanel>
     <UiPanel title="Gains" hint="Share of the measured error taken per step">
       <template #head>
@@ -591,7 +592,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 }
 .number { flex: none; display: flex; align-items: baseline; gap: var(--sp-4); }
 /* The place after the number, not before it, takes its change of length. */
-.value { color: var(--text); font-size: var(--fs-body); font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
+.value { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
 .depth { min-inline-size: 8ch; }
 /* The units tell the two numbers apart. */
 @container report (inline-size < 320px) { .name { display: none; } }
@@ -604,7 +605,6 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
 .hidden { visibility: hidden; }
 /* Its marks stand before the text, which keeps the picture's edge. */
 .state > .hidden { display: none; }
-.capture-status { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-control); white-space: nowrap; }
 /* No calibrated magnification: the zoom falls back to 1. */
 .warning, .uncal { color: var(--warn); }
 .fault, .tracker-fault, .status.fault { color: var(--danger-text); }
