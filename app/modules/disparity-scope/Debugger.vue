@@ -29,9 +29,11 @@ const aspectRatio = computed(() => {
   return width && height ? (width * expand_x) / (height * expand_y) : 4;
 });
 /** As wide as the window, and no higher than a third of it. */
-function widthOf(feed: FrameFeed | null | undefined) {
+function sizeOf(feed: FrameFeed | null | undefined) {
   const [height, width] = feed?.shape ?? [];
-  return `min(100cqi, ${width && height ? width / height : aspectRatio.value} * (100cqb - var(--h-caption)))`;
+  const aspect = width && height ? width / height : aspectRatio.value;
+  const size = `min(100cqi, ${aspect} * (100cqb - var(--h-caption)))`;
+  return { width: size, height: `calc(${size} / ${aspect})` };
 }
 
 // Row 1: the guide-strip slice pipe.
@@ -50,7 +52,7 @@ const frameMatchRight = session.view("match_right");
         title="Template Match Guide Strip"
         :feed="frameStrip"
         :projectable="false"
-        :width="widthOf(frameStrip)"
+        v-bind="sizeOf(frameStrip)"
       >
         <template v-if="frameStrip">
           <rect
@@ -84,7 +86,7 @@ const frameMatchRight = session.view("match_right");
         :feed="frameMatchLeft"
         :stages="{ colormap: 'blue-red' }"
         :projectable="false"
-        :width="widthOf(frameMatchLeft)"
+        v-bind="sizeOf(frameMatchLeft)"
       />
     </div>
     <div class="cell">
@@ -93,7 +95,7 @@ const frameMatchRight = session.view("match_right");
         :feed="frameMatchRight"
         :stages="{ colormap: 'blue-red' }"
         :projectable="false"
-        :width="widthOf(frameMatchRight)"
+        v-bind="sizeOf(frameMatchRight)"
       />
     </div>
   </div>
