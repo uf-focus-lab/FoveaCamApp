@@ -49,7 +49,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
     <div class="pads">
       <div v-for="{ eye, color, label, xy } in plots" :key="eye" class="pad" :data-eye="eye">
         <b :style="{ color }">{{ eye }}</b>
-        <UiPosView :pos="xy?.cursor ?? origin" :lim="limit" :label="label" :color="color" :interactive="false" :idle="!!off">
+        <UiPosView :pos="xy?.cursor ?? origin" :lim="limit" :label="label" :color="color" :interactive="false" bare :idle="!!off">
           <template v-if="xy">
             <path class="command" :d="xy.command" :stroke="color" />
             <path class="mirror" :d="xy.mirror" :stroke="color" />
@@ -60,6 +60,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
           </template>
           <template v-if="off" #note><MotionStatusTag :status="off" /></template>
         </UiPosView>
+        <span v-if="xy?.cursor" class="at" title="Modelled mirror">{{ volts(xy.cursor) }}</span>
       </div>
     </div>
     <div class="path-tools">
@@ -106,8 +107,9 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
 .pads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); }
 .pad { position: relative; }
 b { position: absolute; z-index: 1; font: 600 var(--fs-body) var(--font-mono); pointer-events: none; }
-/* Inside the corner of the pad, whose reading lanes are a table row high. */
-.pad > b { inset: calc(var(--h-table-row) + var(--sp-6)) auto auto calc(var(--h-table-row) + var(--sp-6)); }
+/* Inside the corners of the pad. */
+.pad > b { inset: var(--sp-4) auto auto var(--sp-6); }
+.at { position: absolute; inset: auto var(--sp-6) var(--sp-4) auto; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none; }
 .plot > b { inset-inline-end: var(--sp-4); }
 /* Both share one axis of time, and the height that the panel has left. */
 .time { flex: 1 1 calc(4 * var(--h-row)); display: flex; flex-direction: column; gap: var(--sp-2);
@@ -130,7 +132,6 @@ path { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: ro
 .exposure.failed path { opacity: 1; stroke-dasharray: .5 5; }
 .intended { stroke-width: 2.5; stroke-linecap: butt; opacity: .9; }
 .pad :deep(.pos-marker) { display: none; }
-.blank .pad :deep(.pos-rail) { visibility: hidden; }
 .path-tools { flex: none; display: flex; align-items: center; gap: var(--sp-12); min-height: var(--h-control); }
 .disclosure { padding: 0 var(--sp-2); font-size: var(--fs-label); font-weight: 600; color: var(--text-strong); }
 .legend { display: flex; align-items: center; gap: var(--sp-8); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }

@@ -16,7 +16,7 @@ const { edits, edit } = useWideEdits((key, value) => props.session.call("setWide
 </script>
 
 <template>
-  <div class="wide-tools">
+  <div class="wide-tools ui-small">
     <template v-for="f in fields" :key="f.key">
       <UiNumberField v-if="telemetry.wideControls?.[f.key]"
         :label="f.label" :title="f.label" :step="f.step" :digits="f.digits" :unit="f.unit"

@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { FrameFeed } from "@lib/orchestrator/client";
+import { THEME } from "@lib/camera-config";
 import ElementSize from "@lib/element-size";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import StreamView from "@src/components/StreamView.vue";
@@ -119,7 +120,7 @@ function place(point: Point2d | null) {
 </script>
 
 <template>
-  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :feed="feed" :theme="current?.color"
+  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :feed="feed" :theme="THEME.C"
     class="wide" :class="{ placing: region && (current ? !current.autoSelected : canAdd), moving: draft }" aria-label="Center Wide"
     @mousedown.capture="begin" @update:model-value="place">
     <template #title><slot name="header" /></template>
@@ -183,8 +184,8 @@ function place(point: Point2d | null) {
 
 <style scoped>
 .wide { margin: 0 !important; width: 100%; aspect-ratio: var(--frame-ratio); flex: none; container: wide / inline-size; }
-.wide :deep(> .title) { height: var(--header); font-size: var(--fs-title); color: var(--text-strong);
-  white-space: nowrap; }
+/* The caption row of the other pages: its controls are as high as its text. */
+.wide :deep(> .title) { height: var(--header); box-sizing: border-box; padding-block: var(--sp-8) var(--sp-2); white-space: nowrap; }
 .wide :deep(> .title .title-slot) { gap: inherit; overflow-x: auto; scrollbar-width: thin; }
 .wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
 .placing :deep(canvas) { cursor: crosshair; }

@@ -25,6 +25,8 @@ const props = withDefaults(defineProps<{
   disabled?: boolean;
   /** Takes input, and nothing follows it: drawn as a disabled one. */
   idle?: boolean;
+  /** Without rails: the pad fills its place, and its page says where the mirror is. */
+  bare?: boolean;
   step?: number;
   fineStep?: number;
   yDirection?: 'down' | 'up';
@@ -294,7 +296,7 @@ function keydown(event: KeyboardEvent) {
   <div class="ui-pos-view" :data-tone="tone"
     :style="{ '--pos-accent': color, '--pos-guardband': guardband, '--pos-radius': `${defaultGuardband * 100}%` }"
     :class="{ 'is-interactive': enabled, 'is-aiming': aim, 'is-dragging': pointerId !== undefined,
-      'is-disabled': disabled || idle || !known, 'at-limit': limitReached }">
+      'is-bare': bare, 'is-disabled': disabled || idle || !known, 'at-limit': limitReached }">
     <div class="pos-layout">
       <div ref="pad" class="pos-pad" :class="{ 'has-ring': ring }"
         :role="interactive ? 'group' : 'img'" :tabindex="enabled ? 0 : undefined"
@@ -324,7 +326,7 @@ function keydown(event: KeyboardEvent) {
           <path class="pos-travel-corners" :d="travelCorners" />
         </svg>
       </div>
-      <div v-for="rail in known ? rails : []" :key="rail.side" class="pos-rail" :class="`pos-rail--${rail.side}`"
+      <div v-for="rail in known && !bare ? rails : []" :key="rail.side" class="pos-rail" :class="`pos-rail--${rail.side}`"
         :style="{ '--at': rail.at }" aria-hidden="true">
         <span class="pos-notching" />
         <span class="pos-reading" :title="`${rail.axis} ${rail.text}`.trim()">
@@ -375,6 +377,7 @@ function keydown(event: KeyboardEvent) {
   position: relative;
   aspect-ratio: 1;
 }
+.is-bare .pos-layout { --pos-gutter: 0px; }
 .pos-pad, .pos-aim-layer {
   position: absolute;
   inset: var(--pos-gutter);
@@ -485,7 +488,7 @@ function keydown(event: KeyboardEvent) {
   inline-size: var(--pos-span);
   block-size: var(--pos-lane);
   pointer-events: none;
-  font: var(--fs-label)/var(--pos-lane) var(--ui-mono, ui-monospace, monospace);
+  font: var(--fs-label)/var(--pos-lane) var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 .pos-rail--top { top: var(--pos-lane-inset); }
@@ -525,7 +528,7 @@ function keydown(event: KeyboardEvent) {
 .pos-note {
   position: absolute;
   inset: calc(var(--pos-gutter) + var(--sp-4)) calc(var(--pos-gutter) + var(--sp-6)) auto auto;
-  font: var(--fs-label)/var(--h-table-row) var(--ui-mono, ui-monospace, monospace);
+  font: var(--fs-label)/var(--h-table-row) var(--font-mono);
 }
 .is-disabled .pos-reading { color: var(--pos-muted); }
 .pos-sr {

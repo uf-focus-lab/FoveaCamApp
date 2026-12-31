@@ -341,12 +341,12 @@ async function reseed() {
         <RollingWide :feed="center" :faults="telemetry.streamFaults" :frame="frame" :region="region" :steering-eyes="steeringEyes" :marks="marks" :selected="selected"
           :paths="overlay" :hovered="hover?.id" :can-add="canAdd" @select="select" @place="place" @drag="drag = $event">
           <template #header>
-            <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery" @click="gallery.open()" />
+            <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery ui-small" @click="gallery.open()" />
             <span class="loop-rate" title="Tours per second, from the first target's exposures">
               Loop rate <span class="rate-value">{{ loopHz == null ? '—' : `${loopHz.toFixed(1)} Hz` }}</span>
             </span>
             <RollingWideControls :session="session" />
-            <UiButton v-for="{ eye, label, color } in mirrors" :key="eye" class="path-toggle"
+            <UiButton v-for="{ eye, label, color } in mirrors" :key="eye" class="path-toggle ui-small"
               :title="label" :aria-label="label" :pressed="pinned[eye]" :style="{ '--trace': color }"
               @mouseenter="preview = eye" @mouseleave="preview = undefined" @click="toggle(eye)">
               {{ eye }}
@@ -467,11 +467,12 @@ async function reseed() {
   --tile-width: var(--w-label); /* all of a full tour in one row */
   --tile-height: calc(var(--tile-width) * 3 / 4);
   --frame-height: calc(100cqh - var(--header) - var(--footer));
-  --row-width: min(100%, (var(--frame-height) - var(--actions) - var(--tile-height) - var(--roster-scrollbar)) * var(--frame-ratio) + 2 * var(--gutter));
+  --picture-row: calc((var(--frame-height) - var(--actions) - var(--tile-height) - var(--roster-scrollbar)) * var(--frame-ratio) + 2 * var(--gutter));
+  --row-width: min(100%, var(--picture-row));
   position: relative; container: scene / size;
-  flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+  flex: 1 1 var(--picture-row); min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
 }
-.stage, .roster { grid-column: 1; justify-self: center; width: var(--row-width); min-width: 0; padding-inline: var(--gutter); }
+.stage, .roster { grid-column: 1; justify-self: start; width: var(--row-width); min-width: 0; padding-inline: var(--gutter); }
 .stage { padding-top: var(--header); }
 .roster { container: roster / inline-size; display: flex; flex-direction: column; min-height: 0; padding-bottom: var(--footer); }
 .connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
@@ -513,11 +514,11 @@ b { color: var(--tint); }
 .summary > svg { flex: none; height: 13px; width: 13px; color: var(--tint); }
 .close { position: absolute; bottom: 0; right: 0; background: #090b0ec9; color: #edf0f5; }
 .close:not(.managed) { opacity: 0; }
-.tile:hover > .close, .close:focus-visible { opacity: 1; }
+.tile:is(:hover, :focus-within) > .close { opacity: 1; }
 .managed { border-radius: var(--radius); font-size: var(--fs-label); padding: var(--sp-2) var(--sp-4); pointer-events: none; }
-/* A label, a mode and a slider: at its least width, and at its largest. */
+/* A label, a mode and a slider: at its least width, and beyond its largest. It takes what the picture leaves. */
 .config { --lanes: calc(var(--w-label) + var(--w-select) + var(--sp-4));
-  flex: 0 0 clamp(var(--lanes) + var(--w-slider-min), 28cqi, var(--lanes) + var(--w-slider)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  flex: 1000 0 calc(var(--lanes) + var(--w-slider-min)); max-inline-size: calc(var(--lanes) + var(--w-slider) + var(--sp-12)); container: config / inline-size; min-height: 0; min-width: 0; display: flex; flex-direction: column;
   border-left: 1px solid var(--border-strong); background: var(--bg-app); }
 .config-title { flex: none; min-height: var(--header); padding-inline: var(--sp-8); white-space: nowrap;
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }

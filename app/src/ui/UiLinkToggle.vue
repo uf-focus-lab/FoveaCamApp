@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <!-- Whether an edit of one side sets the other too. It stands in the line between the two columns,
-     on the first row it links; `label` names the sides only where there are no columns. -->
+     at the middle of the rows it links; `label` names the sides only where there are no columns. -->
 <script setup lang="ts">
 import UiButton from "./UiButton.vue";
 

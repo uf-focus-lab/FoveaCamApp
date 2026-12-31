@@ -227,8 +227,10 @@ function toggleLink() {
 .settings { display: grid; gap: var(--sp-2); margin-top: var(--sp-4); }
 .settings > button { justify-self: start; font-size: var(--fs-label); }
 [data-eye="R"] .settings > button { justify-self: end; }
-/* Between the auto gains, on their row. */
-.link { position: absolute; inset: auto 0 var(--sp-4); display: flex; justify-content: center; pointer-events: none; }
+/* In the line between the two columns, at the middle of the rows it links. */
+[data-eye="L"] .settings { margin-inline-end: var(--sp-8); }
+[data-eye="R"] .settings { margin-inline-start: var(--sp-8); }
+.link { position: absolute; inset: auto 0 var(--sp-4); display: grid; place-items: center; block-size: calc(3 * var(--h-control) + 2 * var(--sp-2)); pointer-events: none; }
 .link > * { pointer-events: auto; }
 .rates { display: flex; gap: var(--sp-12); align-items: center; min-height: var(--h-control); font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: var(--fs-label) var(--font-mono); }
