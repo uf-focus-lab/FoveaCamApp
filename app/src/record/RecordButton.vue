@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faCircle } from "@fortawesome/free-solid-svg-icons";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { overlay } from "@src/components/overlay";
 import { sessionDown } from "@src/components/crash-bar";
 import { current_recording } from ".";
+import { elapsedText } from "./elapsed";
 import RecordControls from "./RecordControls.vue";
 
 const unavailable = computed(() => sessionDown.value ? "Orchestrator stopped" : current_recording.value ? current_recording.value.unavailable : "Recording is not available in this app");
@@ -15,6 +14,15 @@ const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recor
 const tooltip = computed(() => isRecording.value && !sessionDown.value ? actionLabel.value : unavailable.value || actionLabel.value);
 const streams = computed(() => current_recording.value?.streams);
 const hover = ref(false);
+const elapsed = ref(0);
+let clock: ReturnType<typeof setInterval> | undefined;
+watch(isRecording, (on) => {
+  clearInterval(clock);
+  elapsed.value = 0;
+  if (!on) return;
+  const since = performance.now();
+  clock = setInterval(() => (elapsed.value = performance.now() - since), 250);
+}, { immediate: true });
 
 // Cmd/Ctrl-R consumer. Main rebinds plain
 // Cmd/Ctrl-R off reload and pushes `recorder:trigger` to the focused window;
@@ -48,6 +56,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposeTrigger?.();
   disposeTrigger = null;
+  clearInterval(clock);
 });
 
 function formatSize(bytes: number): string {
@@ -67,6 +76,7 @@ function handleClick() {
 
 <template>
   <div class="record-btn-wrap">
+    <span class="elapsed" :class="{ on: isRecording }" :aria-hidden="!isRecording" title="Recording time">{{ elapsedText(elapsed) }}</span>
     <button
       type="button"
       class="record-toggle"
@@ -78,9 +88,7 @@ function handleClick() {
       @mouseenter="hover = true"
       @mouseleave="hover = false"
     >
-      <span class="circle-outline">
-        <Icon :icon="faCircle" />
-      </span>
+      <span class="outline"><span class="mark" /></span>
     </button>
     <table v-if="isRecording && hover && streams" class="record-tooltip">
       <thead>
@@ -121,6 +129,17 @@ function handleClick() {
 <style scoped lang="scss">
 .record-btn-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+// Keeps its place while nothing records.
+.elapsed {
+  min-inline-size: 5ch;
+  color: var(--danger-text);
+  font: var(--fs-label) var(--font-mono);
+  text-align: end;
+  &:not(.on) { visibility: hidden; }
 }
 
 .record-toggle {
@@ -152,40 +171,31 @@ function handleClick() {
     outline-offset: 1px;
   }
 
-  .circle-outline {
+  // A dot starts, a square stops.
+  .outline {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    inline-size: 18px;
+    block-size: 18px;
+    border: 1.5px solid currentColor;
     border-radius: 50%;
-    outline: 1.5px solid currentColor;
-    width: var(--h-control);
-    height: var(--h-control);
-    font-size: var(--fs-label);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    --opacity: 0.5;
-    & > * {
-      opacity: var(--opacity);
-    }
+  }
+  .mark {
+    inline-size: 9px;
+    block-size: 9px;
+    border-radius: 50%;
+    background: currentColor;
   }
 
-  &.active .circle-outline {
-    color: var(--danger-strong);
-    animation: record-blink 1s steps(1, end) infinite;
+  &.active {
+    color: var(--danger-text);
+    .mark { border-radius: 1px; background: var(--danger-strong); }
   }
 
   &:disabled {
     cursor: not-allowed;
     opacity: 0.5;
-  }
-}
-
-@keyframes record-blink {
-  0%,
-  50% {
-    --opacity: 1;
-  }
-  51%,
-  100% {
-    --opacity: 0.5;
   }
 }
 

@@ -21,7 +21,7 @@ The **Record** button is the hollow circle in the title bar, next to the camera 
 1. Click the **Record** button. A **Select Recording Destination** panel drops down from the top-right.
 2. The panel shows a path as two fields separated by `/`: a **Save directory...** on the left and a short **sequence** name on the right, followed by the fixed `.fcap` extension. Both fields are pre-filled with a dated default; edit either.
 3. If the directory is not writable, or a recording with that sequence name already exists, the path row outlines in red and **Start** is disabled. Change the directory or the sequence name until the red clears.
-4. Click **Start** (green), or press `Enter`. The panel closes and the **Record** button turns red and blinks for the whole recording.
+4. Click **Start** (green), or press `Enter`. The panel closes and the **Record** button becomes a red square, with the time recorded beside it.
 
 Each recording is a single file named after the sequence — `<directory>/0001.fcap`. The sequence name auto-increments after each recording, so repeated takes land as `0001.fcap`, `0002.fcap`, and so on inside the same directory.
 
@@ -86,7 +86,7 @@ Closing the **Capture preview** window at any time keeps the held shot on the se
 
 ### Single-camera apps
 
-[Intrinsic Calibration](./calibrate-intrinsic.md) holds only one camera, so its capture is a single stacked sensor image rather than a left/right/center triple. The window and the Save/Discard flow are identical; there is just one preview tile. ([Manage Cameras](../getting-started/manage-cameras.md) and [Single Capture](./single-capture.md) have no capture at all — their title-bar buttons stay disabled.)
+[Intrinsic Calibration](./calibrate-intrinsic.md) and [Single Capture](./single-capture.md) hold only one camera, so their capture is a single stacked sensor image rather than a left/right/center triple. The window and the Save/Discard flow are identical; there is just one preview tile. ([Manage Cameras](../getting-started/manage-cameras.md) has no capture at all — its title-bar buttons stay disabled.)
 
 ### Uncalibrated (degraded) captures
 
