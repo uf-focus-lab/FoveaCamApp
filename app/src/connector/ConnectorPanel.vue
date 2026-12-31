@@ -158,6 +158,7 @@ function run(command: string, moves: boolean) {
     </header>
 
     <RowScroller class="peers" label="Accessories">
+      <div v-if="fault" class="none refused" role="alert" :title="fault"><StateGlyph state="fault" :size="12" :title="fault" /><span>{{ fault }}</span></div>
       <div v-for="peer in peers" :key="peer.key" class="peer-row">
         <button type="button" class="peer" :title="peer.title"
           :aria-pressed="filter === peer.name" @click="filter = filter === peer.name ? '' : peer.name">
@@ -182,13 +183,12 @@ function run(command: string, moves: boolean) {
           <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Remove" :aria-label="`Remove ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
         </span>
       </div>
-      <div v-if="!peers.length" class="none">No accessories</div>
+      <div v-if="!peers.length && !fault" class="none">No accessories</div>
     </RowScroller>
     <form class="dial-add ui-small" @submit.prevent="addDial">
       <span class="address"><UiTextField v-model="dialText" live :invalid="dialInvalid" placeholder="host:port" title="Dial a peer that waits for the app, by its address" label="Address of a peer to dial" />
         <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" /></span>
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
-      <span class="refused" role="alert" :title="fault || undefined"><template v-if="fault"><StateGlyph state="fault" :size="12" /><span>{{ fault }}</span></template></span>
     </form>
     <RowScroller class="commands" label="Commands">
       <div v-for="group in groups" :key="group.owner" class="group">
@@ -236,8 +236,9 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); 
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
 .peer, .none { padding: 0 var(--sp-4); }
 .none { display: flex; align-items: center; gap: var(--sp-6); color: var(--text-faint); white-space: nowrap; }
-.refused { flex: 1; display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; color: var(--danger-text); white-space: nowrap; }
-.refused > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.none.refused { color: var(--danger-text); }
+.refused > :first-child { flex: none; }
+.refused > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .peer-row { display: grid; grid-template-columns: var(--h-caption) minmax(0, 18ch) 5ch var(--h-row) minmax(0, 1fr) 6ch calc(2 * var(--h-caption)); column-gap: var(--sp-4); align-items: center; }
 .peer-row > .stop { grid-area: 1 / 4; }
 .peer {
