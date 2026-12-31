@@ -73,7 +73,7 @@ Shared color roles, type sizes, spacing and heights are defined in `app/src/toke
 THEME = { L: "cyan", C: "orange", R: "greenyellow" }   // named CSS colors
 ROLE  = { L: "Left Fovea", C: "Center Wide", R: "Right Fovea" }
 ```
-Consumed by `Badge` / `CameraRole` and threaded into `StreamView`/`FrameView` via a
+Consumed by `UiCameraMark` and threaded into `StreamView`/`FrameView` via a
 `theme` prop → `--theme` custom prop → `outline: 2px solid var(--theme, gray)`. This is the
 one genuinely reusable, semantically-named color contract in the codebase. Its reach is
 **partial** — see §7.
@@ -83,12 +83,12 @@ The components below also define local properties for role colors and layout.
 
 | Prop | Meaning | Defined in |
 |---|---|---|
-| `--theme` | role/accent color for a component | `Badge.vue:12`, `FrameView.vue:208`, `calibrate-intrinsic/index.vue:284` |
+| `--theme` | role/accent color for a component | `FrameView.vue:208`, `calibrate-intrinsic/index.vue:284` |
 | `--color` | active/reactive color (launcher buttons) | `WelcomeWindow.vue:183`, `calibrate-extrinsic/index.vue:363` |
 | `--size`, `--offset`, `--opacity`, `--p` | geometry/animation locals | various |
 
 Note the **`--theme` vs `--color` split for the same "accent color" idea** is itself an
-inconsistency: `Badge` and the intrinsic buttons key off `--theme`; the
+inconsistency: the intrinsic buttons key off `--theme`; the
 welcome launcher keys off `--color`. A component can't be dropped next to
 another and inherit its accent.
 
@@ -181,9 +181,8 @@ in the app shares that green.
      `Loading.vue` 7-dot spinner.
   3. **HTML entities / glyphs**: ProgressMonitor `&#10003;` (✓ done), `&#9203;` (⏳ pending),
      `&times;` dismiss (`ProgressMonitor.vue:26,33,34`); TitleBar connector `-`.
-- **Badges/labels:** `Badge.vue` is the one badge primitive (outline + optional `solid`
-  fill, `--theme` color). `CameraRole` wraps it for L/C/R. Everything else hand-rolls chips
-  (record-chip `calibrate-intrinsic:340`, stream-name cells, etc.).
+- **Camera marks:** `UiCameraMark` is the letter of a camera in its colour everywhere: bare beside
+  words and numbers, `boxed` where it stands for the camera itself, `solid` over a picture.
 
 ---
 
@@ -198,14 +197,30 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-6` | text to the edge of its own control |
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
-| `--w-label` 80, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label, who sets the value, a choice, a number, the slider at most |
+| `--w-label` 80, `--w-label-wide` 112, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label (the wide one for a window with long labels), who sets the value, a choice, a number, the slider at most |
 | `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160 px | a small box; the least width of a slider and of a picture |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
+| `--h-page-bar` 35 px | the band under the title bar: a control, 6 px above and below it, a line |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
-| `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and captions; values and controls; titles and what is read at a glance. `--fs-xs` is for plot ticks only |
+| `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and status; values, controls and captions; titles. `--fs-xs` is for plot ticks only |
 
-A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`, whose title is the one heading: 13 px semibold, sentence case, no rule. A choice among buttons is a `UiSegmented`: what is chosen has the grey fill; a pressed `UiButton` is a single thing switched on. Text over a picture is 11 px at any size of the tile (`useOverlayUnits`). Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
+What a word is decides its size, weight and colour. The classes are in `app/src/ui/text.css`; the library applies them, and a page uses the class where it writes the words itself.
+
+| Role | px / weight / colour |
+| --- | --- |
+| `text-heading` | 13 / 600 / `--text` |
+| `text-subheading` | 11 / 600 / `--text-muted` |
+| `text-caption` | 12 / 400 / `--text-muted` |
+| `text-label`, `text-unit`, `text-status` | 11 / 400 / `--text-muted` |
+| `text-value` | 12 / 400 / `--text` |
+| `text-cell`, a number in a table of 14 px rows | 11 / 400 / `--text-strong` |
+
+A state (`--ok`, `--warn`, `--danger-text`), a camera's colour, or `--text-faint` for what is absent may take the place of the colour. A unit after a space is a unit; a degree or percent sign belongs to its number. The weights are `--fw-text` 400, `--fw-control` 520 and `--fw-strong` 600.
+
+A window whose first row is no picture's caption has one band under its title bar, a `UiPageBar`; `UiTabs` stands at the same height. A value stands at the left of its lane, beside its label. The action that starts the work of a page is `primary`; while it runs, the button that stops it takes its place as `running`, outlined in the text colour. The actions of a camera's column share its width (`.action-row`).
+
+A row of a label, its control and its value is a `UiRow`; a group of rows is a `UiPanel`, whose title is the one heading: sentence case, no rule. A choice among buttons is a `UiSegmented`: what is chosen has the grey fill; a pressed `UiButton` is a single thing switched on. Text over a picture is 11 px at any size of the tile (`useOverlayUnits`). Rows that repeat the same labels in neighbouring columns share one pitch (`aligned` on a read-out that stands beside a control). What is left over stays one block at the bottom of the page. The title bar is 32 px (`TITLE_BAR_HEIGHT` in `app/lib/windows.ts`). 
 
 `scripts/check-spacing.mjs`, a stage of the gate, fails on any other length in a margin, padding, gap, offset, radius, font size, size, grid track, variable or inline style, on a margin, padding or gap that is a sum or a multiple of steps or takes a height or a width, on a multiple of a width, on a `var(` in a media or container query, on `--fs-xs` away from the numbers of an axis, on a width token that fewer than four files use, and on a page that draws its own control or sizes or restyles one of `app/src/ui`. The height of a row and a line is a token at any size; widths, squares and icons under 20 px are marks, and sizes in `ch` count characters. A bar that stands over a page is reserved under its own name (`--foot`, `--top`, `--bar`). The script names each plot that has its own size by its selector, and the widths where a page or a container turns over. There is no list of exceptions. The survey below describes the pages before these values.
 
@@ -249,8 +264,8 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 | `FrameView` | canvas of the [frame surface](../orchestration/frame-surface.md), drag/mouse, projection btn | `feed, mat, other, stages, theme, title, footnote, info, projection` | `theme`→`--theme` | **carries orphaned `.no-stream`/`.stream-info` CSS** that StreamView also duplicates (dead in both) |
 | `FrameOverlay` / `Overlay` | glass overlay panel + title-bar overlay host | slot; `Overlay` exports an `overlay` singleton ref | — | overlay-toggle button styling mirrored ad hoc |
 | `UiRow` / `UiPanel` / `UiTabs` / `UiTextField` | row, panel, the sections of a window, one line of text | see `app/src/ui` | `--ui-*` | the form system |
-| `Badge` | pill label | `color, solid`, slot | `--theme` (default `gray`) | **only badge primitive** |
-| `CameraRole` | L/C/R badge | `role` | via `THEME[role]` | thin wrapper over Badge |
+| `UiCameraMark` | L/C/R mark | `role, boxed, solid` | via `THEME[role]` | the only camera mark |
+| `UiPageBar` | band under the title bar | `as, wrap`, slot | — | the only such band; `UiTabs` has its height |
 | `RangeSelect` / `RangeSlider` | Numeric range input | See [shared UI](./shared-ui.md) for the slider contract | `color` | `components/RangeSelect` and shared `app/src/ui/RangeSlider.vue` |
 | `Matrix` | numeric matrix table | `mat, round` | `#ccc`/`#eee` borders (hardcoded) | monospace right-aligned cells |
 | `PosPad` | 2D XY pad (voltage/angle), drag | `pos, color, unit, lim, digits, step` | `color` | `UiPosView` of the library |
@@ -270,8 +285,6 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 **Where modules hand-roll what a component already provides:**
 - Buttons: at least **8 independent button implementations** (see §8) — no `<Button>` exists.
 - The left/right split view (§4) — no `<SplitView>` exists; ~6 copies.
-- Record chips / list rows — hand-rolled instead of `Badge` (`calibrate-intrinsic:340`,
-  `calibrate-extrinsic` records list).
 
 ---
 
