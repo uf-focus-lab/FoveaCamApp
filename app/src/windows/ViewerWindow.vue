@@ -806,12 +806,15 @@ const effectiveTileSizes = computed(() =>
 function tileFlex(si: number): string {
   return `${effectiveTileSizes.value[si] ?? equalFractions(orderedSlots.value.length)[si] ?? 1} 1 0`;
 }
-/** Three places, with a picture or without: the large one is a 3D pair or the master. */
+/** Three places, with a picture or without: the large one is a 3D pair, or the master, or while that has no frame here the first that has one. */
 const trioLarge = computed(() => {
   const slots = orderedSlots.value;
   if (groupedVisits.value || slots.length !== 3) return -1;
   const pair = slots.findIndex(slot => slot.kind === "tile" && slot.tile.kind === "pair");
-  return pair >= 0 ? pair : Math.max(0, slots.findIndex(slot => tracks.value[slot.track]?.some(isMasterChannel)));
+  if (pair >= 0) return pair;
+  const main = Math.max(0, slots.findIndex(slot => tracks.value[slot.track]?.some(isMasterChannel)));
+  const shown = slots[main]!.kind === "tile" ? main : slots.findIndex(slot => slot.kind === "tile");
+  return shown < 0 ? main : shown;
 });
 /** Where the large picture stands: right when it is the last in the order. */
 const trioRight = computed(() => trioLarge.value === 2);

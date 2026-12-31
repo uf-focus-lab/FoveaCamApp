@@ -242,8 +242,8 @@ For the ordinary viewer layout:
   handle between adjacent tiles pointer-drags to resize that pair via
   `resizeAtDivider(sizes, i, deltaPx/rowWidthPx)` (sum preserved, each side floored
   at `MIN_TILE_FRACTION`), live during the drag and persisted on release.
-- **Three pictures**: with exactly three places, a 3D pair, else the master (else
-  the first) is the large one. `placeThree` takes the split that covers the most of
+- **Three pictures**: with exactly three places, a 3D pair, else the master (without
+  a frame at the playhead, the first that has one) is the large one. `placeThree` takes the split that covers the most of
   the stage: large beside the other two, all in one row, or large over the other
   two; no picture is cut. Beside, the large one stands on the right when it is last
   in the order, and the divider sets its width by hand (`tileSizes`, the rest shared
