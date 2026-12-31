@@ -7,7 +7,7 @@ import { drawTarget, firstTargetFrameNs, PANEL_DELAY_MS, targetSpec, wideFrameFa
 import { cornerMarkerId, displayPitch } from "@lib/target-pattern";
 import { svgPixel } from "@lib/telecanvas-peer";
 import CanvasReadout from "@src/components/telecanvas/CanvasReadout.vue";
-import { displayRow, drawingRow, panelRow, targetRow } from "@src/components/telecanvas/canvas-readout";
+import { codeTitle, codeWords, displayRow, drawingRow, panelRow, targetRow } from "@src/components/telecanvas/canvas-readout";
 import { STATES, viewer } from "@src/components/telecanvas/preview/states";
 
 const request = { distanceMm: 1500, revision: 3, level: 1 };
@@ -273,5 +273,11 @@ describe("the readout", () => {
       shapes.add(html.match(/class="[^"]*\bcell\b/g)?.length);
     }
     expect([...shapes]).toEqual([9]);
+  });
+
+  it("reads a code in words and keeps it in the title", () => {
+    expect(["no_display", "EADDRINUSE", ""].map(codeWords)).toEqual(["no display", "port in use", ""]);
+    expect(codeTitle("no_display", "Needs a display")).toBe("Needs a display\nno_display");
+    expect(codeTitle("", "All well")).toBe("All well");
   });
 });

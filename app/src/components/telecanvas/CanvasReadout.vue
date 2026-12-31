@@ -15,7 +15,7 @@ import UiSelect from "@src/ui/UiSelect.vue";
 import UiTextField from "@src/ui/UiTextField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import StateGlyph from "../StateGlyph.vue";
-import { displayRow, drawingRow, listenCode, panelRow, targetHindrance, targetRow } from "./canvas-readout";
+import { codeTitle, codeWords, displayRow, drawingRow, listenCode, panelRow, targetHindrance, targetRow } from "./canvas-readout";
 
 const props = defineProps<{
   target: TeleCanvasTarget;
@@ -84,7 +84,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
         <StateGlyph v-if="onlyHere" state="warning" title="Only pages on this Mac can connect; the plug in the title bar opens it to the LAN" :size="12" />
         <UiSelect v-if="urls.length > 1" class="url" :model-value="url" title="Address" label="Address" :options="urls.map(value => ({ value, label: value }))" @update:model-value="chosen = $event" />
         <span v-else-if="url" class="url" :title="url">{{ url }}</span>
-        <span v-else-if="target.mode === 'host' && host.error" class="url fault" :title="host.error"><StateGlyph state="fault" :size="12" /> {{ listenCode(host.error) }}</span>
+        <span v-else-if="target.mode === 'host' && host.error" class="url fault" :title="host.error"><StateGlyph state="fault" :size="12" /> {{ codeWords(listenCode(host.error)) }}</span>
         <span v-else class="url off">—</span>
         <CopyButton :text="url" title="Copy" :disabled="!url" />
       </template>
@@ -94,16 +94,15 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
       <span class="label" :title="name === 'target' ? 'Calibration target' : undefined">{{ label }}</span>
       <StateGlyph :state="name === 'target' && showing ? 'pending' : state" :title="title" />
       <span class="cells">
-        <span v-if="name === 'panel'" class="viewers"></span>
         <UiSelect v-if="name === 'panel'" class="panel-size" :model-value="panel" title="The panel's own resolution, from its data sheet" label="Panel resolution" :disabled="locked || !viewer || !displayKey(viewer)"
           :options="[{ value: '', label: '—' }, ...panels.map(value => ({ value, label: value.replace('x', '×') }))]" @update:model-value="choosePanel($event)" />
         <span v-for="one in cells" :key="one.name" class="cell" :class="[one.name, { none: one.text === '—' }]" :title="one.title">{{ one.text }}</span>
       </span>
-      <span class="code" :class="state" :title="title">{{ code }}</span>
+      <span class="code" :class="state" :title="codeTitle(code, title)">{{ codeWords(code) }}</span>
       <span class="act">
         <UiButton v-if="name === 'display' && canListen" class="plug" variant="quiet" title="The connector is off · open it" aria-label="Open the connector" @click="emit('connector')"><PlugIcon plug="hollow" /></UiButton>
         <template v-if="name === 'target'">
-          <UiButton variant="quiet" icon="play" :title="hindrance ? `${hindrance.code} · ${hindrance.title}` : canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
+          <UiButton variant="quiet" icon="play" :title="hindrance ? `${codeWords(hindrance.code)} · ${hindrance.title}` : canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
             :disabled="locked || !!hindrance" :pending="showing" @click="emit('showTarget')" />
           <UiButton variant="quiet" icon="close" title="Back to the app's canvas" aria-label="Clear the calibration target" :disabled="locked || !canvas.target" @click="emit('clearTarget')" />
         </template>

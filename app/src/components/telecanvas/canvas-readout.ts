@@ -39,6 +39,11 @@ const first = (reasons: Reason[], well: Reason): Reason =>
 export const listenCode = (error: string) => /already in use/.test(error) ? "EADDRINUSE"
   : error.match(/\bE[A-Z]{3,}\b/)?.[0] ?? (/restarting/.test(error) ? "restarting" : "listen_failed");
 
+const WORDS: Record<string, string> = { EADDRINUSE: "port in use" };
+/** A code as it is read; the code itself stands in the title. */
+export const codeWords = (code: string) => WORDS[code] ?? code.replaceAll("_", " ");
+export const codeTitle = (code: string, title: string) => code ? `${title}\n${code}` : title;
+
 /** Why no display is connected yet. */
 function connection({ target, connector }: Shown): Reason {
   const { mode, url } = target, dialled = teleCanvasDialUrl(target);
