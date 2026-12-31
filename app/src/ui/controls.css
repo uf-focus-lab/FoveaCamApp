@@ -3,7 +3,7 @@
   --ui-radius: var(--radius);
   --ui-control-height: var(--h-control);
   --ui-control-line-height: 16px;
-  --ui-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --ui-mono: var(--font-mono);
 }
 .ui-controls .ui-control {
   display: inline-flex;
@@ -26,6 +26,7 @@
 }
 .ui-controls .ui-control svg { flex: none; }
 .ui-controls .ui-button {
+  max-inline-size: var(--w-slider);
   background: var(--ui-surface);
   border-color: var(--ui-border);
 }
@@ -122,7 +123,7 @@
   background-color: var(--ui-choice-fill);
   color: var(--ui-bg);
 }
-.ui-controls .ui-segmented.is-wide { display: flex; width: 100%; }
+.ui-controls .ui-segmented.is-wide { display: flex; width: 100%; max-inline-size: var(--w-slider); }
 .ui-controls .ui-segmented.is-wide button { flex: 1 1 auto; min-width: 0; padding-inline: var(--sp-4); }
 .ui-controls .ui-segmented.is-pending button.is-selected { background-color: var(--warn); }
 .ui-controls .ui-segmented button.is-selected:active {

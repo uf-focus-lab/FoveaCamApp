@@ -233,6 +233,7 @@ function keydown(event: KeyboardEvent) {
 .number {
   --ui-number-width: max(var(--w-number), var(--ui-number-chars) * 1ch + 2 * var(--sp-6) + 2 * var(--sp-4) + 14px); /* the mark and the borders */
   min-width: 0;
+  max-inline-size: var(--w-slider);
   position: relative;
 }
 .well {

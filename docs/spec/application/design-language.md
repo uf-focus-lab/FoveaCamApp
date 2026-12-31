@@ -198,12 +198,17 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--sp-8` | panel padding, page margin, tile gutter |
 | `--sp-12` | between sections that no line separates |
 | `--w-label` 80, `--w-label-wide` 112, `--w-select` 100, `--w-choice` 112, `--w-number` 64, `--w-slider` 240 px | the lanes of a `UiRow`: label (the wide one for a window with long labels), who sets the value, a choice, a number, the slider at most |
+| `--w-table-max` 720 px | a table or a list of read-outs, from a name to its last value |
 | `--w-short` 48, `--w-slider-min` 160, `--w-picture-min` 160 px | a small box; the least width of a slider and of a picture |
 | `--h-control` 22 px | every control; only `app/src/ui` sets it |
 | `--h-page-bar` 30 px | the band under the title bar: a control, 4 px above and below it, its line included |
 | `--h-row` 18 px, `--h-table-row` 14 px | a label with its read-out; a row of a table |
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
 | `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and status; values, controls and captions; titles. `--fs-xs` is for plot ticks only |
+
+The library caps its own widths, so no page sets them: a button, a select, a segmented control and
+a number at `--w-slider`, a text or path field at twice that. What is left over goes to pictures,
+pads and plots, or stays margin beside a left-aligned block.
 
 What a word is decides its size, weight and colour. The classes are in `app/src/ui/text.css`; the library applies them, and a page uses the class where it writes the words itself.
 

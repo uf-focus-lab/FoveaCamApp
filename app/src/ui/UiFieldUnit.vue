@@ -31,6 +31,8 @@ button.unit {
   appearance: none;
   background: transparent;
   border: 0;
+  font: inherit;
+  font-size: var(--fs-label);
   inline-size: calc(3ch + var(--sp-8));
   padding: 0 var(--sp-4);
   border-radius: var(--ui-radius);

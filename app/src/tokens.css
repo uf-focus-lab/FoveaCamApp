@@ -61,7 +61,8 @@
     --w-short: 48px;
     --w-slider-min: 160px;
     --w-picture-min: 160px;
-    --w-slider: 240px;   /* at most; 160 at least */
+    --w-slider: 240px;   /* at most; 160 at least. A button, a select and a number too, a line of text twice it */
+    --w-table-max: 720px; /* a table, from a name to its last value */
 
     /* ---- Shape ---------------------------------------------------------- */
     --radius: 3px;       /* controls; tiles and panels have none */

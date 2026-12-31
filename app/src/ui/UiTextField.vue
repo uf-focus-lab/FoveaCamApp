@@ -17,6 +17,7 @@ defineProps<{ label: string; placeholder?: string; invalid?: boolean; disabled?:
   box-sizing: border-box;
   min-inline-size: 0;
   inline-size: 100%;
+  max-inline-size: calc(2 * var(--w-slider));
   block-size: var(--ui-control-height, var(--h-control));
   padding: 0 var(--sp-6);
   border: 1px solid var(--ui-border, var(--border));

@@ -90,6 +90,7 @@ watch(dir, () => requestAnimationFrame(showTail));
   align-items: center;
   box-sizing: border-box;
   min-inline-size: 0;
+  max-inline-size: calc(var(--w-slider) + var(--w-slider));
   block-size: var(--ui-control-height, var(--h-control));
   padding: 0 var(--sp-6) 0 var(--sp-2);
   border: 1px solid var(--ui-border, var(--border-strong));

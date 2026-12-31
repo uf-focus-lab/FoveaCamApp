@@ -21,7 +21,7 @@ defineProps<{
 </template>
 
 <style scoped>
-.ui-select { position: relative; display: inline-flex; min-inline-size: 0; max-inline-size: 100%; }
+.ui-select { position: relative; display: inline-flex; min-inline-size: 0; max-inline-size: min(100%, var(--w-slider)); }
 .ui-select > .ui-control {
   inline-size: 100%;
   min-inline-size: 0;
