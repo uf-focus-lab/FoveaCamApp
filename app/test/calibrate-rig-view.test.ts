@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { motionOf, STATES } from "@modules/calibrate-rig/preview/states";
 import { LINK_LOST, statusView, WAITING_LINK, type MotionStatus } from "@lib/motion-status";
 import { NO_RUN } from "@modules/calibrate-rig/contract";
-import { changeRows, checkOf, chips, doing, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, startBlock, startNext, steps, undoOf } from "@modules/calibrate-rig/view";
+import { changeRows, checkOf, chips, doing, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, savedOf, saveMark, saveOf, startBlock, startNext, steps, undoOf } from "@modules/calibrate-rig/view";
 
 const known = (name: string) => ({ ...STATES[name]!, motion_status: motionOf(STATES[name]!) });
 const said = (name: string) => {
@@ -159,6 +159,13 @@ describe("the calibration run's window", () => {
     const { apply, saved } = STATES["Revert withdrawn"]!;
     expect(changeRows(apply, saved).filter(r => r.state === "ok")).toEqual([]);
     expect(saveMark(known("Revert withdrawn"))).toMatchObject({ state: "idle", label: "Changed" });
+  });
+
+  it("names the run in force before anything is started, and what became of it", () => {
+    const at = (name: string) => savedOf(STATES[name]!.saved);
+    expect(at("Ready")).toMatchObject({ text: "—", state: "idle" });
+    expect(at("Restarted after a save")).toMatchObject({ text: expect.stringMatching(/^\d{4}-\d\d-\d\d$/), state: "ok" });
+    expect(at("Reverted")).toMatchObject({ text: expect.stringMatching(/ reverted$/), state: "idle" });
   });
 
   it("shows what the saved and the new calibration miss by, and marks a kept value", () => {

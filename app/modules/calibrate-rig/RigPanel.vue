@@ -29,7 +29,7 @@ import { STATUS_TONE } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import CoverageMap from "./CoverageMap.vue";
 import { MAX_PLACEMENTS, type RigApply, type RigFault, type RigPlatform, type RigRun, type RigSaved, type RigSeen } from "./contract";
-import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, saveMark, saveOf, scaleOf, startBlock, startNext, steps, undoOf } from "./view";
+import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, inWords, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, reasonOf, saidBy, savedOf, saveMark, saveOf, scaleOf, startBlock, startNext, steps, undoOf } from "./view";
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
@@ -55,7 +55,7 @@ const parts = computed(() => steps(run.value));
 const defaultPlacements = computed(() => (props.telemetry.platform.state === "absent" ? "6" : "3"));
 
 const fact = (v: number | null | undefined, digits: number, unit: string) => (v == null ? "—" : v.toFixed(digits)) + ` ${unit}`;
-const facts = computed(() => [{ name: "fit", ...fitOf(run.value) }, { name: "check", ...checkOf(run.value) }]);
+const facts = computed(() => [{ name: "fit", ...fitOf(run.value) }, { name: "check", ...checkOf(run.value) }, { name: "saved", ...savedOf(props.telemetry.saved) }]);
 
 const ROLES = ["L", "C", "R"] as const;
 const SIDE = { L: "Left fovea", C: "Wide", R: "Right fovea" };
@@ -253,6 +253,7 @@ function fit(role: string) {
 .scale { inline-size: var(--w-choice); }
 .fit { inline-size: var(--w-select); }
 .check { inline-size: 28ch; }
+.fact.saved { inline-size: 28ch; }
 .fact.warning { color: var(--warn); }
 .fault { color: var(--danger-text); }
 .chips { flex: 1 1 auto; min-inline-size: 0; display: flex; gap: var(--sp-6); }

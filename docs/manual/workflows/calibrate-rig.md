@@ -22,7 +22,7 @@ Measures the wide lens, both mirror eyes and the baseline in one run, from a dot
 | Part | Shows |
 | --- | --- |
 | Top line | What to do now, with the fault code if something stopped; placement, pose and visit |
-| Second line | Platform, source of the millimetres, fit (about 1 σ is good, amber above 1.5), error on pictures the solve did not see, faults with counts, the evidence file |
+| Second line | Platform, source of the millimetres, fit (about 1 σ is good, amber above 1.5), error on pictures the solve did not see, the day of the saved run in force (`reverted` or `changed` if it no longer is, `—` with none), faults with counts, the evidence file |
 | Camera columns | Live view with the dots found, coverage of the field, and each quantity with its uncertainty |
 | Bars | Fill as a quantity gets known better; past the mark it is pinned. `carried` counts small terms that are saved without a limit of their own |
 

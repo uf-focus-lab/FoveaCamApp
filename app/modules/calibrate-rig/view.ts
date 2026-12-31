@@ -390,6 +390,15 @@ export function changeRows(apply: RigApply | null, saved: RigSaved | null = null
   ];
 }
 
+/** The run whose calibration is in force, before anything is started; its figures come with the next result. */
+export function savedOf(saved: RigSaved | null): { text: string; state: Status; title: string } {
+  if (!saved) return { text: "—", state: "idle", title: "No run is saved: the calibration in force comes from other apps\nIts figures show once a run ends" };
+  const when = new Date(saved.at), changed = saved.held?.code === "changed_since", back = saved.action === "reverted";
+  const day = [when.getFullYear(), when.getMonth() + 1, when.getDate()].map(n => `${n}`.padStart(2, "0")).join("-");
+  return { text: back ? `${day} reverted` : changed ? `${day} changed` : day, state: back || changed ? "idle" : "ok",
+    title: `${back ? "The calibration before the newest run is in force again since" : changed ? "Changed since the run saved" : "In force since the run saved"} ${when.toLocaleString()}\nIts figures show once a run ends` };
+}
+
 /** A button beside the saved numbers. */
 export interface Save { action: "apply" | "resend" | "revert"; label: string; /** Why it does nothing now; null = it works. */ block: string | null; title: string; /** It is what `doing` asks for. */ primary: boolean }
 const because = ({ code, message }: RigFault) => `${message}\n${code}`;
