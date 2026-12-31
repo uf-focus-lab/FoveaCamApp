@@ -29,7 +29,7 @@ import {
   shallowRef,
   type Ref,
 } from "vue";
-import Badge from "@src/components/Badge.vue";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import StreamView from "@src/components/StreamView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
@@ -42,7 +42,7 @@ import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { FLICKER_HZ } from "@src/components/exposure-scale";
 import ParameterRow, { type ModeOption, type Parameter } from "./ParameterRow.vue";
-import { blocksPair, CAMERA_CONTROLS, ROLE, THEME, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
+import { blocksPair, CAMERA_CONTROLS, ROLE, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type {
@@ -388,7 +388,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
   <section v-else class="camera ui-controls native-controls">
     <StreamView class="stream" :title="view?.description ?? 'Camera'" :name="view?.role && ROLE[view.role]" :feed="framePayload" width="100%" theme="white">
       <template #lead>
-        <Badge :color="view?.role && THEME[view.role]" :title="view?.role ? ROLE[view.role] : 'Unassigned camera'">{{ view?.role ?? "–" }}</Badge>
+        <UiCameraMark boxed :role="view?.role" />
       </template>
       <template #title><span class="serial" :title="`Serial ${serial}`">{{ serial }}</span></template>
     </StreamView>
@@ -407,7 +407,7 @@ const triggerReadout = computed<TriggerReadout>(() => {
 
       <div class="readouts" title="Read-only: set them in the menu of the picture">
         <template v-for="{ key, label, autoKey, availableKey, format } in SHOWN" :key="key">
-          <UiRow v-if="view[availableKey as keyof CameraView]" :label="label" aligned>
+          <UiRow v-if="view[availableKey as keyof CameraView]" :label="label">
             <template #value><span :class="{ differs: differs(key, autoKey) }" :title="differs(key, autoKey) ? 'The two cameras differ' : undefined">{{ differs(key, autoKey) ? "≠ " : "" }}{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " (auto)" }}</span></template>
           </UiRow>
         </template>
@@ -415,8 +415,8 @@ const triggerReadout = computed<TriggerReadout>(() => {
 
       <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
       <div v-if="variant === 'linked'" class="readouts" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
-        <UiRow v-if="view.pixel_format" label="Pixel Format" aligned><template #value><span :class="{ differs: differs('pixel_format') }">{{ differs("pixel_format") ? "≠ " : "" }}{{ view.pixel_format }}</span></template></UiRow>
-        <UiRow v-for="c in available" :key="c.key" :label="c.label" aligned>
+        <UiRow v-if="view.pixel_format" label="Pixel Format"><template #value><span :class="{ differs: differs('pixel_format') }">{{ differs("pixel_format") ? "≠ " : "" }}{{ view.pixel_format }}</span></template></UiRow>
+        <UiRow v-for="c in available" :key="c.key" :label="c.label">
           <template #value><span :class="{ differs: differs(c.key, modeKey(c.key)) }">{{ differs(c.key, modeKey(c.key)) ? "≠ " : "" }}{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</span></template>
         </UiRow>
       </div>
@@ -437,11 +437,11 @@ const triggerReadout = computed<TriggerReadout>(() => {
 <style scoped lang="scss">
 .camera { min-inline-size: 0; }
 .stream { aspect-ratio: 4 / 3; }
-.serial { color: var(--text-faint); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.serial { color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 
 .rows { --row-max: none; display: grid; gap: var(--sp-2); }
 // Two beside each other where they fit, so that a value stands near its name.
-.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: 0 var(--sp-12); }
+.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: var(--sp-2) var(--sp-12); }
 .differs { color: var(--warn); }
 .settings { margin-block-start: var(--sp-4); }
 .parameters {
@@ -449,10 +449,10 @@ const triggerReadout = computed<TriggerReadout>(() => {
   grid-template-columns: repeat(3, var(--tile));
   gap: var(--sp-2) var(--sp-8);
 }
-.reset-config { justify-self: end; margin-block-start: var(--sp-8); }
+.reset-config { justify-self: end; }
 .hidden { visibility: hidden; }
 
-.linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--accent-bright); font-size: var(--fs-label); }
+.linked { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-label); }
 .unify { grid-column: span 2; display: flex; align-items: center; gap: var(--sp-4); }
 
 // Over the last column of cameras.
