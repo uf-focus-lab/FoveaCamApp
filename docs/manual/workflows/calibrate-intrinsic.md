@@ -6,37 +6,34 @@ Intrinsic calibration teaches one camera what its own lens does to the image —
 
 ## The camera picker
 
-The app opens on a list of the connected cameras. Each connected camera shows its vendor and model, a **Serial** badge, and its role badge (Left / Center / Right) if one is assigned. Below that:
+The app opens on a list of the connected cameras. Each row shows the camera's serial and its role badge (Left / Center / Right) if one is assigned; hover over it for the vendor and model. The second line shows **RMS** (the reprojection error of the stored solve: **✓** below 1 px, **⚠** from there on), **FOV** and the date of the calibration, or dashes when the camera is not calibrated.
 
-- If the camera is calibrated, you see **Calibrated @** with a timestamp, **FOV: X …°, Y …°**, and **RMS: … px** (the reprojection error of the stored solve — lower is better).
-- If not, it shows an empty circle.
+Each row has three buttons: **Checker**, **Marker**, and the bin. Pick **Checker** for a printed checkerboard or **Marker** for ArUco/AprilTag targets; both open the same live calibration view in the matching mode.
 
-Each row has three buttons: **Calibrate (Checker)**, **Calibrate (Marker)**, and the **Reset** arrow. Pick **Calibrate (Checker)** for a printed checkerboard or **Calibrate (Marker)** for ArUco/AprilTag targets; both open the same live calibration view in the matching mode.
-
-**Reset** clears that camera's stored calibration and is disabled when there is nothing to clear. It asks first, because it is more destructive than the Settings *Discard* (which only moves an orphaned record to the trash): the click opens **Delete permanently**, and only that removes it. If the intrinsic record isn't shared with any other camera, this is a permanent hard delete.
+The bin clears that camera's stored calibration and is disabled when there is nothing to clear. It asks first, because it is more destructive than the Settings *Discard* (which only moves an orphaned record to the trash): the click opens **Delete permanently**, and only that removes it. If the intrinsic record isn't shared with any other camera, this is a permanent hard delete.
 
 ### To calibrate a camera with a checkerboard
 
-1. In the picker, click **Calibrate (Checker)** on the camera you want.
+1. In the picker, click **Checker** on the camera you want.
 2. The live view opens. A raw preview fills the left panel; the footnote reads **Detector @ N Hz**, telling you the detector is running and how fast it sees frames.
 3. Set the board geometry under **Pattern**: type the number of inner corners across in the first field and down in the second. **Corners** shows how many are detected now. This count must match `W × H` before a capture is meaningful.
 4. Use the **Square** slider to size the checkerboard the app projects onto the rig's display, if you are calibrating against the projected board rather than a printed one. This only scales the projected squares; it does not change the corner-count math.
 5. When the board is fully detected, green dots overlay every corner on the preview. Move the board to a new angle or distance and watch the dots track it.
-6. Click **Capture** to freeze the current detection into a sample. **Capture** is disabled until a detection exists. Each capture appears as a thumbnail tile in the **Captured Records** panel on the right, with a running count in its heading.
+6. Click **Capture** to freeze the current detection into a sample. **Capture** is disabled until a detection exists. Each capture appears as a thumbnail tile in the **Samples** panel on the right, with a running count in its heading.
 7. Repeat across a spread of positions — tilt the board, move it to the corners of the frame, vary distance. More varied samples give a better solve.
 8. When you have enough samples, click **Calibrate**. It is disabled until you have at least **3 samples** (fewer views solve to a plausible-looking but unusable model) — **n / 3** stands over the button until then — and spins while it works.
 9. After the solve, the panel beside the picture shows the new **FOV** and **Last RMS**. Check the RMS is low (see below). The result is saved automatically to the camera's configuration and as an **intrinsic calibration record** (visible under the camera's rig in [Settings → Device config → Calibration records](./settings.md#calibration-records), where it can be exported or discarded).
 
 ### To calibrate a camera with markers
 
-1. In the picker, click **Calibrate (Marker)**.
+1. In the picker, click **Marker**.
 2. Choose the marker family under **Dictionary** (for example `4X4_50`) to match the printed markers you are using.
-3. Use the **Detector Downscale** slider (**1 / N**) to trade detection speed against resolution — a higher downscale finds markers faster on large frames.
+3. Use the **Downscale** slider (**1 / N**) to trade detection speed against resolution — a higher downscale finds markers faster on large frames.
 4. Detected markers overlay as green dots. As with checker mode, click **Capture** for each pose (disabled until a detection exists), collect a varied set, then click **Calibrate**.
 
 ### Reviewing and removing samples
 
-The **Captured Records (N)** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Click a tile, then **Delete sample**, to remove that sample; Escape or a click elsewhere keeps it. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
+The **Samples** panel shows every sample as a thumbnail of the actual grayscale image that was captured, so you can see what each one contains. Double-click a picture to enlarge it. To remove one, press the **✕** in its corner, then **Delete?**; without the second press it is kept. Records are cleared automatically if you change the pattern size or the sensor size mid-session, so set your pattern geometry before you start capturing.
 
 ### Reading the RMS quality number
 
