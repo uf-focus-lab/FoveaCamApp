@@ -68,7 +68,7 @@ function showTail() {
   if (el && document.activeElement !== el) el.scrollLeft = el.scrollWidth;
 }
 const nameInput = useTemplateRef<HTMLInputElement>("nameInput");
-onMounted(() => { showTail(); if (props.focusName) nameInput.value?.focus(); });
+onMounted(() => { showTail(); if (props.focusName) void nextTick(() => nameInput.value?.focus()); }); // once what holds the field is shown
 watch(dir, () => requestAnimationFrame(showTail));
 </script>
 
