@@ -254,7 +254,7 @@ function keydown(event: KeyboardEvent) {
   line-height: 1.2;
 }
 .dial-control[data-annotations="right"] .annotations { order: 1; }
-.dial-title { padding-inline: var(--dial-note-padding); color: var(--ui-muted); font-weight: 400; overflow-wrap: anywhere; }
+.dial-title { padding-inline: var(--dial-note-padding); color: var(--ui-muted); font-weight: var(--fw-text); overflow-wrap: anywhere; }
 .dial-control[data-annotations="left"] .dial-title { text-align: end; }
 .dial-control .annotations[data-readout="true"] .dial-title {
   padding-inline-start: calc(1px + var(--dial-note-padding));

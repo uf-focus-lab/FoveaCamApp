@@ -33,7 +33,10 @@
     --fs-xs: 10px;      /* plot tick labels only */
     --fs-label: 11px;   /* labels, units, captions, table cells */
     --fs-body: 12px;    /* values and the text of controls */
-    --fs-title: 13px;   /* panel titles, the read-outs one glances at */
+    --fs-title: 13px;   /* titles of panels and pages */
+    --fw-text: 400;
+    --fw-control: 520;  /* what a control says */
+    --fw-strong: 600;   /* titles, camera marks */
 
     /* ---- Spacing -------------------------------------------------------- */
     --sp-2: 2px;        /* between rows of one group */
@@ -47,9 +50,11 @@
     --h-row: 18px;       /* a label and its read-out */
     --h-table-row: 14px;
     --h-caption: 20px;   /* a tile's caption, a panel's title */
+    --h-page-bar: 35px;  /* the band under the title bar: 6 + 22 + 6 and its line */
 
     /* ---- Lanes of a UiRow ------------------------------------------------ */
     --w-label: 80px;     /* 12 characters */
+    --w-label-wide: 112px; /* a window whose labels need 17 */
     --w-select: 100px;   /* who sets the value */
     --w-choice: 112px;
     --w-number: 64px;
@@ -75,13 +80,10 @@
     --border-muted: #666;    /* control outline, disabled edge */
 
     /* ---- Text tiers (on dark) ----------------------------------------- */
-    --text: #fff;            /* base body text */
-    --text-bright: #eee;     /* active / emphasis */
-    --text-strong: #ddd;     /* strong secondary */
-    --text-dim: #ccc;        /* secondary */
-    --text-muted: #aaa;      /* labels */
-    --text-faint: #888;      /* tertiary / idle */
-    --text-disabled: #666;   /* disabled / pending */
+    --text: #fff;            /* values, titles, controls */
+    --text-strong: #ddd;     /* the cells of a table, running text */
+    --text-muted: #aaa;      /* labels, units, captions, status */
+    --text-faint: #888;      /* what is absent, idle or disabled */
 
     /* ---- Semantic accents --------------------------------------------- */
     /* accent: #08c won — the closest thing to a "primary" (TitleBar active,

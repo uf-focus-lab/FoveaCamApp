@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { titleWhileCut } from "./cut-title";
 
-defineProps<{ label: string; /** A read-out on the pitch of controls: the same labels stand beside it with controls. */ aligned?: boolean; /** Several rows side by side: the label takes no lane. */ inline?: boolean }>();
+defineProps<{ label: string; /** A read-out on the pitch of controls, which stand beside or around it. */ aligned?: boolean; /** Several rows side by side: the label takes no lane. */ inline?: boolean; /** A click on the label presses or focuses the control. */ press?: boolean }>();
 </script>
 
 <!-- Lanes from the left: label, mode, control, value. Without a control it is a read-out, and lower. -->
 <template>
-  <div class="ui-row" :class="{ 'ui-row--readout': !$slots.default, 'ui-row--aligned': aligned, 'ui-row--inline': inline }">
+  <component :is="press ? 'label' : 'div'" class="ui-row" :class="{ 'ui-row--readout': !$slots.default, 'ui-row--aligned': aligned, 'ui-row--inline': inline }">
     <span class="ui-row-label"><span class="ui-row-words"><span class="ui-row-name" @pointerenter="titleWhileCut">{{ label }}</span><slot name="mark" /></span></span>
     <div v-if="$slots.mode" class="ui-row-mode"><slot name="mode" /></div>
     <div v-if="$slots.default" class="ui-row-control"><slot /></div>
     <span v-if="$slots.value" class="ui-row-value" @pointerenter="titleWhileCut"><slot name="value" /></span>
-  </div>
+  </component>
 </template>
 
 <style scoped>
@@ -23,10 +23,8 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
   max-inline-size: var(--row-max, calc(var(--w-label) + var(--w-select) + var(--w-slider) + 2 * var(--sp-4)));
   block-size: var(--h-control);
 }
-.ui-row--readout:not(.ui-row--aligned) { block-size: var(--readout-row, var(--h-row)); }
-/* Its digits stand in one column, which ends with the control lane of the rows beside it. */
-.ui-row--aligned { inline-size: fit-content; min-inline-size: min(100%, var(--w-label) + var(--sp-4) + var(--w-choice)); padding-inline-end: var(--sp-6); }
-.ui-row--aligned .ui-row-value { margin-inline-start: auto; }
+/* With the gap of its group one pitch of 18. */
+.ui-row--readout:not(.ui-row--aligned) { block-size: var(--readout-row, calc(var(--h-row) - var(--sp-2))); }
 /* As wide as its lane or its words, and the first to give way in a narrow column. */
 .ui-row-label {
   flex: 0 1 auto;
@@ -52,6 +50,8 @@ defineProps<{ label: string; /** A read-out on the pitch of controls: the same l
 .ui-row-control :slotted(.ui-number) { flex: 0 1 var(--ui-number-width); }
 .ui-row-value {
   flex: none;
+  color: var(--text);
+  font-size: var(--fs-body);
   font-variant-numeric: tabular-nums;
 }
 .ui-row--readout .ui-row-value { flex: 0 1000 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -354,7 +354,7 @@ function keydown(event: KeyboardEvent) {
 <style scoped>
 .ui-pos-view {
   --pos-accent: var(--ui-accent, var(--accent-bright));
-  --pos-text: var(--ui-text, var(--text-bright));
+  --pos-text: var(--ui-text, var(--text));
   --pos-muted: var(--ui-muted, var(--text-muted));
   --pos-background: var(--ui-bg, var(--bg-app));
   --pos-surface: color-mix(in srgb, var(--pos-background), var(--pos-text) 1%);

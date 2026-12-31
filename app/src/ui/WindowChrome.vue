@@ -60,7 +60,7 @@ defineEmits<{ 'back-to-home': [] }>();
 .fill { flex: 1 0 0; position: relative; }
 .margin { width: 1ch; }
 .connector { color: var(--text-faint); }
-.subtitle { color: var(--text-dim); padding: 0 var(--sp-4); }
+.subtitle { color: var(--text-strong); padding: 0 var(--sp-4); }
 .connector, .subtitle { height: 100%; display: flex; align-items: center; }
 .chrome-controls { display: flex; align-items: center; gap: var(--sp-6); height: 100%; }
 .native-chrome :is(.drag-strip, .drag-label) { -webkit-app-region: drag; }

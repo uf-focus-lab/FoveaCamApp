@@ -13,10 +13,10 @@ defineProps<{ label: string; options: readonly { value: Value; label: string }[]
 </template>
 
 <style scoped>
-.ui-tabs { flex: none; display: flex; padding-inline: var(--sp-4); border-block-end: 1px solid var(--border); }
+.ui-tabs { flex: none; display: flex; block-size: var(--h-page-bar); border-block-end: 1px solid var(--border); }
 button {
-  block-size: var(--h-control);
-  margin: 0 0 -1px;
+  block-size: var(--h-page-bar);
+  margin: 0;
   padding: 0 var(--sp-8);
   border: 0;
   border-block-end: 2px solid transparent;

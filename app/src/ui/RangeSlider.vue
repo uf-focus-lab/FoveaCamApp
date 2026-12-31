@@ -78,7 +78,13 @@ const readoutDigits = computed(() => props.digits ?? props.maxFractionDigits ?? 
 const readout = computed(() => props.entry?.readout ?? props.modelValue.toFixed(readoutDigits.value));
 const canEdit = computed(() => !props.disabled && (props.editable || !!props.entry));
 const entryText = computed(() => props.entry ? String(Number(props.entry.value.toFixed(3))) : readout.value);
-const readoutChars = computed(() => props.entry ? props.entry.readout.length : readoutWidth(props.min, props.max, readoutDigits.value));
+/** The number and its unit apart. */
+const shown = computed(() => {
+  const { entry } = props, tail = entry && ` ${entry.units}`;
+  return !entry ? { text: readout.value, unit: props.unit }
+    : tail && entry.readout.endsWith(tail) ? { text: entry.readout.slice(0, -tail.length), unit: entry.units } : { text: entry.readout, unit: undefined };
+});
+const readoutChars = computed(() => props.entry ? shown.value.text.length : readoutWidth(props.min, props.max, readoutDigits.value));
 
 const draft = ref<string | null>(null);
 /** Why the typed value was not taken, until it is edited again. */
@@ -393,7 +399,7 @@ function handleKeydown(e: KeyboardEvent) {
               :class="{ 'ui-refused': refusal }" :aria-invalid="refusal ? true : undefined"
               :title="refusal ?? editorHint" :style="{ width: readoutChars + 'ch' }"
               @keydown="editorKeydown" @blur="finishEdit(true, false)" @pointerdown.stop />
-            <template v-else>{{ readout }}</template><span v-if="unit" class="unit">{{ unit }}</span>
+            <template v-else>{{ shown.text }}</template><span v-if="shown.unit" class="text-unit">{{ shown.unit }}</span>
           </span>
         </slot>
         <div class="track-marks" aria-hidden="true">
@@ -437,14 +443,13 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 .range-slider {
-  --ground: color-mix(in srgb, white 13.333%, var(--surface)); /* --tint-2 on what the slider stands on */
+  --ground: color-mix(in srgb, white 13.333%, var(--surface)); /* on what the slider stands on */
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
   height: var(--h-control);
   border-radius: var(--radius);
-  opacity: 0.8;
-  background-color: var(--tint-2);
+  background-color: var(--ground);
   box-shadow: inset 0 0 0 1px var(--tint-4);
   outline: none;
   cursor: ew-resize;
@@ -452,12 +457,11 @@ function handleKeydown(e: KeyboardEvent) {
   user-select: none;
   &[aria-disabled="true"] {
     cursor: not-allowed;
-    opacity: 1;
     color: var(--text-muted);
     touch-action: auto;
   }
   &:not([aria-disabled="true"]):is(:hover, .dragging, :focus-visible:not(.pointer-focused), .keyboard-active:focus) {
-    opacity: 1;
+    --ground: color-mix(in srgb, white 20%, var(--surface));
   }
   &:not([aria-disabled="true"]):is(:focus-visible:not(.pointer-focused), .keyboard-active:focus):not(.dragging) {
     outline: 2px solid var(--theme, var(--accent));
@@ -576,7 +580,6 @@ function handleKeydown(e: KeyboardEvent) {
     align-items: center;
     pointer-events: auto;
   }
-  .unit { color: color-mix(in srgb, currentColor 70%, var(--ground)); }
   .editor {
     pointer-events: auto;
     box-sizing: content-box;

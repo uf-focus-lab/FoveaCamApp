@@ -5,7 +5,7 @@ defineProps<{ title?: string; /** What the title says when hovered. */ hint?: st
 <template>
   <section class="ui-panel" :class="{ 'ui-panel--line': line }">
     <header v-if="title || $slots.head" class="ui-panel-head">
-      <h3 v-if="title" :title="hint">{{ title }}</h3>
+      <h3 v-if="title" class="text-heading" :title="hint">{{ title }}</h3>
       <slot name="head" />
     </header>
     <slot />
@@ -29,5 +29,5 @@ defineProps<{ title?: string; /** What the title says when hovered. */ hint?: st
   gap: var(--sp-8);
   block-size: var(--panel-head, var(--h-caption));
 }
-h3 { margin: 0; font-size: var(--fs-title); font-weight: 600; white-space: nowrap; }
+h3 { white-space: nowrap; }
 </style>

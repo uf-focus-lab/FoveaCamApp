@@ -23,7 +23,7 @@ function closeOnBackdrop(event: MouseEvent) {
 <template>
   <dialog ref="dialog" class="ui-dialog" :aria-label="title" @close="open = false" @click="closeOnBackdrop">
     <header>
-      <h2>{{ title }}</h2>
+      <h2 class="text-heading">{{ title }}</h2>
       <button type="button" class="ui-control ui-button ui-button--quiet close" title="Close" aria-label="Close"
         @click="open = false"><UiIcon name="close" /></button>
     </header>
@@ -47,7 +47,7 @@ function closeOnBackdrop(event: MouseEvent) {
 }
 .ui-dialog::backdrop { background: #0006; }
 header { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-8); border-bottom: 1px solid var(--ui-divider, var(--border)); }
-h2 { flex: 1; margin: 0; font-size: var(--fs-title); font-weight: 600; }
+h2 { flex: 1; }
 .close { inline-size: var(--h-control); padding: 0; }
 .body { padding: var(--sp-8); overflow: auto; }
 footer { display: flex; justify-content: flex-end; gap: var(--sp-4); padding: 0 var(--sp-8) var(--sp-8); }

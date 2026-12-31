@@ -21,7 +21,7 @@
   border: 1px solid transparent;
   border-radius: var(--ui-radius);
   white-space: nowrap;
-  font-weight: 520;
+  font-weight: var(--fw-control);
   line-height: var(--ui-control-line-height);
 }
 .ui-controls .ui-control svg { flex: none; }
@@ -38,6 +38,7 @@
   border-color: transparent;
   background: transparent;
 }
+.ui-controls .ui-button--running { border-color: var(--ui-text); }
 .ui-controls .ui-button--danger { color: var(--ui-danger); }
 .ui-controls .ui-button:not(:disabled, [aria-disabled="true"]):hover { background: var(--ui-hover); }
 .ui-controls .ui-button--primary:not(:disabled, [aria-disabled="true"]):hover {

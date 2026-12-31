@@ -1,0 +1,10 @@
+/* What a word is decides its size, weight and colour. A colour of state (--ok, --warn, --danger-text,
+   a camera's) or --text-faint for what is absent may stand in its place; a size or a weight may not.
+   spec: docs/spec/application/design-language.md#4-spacing--layout */
+:where(b, strong, h1, h2, h3, h4, th) { font-weight: var(--fw-strong); }
+.text-heading { margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-strong); }
+.text-subheading { margin: 0; color: var(--text-muted); font-size: var(--fs-label); font-weight: var(--fw-strong); }
+.text-caption { color: var(--text-muted); font-size: var(--fs-body); font-weight: var(--fw-text); }
+.text-label, .text-unit, .text-status { color: var(--text-muted); font-size: var(--fs-label); font-weight: var(--fw-text); }
+.text-value { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-text); font-variant-numeric: tabular-nums; }
+.text-cell { color: var(--text-strong); font-size: var(--fs-label); font-weight: var(--fw-text); font-variant-numeric: tabular-nums; }

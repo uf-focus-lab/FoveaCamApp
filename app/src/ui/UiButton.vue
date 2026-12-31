@@ -2,7 +2,8 @@
 import UiIcon from './UiIcon.vue';
 
 const props = withDefaults(defineProps<{
-  variant?: 'default' | 'primary' | 'quiet' | 'danger';
+  /** `running`: a press stops what the primary one started. */
+  variant?: 'default' | 'primary' | 'quiet' | 'danger' | 'running';
   pressed?: boolean;
   pending?: boolean;
   disabled?: boolean;

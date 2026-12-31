@@ -7,7 +7,8 @@
   --beneath: .75; /* the least height under a picture, of its width: a second picture, or .66 for a pad alone */
   --row-max: none; /* a row ends where its picture does */
   --free: calc(var(--page-height, 100vh) - var(--drawer, 0px));
-  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--picture-column)) / (.75 + var(--beneath))));
+  /* Whole pixels at 4:3, so that a picture fills its column and the gutter is the gutter. */
+  --tile: max(var(--w-picture-min), round(down, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--picture-column)) / (.75 + var(--beneath))), var(--sp-4)));
   --pad: min(var(--tile), var(--free) - var(--pad-column) - var(--tile) * .75);
   position: relative;
   display: flex;
@@ -33,3 +34,5 @@
   min-height: 0;
 }
 .camera-row > .view > .pad-frame { inline-size: var(--pad); }
+/* The actions of a column share its width: the main one stands with the others, not in a corner. */
+.action-row { position: relative; display: grid; grid: auto / auto-flow minmax(0, 1fr); align-items: center; gap: var(--sp-4); inline-size: 100%; }
