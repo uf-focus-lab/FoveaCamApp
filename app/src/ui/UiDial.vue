@@ -254,7 +254,7 @@ function keydown(event: KeyboardEvent) {
   line-height: 1.2;
 }
 .dial-control[data-annotations="right"] .annotations { order: 1; }
-.dial-title { padding-inline: var(--dial-note-padding); font-weight: 550; overflow-wrap: anywhere; }
+.dial-title { padding-inline: var(--dial-note-padding); color: var(--ui-muted); font-weight: 400; overflow-wrap: anywhere; }
 .dial-control[data-annotations="left"] .dial-title { text-align: end; }
 .dial-control .annotations[data-readout="true"] .dial-title {
   padding-inline-start: calc(1px + var(--dial-note-padding));
@@ -283,7 +283,7 @@ function keydown(event: KeyboardEvent) {
 @supports (field-sizing: content) {
   .annotations :deep(.number[data-variant="invisible"] input) { width: auto; field-sizing: content; }
 }
-.annotations :deep(.unit) { inline-size: var(--dial-unit-width); padding-inline: 0; text-align: center; line-height: inherit; }
+.annotations :deep(.unit) { inline-size: var(--dial-unit-width); block-size: var(--h-caption); padding-inline: 0; text-align: center; line-height: var(--h-caption); }
 .dial { display: block; flex: none; width: 46px; aspect-ratio: 1; border-radius: 50%; touch-action: none; cursor: crosshair; }
 .dial.reversing { cursor: pointer; }
 .dial:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 0; }
