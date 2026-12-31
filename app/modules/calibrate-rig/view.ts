@@ -182,8 +182,9 @@ const settled = ({ apply, saved }: Pick<Known, "apply" | "saved">) => !!saved &&
 export function doing(known: Known, canvas: CanvasStatus, refused: RigFault | null): Doing {
   const now = next(known, canvas);
   if (!refused || refused.code === now.code) return now;
-  if (refused.code === "already_applied") return { ...now, label: `Already saved${now.state === "ok" ? "" : ` · ${now.label}`}`, code: refused.code, title: `${refused.message}\n${now.title}` };
-  return { state: "fault", label: `Refused · ${now.label}`, code: refused.code, title: `${refused.message}\n${now.title}` };
+  const then = now.label && ` · ${now.label}`;
+  if (refused.code === "already_applied") return { ...now, label: `Already saved${now.state === "ok" ? "" : then}`, code: refused.code, title: `${refused.message}\n${now.title}` };
+  return { state: "fault", label: `Refused${then}`, code: refused.code, title: `${refused.message}\n${now.title}` };
 }
 
 function next(known: Known, canvas: CanvasStatus): Doing {
@@ -208,7 +209,7 @@ function next(known: Known, canvas: CanvasStatus): Doing {
     if (block) return fault(ready ?? "Blocked", block, block.code === "not_ready" ? "pending" : ["no_cameras", "no_controller", "no_lens", "no_display"].includes(block.code) ? "decide" : "fault");
     const warning = displayWarning(canvas);
     if (warning) return fault("Check display, then Start", warning, "warning");
-    return { state: "decide", label: "Start", code: "", title: "Ready: the display stands in front of the rig" };
+    return { state: "decide", label: "", code: "", title: "Ready: the display stands in front of the rig" };
   }
   const ended = result.ended?.code === "stopped" ? null : result.ended, why = apply?.fault;
   if (ended && why?.code !== "solve_diverged" && (!apply || why)) return fault(`Ended: ${(ready ?? "Start again").replace(/^./, c => c.toLowerCase())}`, ended);
@@ -219,6 +220,14 @@ function next(known: Known, canvas: CanvasStatus): Doing {
   if (ended) return fault("Ended: check, then Apply", ended, "warning");
   return apply ? { state: "decide", label: "Check, then Apply", code: result.ended?.code ?? "", title: result.ended?.message ?? "The run is complete" } : { state: "pending", label: "Comparing", code: "", title: "Comparing with the saved calibration" };
 }
+
+/** The label says as much as the code. */
+const SAID = new Set(["halted", "no_cameras", "no_controller", "no_display", "not_ready", "not_pinned", "not_judged", "solve_diverged", "solves_disagree", "worse_than_saved", "baseline_changed", "already_applied", "pending", "local", "changed_since", "newer_on_controller"]);
+export const inWords = (code: string) => code.replaceAll("_", " ");
+/** The reason beside what to do, where neither the label nor a chip gives it. */
+export const reasonOf = ({ code }: Doing, listed: readonly Chip[]) => SAID.has(code) || listed.some(chip => chip.code === code) ? "" : inWords(code);
+/** The bar has it already. */
+export const saidBy = (now: Doing, mark: Doing) => !!now.label && (now.label.startsWith(mark.label) || mark.title.startsWith(now.title));
 
 /** Where the last write stands, and what is left to do. */
 function writtenAs({ action, controller, refusal, held }: RigSaved): Doing {
@@ -305,7 +314,7 @@ const SOLVER_FAULTS: Record<string, string> = {
   lens_shape: "The lens has distortion the model has no term for", panel_shape: "The display is bent more than the model allows", platform_backlash: "The platform has backlash", mirror_drift: "The mirrors drifted while the run went on",
   mirror_shape: "The mirrors turn in a way the model has no term for",
 };
-/** Codes verbatim: what ended the run, what the solver found, then the pictures left out. */
+/** What ended the run, what the solver found, then the pictures left out. */
 export function chips(run: RigRun): Chip[] {
   const { result } = run, ended = result ? result.ended : run.phase === "idle" ? run.lastFault : null;
   const list: Chip[] = ended ? [{ code: ended.code, count: null, state: ended.code === "stopped" ? "idle" : "fault", title: `Ended the capture: ${ended.message}` }] : [];
