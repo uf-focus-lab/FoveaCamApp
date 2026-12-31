@@ -2,6 +2,7 @@
 import { streamFaultLines, type StreamFaults } from "@lib/orchestrator/stream-faults";
 import type { ScanTelemetry } from "./contract";
 import { VALID_TARGET, windowShort } from "@lib/scan-limit";
+import { residualTitle } from "./residual";
 import { SCAN_HZ_DIGITS } from "./scan";
 
 type Eyes = Record<"L" | "R", ScanTelemetry | null>;
@@ -11,18 +12,7 @@ const ms = (us: number) => (us / 1000).toFixed(1);
 const windowText = (w: ScanTelemetry["windows"][number]) => `${ms(w.t_offset_us)}…${ms(w.t_offset_us + w.pulse_us)}`;
 const flying = (eyes: Eyes) => (["L", "R"] as const).flatMap(side => eyes[side] ? [{ side, scan: eyes[side] }] : []);
 
-/** The running scan as cells of pattern, rate, exposure window and valid share:
- *  one row while both eyes read the same, else a row per eye led by its letter.
- *  An eye whose camera failed has no row. */
-export function scanRows(eyes: Eyes, label: Label, faults: StreamFaults = {}): string[][] {
-  const rows = flying(eyes).filter(({ side }) => !faults[side]).map(({ side, scan }) => [side, label(scan), `${scan.hz.toFixed(SCAN_HZ_DIGITS)} Hz`,
-    scan.windows.length > 1 ? `${scan.windows.length} windows` : `${scan.windows.map(windowText).join("")} ms`,
-    validText(scan.valid_fraction)]);
-  const shared = rows.map(([, ...cells]) => cells);
-  return !faults.L && !faults.R && shared.every(cells => cells.join() === shared[0].join()) ? shared.slice(0, 1) : rows;
-}
-
-/** Whole percent: the status and the drawer read the same. */
+/** Whole percent. */
 export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
 
 /** ` · limited by …` and the path error that goes with it, or nothing. */
@@ -35,11 +25,24 @@ const shortWindowText = (scan: ScanTelemetry) =>
 export const shortWindow = (scan: ScanTelemetry): string | null =>
   windowShort(scan.valid_fraction) ? `Exposure ${shortWindowText(scan)}` : null;
 
-/** Per row of `scanRows`: why its window is too short, or null. */
-export function shortWindows(eyes: Eyes, label: Label, faults: StreamFaults = {}): (string | null)[] {
-  const seen = flying(eyes).filter(({ side }) => !faults[side]);
-  return seen.slice(0, scanRows(eyes, label, faults).length).map(({ side, scan }) => windowShort(scan.valid_fraction)
-    ? `${side} exposure ${shortWindowText(scan)}` : null);
+export interface ScanMark { role: "L" | "C" | "R"; state: "ok" | "warning" | "pending" | "fault"; title: string | null }
+/** A mark a flying eye: as expected, below it, still following an edit, or without its camera; and the wide
+ *  camera when it has no pictures. `concern` holds for the whole scan. A null title leaves the scan's own. */
+export function scanMarks({ scans, failed, settling, concern, wideStalled }: {
+  scans: Eyes; failed: { role: ScanMark["role"]; title: string }[]; settling: boolean; concern: string | null; wideStalled: boolean;
+}): ScanMark[] {
+  return (["L", "C", "R"] as const).flatMap((role): ScanMark[] => {
+    const lost = failed.find((camera) => camera.role === role);
+    if (lost) return [{ ...lost, state: "fault" }];
+    if (role === "C") return wideStalled ? [{ role, state: "warning", title: "No wide frames" }] : [];
+    const scan = scans[role];
+    if (!scan) return [];
+    if (concern) return [{ role, state: "warning", title: concern }];
+    if (settling) return [{ role, state: "pending", title: "Settling" }];
+    const short = shortWindow(scan);
+    if (short) return [{ role, state: "warning", title: short }];
+    return [scan.residual.clean ? { role, state: "ok", title: null } : { role, state: "warning", title: residualTitle(scan.residual) }];
+  });
 }
 
 /** Each eye's period, windows and valid share in full, for the hover. */

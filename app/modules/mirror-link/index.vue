@@ -19,7 +19,7 @@ let nextPsfRequestId = Date.now();
 <script setup lang="ts">
 import { snapshotDecoderArtifacts } from "@lib/decoder-export";
 import { captureJsonReplacer } from "@lib/capture-preview";
-import { computed, nextTick, onBeforeUnmount, onUnmounted, ref, useTemplateRef, watch } from "vue";
+import { computed, onBeforeUnmount, onUnmounted, reactive, ref, useTemplateRef, watch } from "vue";
 import type { CheckerPoint } from "@lib/checker-decoder";
 import { chipGridDecoderCells } from "@lib/chip-grid-geometry";
 import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/decoder-inspection";
@@ -47,6 +47,8 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiLinkToggle from "@src/ui/UiLinkToggle.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
+import UiPopover from "@src/ui/UiPopover.vue";
+import type { Size } from "@src/ui/placement";
 import UiRow from "@src/ui/UiRow.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
@@ -66,22 +68,20 @@ import {
 } from "@lib/vergence/tuning";
 import RingOverlay from "./RingOverlay.vue";
 import ScanZone from "./ScanZone.vue";
-import DecoderView from "./DecoderView.vue";
 import DecoderFramePointer from "./DecoderFramePointer.vue";
-import DecoderPsfPanel from "./DecoderPsfPanel.vue";
+import DecoderPicture from "./DecoderPicture.vue";
 import { checkerFailureCaption } from "./decoder-status";
 import CheckerSpots from "./CheckerSpots.vue";
 import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
-import RingHistogram from "./RingHistogram.vue";
 import ScanOutcome from "./ScanOutcome.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import ScanShape from "./ScanShape.vue";
 import ElementSize from "@lib/element-size";
-import { CHECKER_PSF_ASPECT } from "./CheckerIntensityPanel.vue";
 import CameraFault from "@src/components/CameraFault.vue";
+import PairMarks from "@src/components/PairMarks.vue";
 import { residualTitle } from "./residual";
-import { failedCameras, flightTitle, scanRows, shortWindows } from "./scan-status";
+import { failedCameras, flightTitle, scanMarks, shortWindow } from "./scan-status";
 import { SCAN_PATTERNS, scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
@@ -166,31 +166,14 @@ function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
 }
 
 const drawer_height = ref(0);
-/** A scan's plot over its three lines of numbers, in half of a width; and the least worth giving a decoder's picture. */
-const outcomeHeight = (width: number) => (width - 26) / 2 * 137 / 360 + 52;
+/** The least worth giving a decoder's picture. */
 const DECODER_MIN_PX = 64;
-const vergencePanel = ref<HTMLElement | null>(null);
-const vergencePanelHeight = ref(0);
 const vergenceOpen = ref(false);
-const vergenceSettingsButton = ref<InstanceType<typeof UiButton> | null>(null);
-/** The place of the vergence settings in an open drawer, where they stand for its other page. */
-const vergencePage = ref<HTMLElement | null>(null);
-/** What the drawer, or the vergence settings alone, take from the page. */
-const taken = computed(() => drawer_height.value + (vergenceOpen.value && !vergencePage.value ? vergencePanelHeight.value : 0));
-const vergencePanelSize = new ResizeObserver(() => { vergencePanelHeight.value = vergencePanel.value?.offsetHeight ?? 0; });
-watch(vergencePanel, (panel) => { vergencePanelSize.disconnect(); if (panel) vergencePanelSize.observe(panel); });
-onUnmounted(() => vergencePanelSize.disconnect());
-function onVergenceKey(event: KeyboardEvent) { if (event.key === "Escape") { event.preventDefault(); closeVergenceSettings(); } }
-watch(vergenceOpen, (open) => { if (open) window.addEventListener("keydown", onVergenceKey); else window.removeEventListener("keydown", onVergenceKey); });
-onUnmounted(() => window.removeEventListener("keydown", onVergenceKey));
-function toggleVergenceSettings() {
-  if (vergenceOpen.value) { closeVergenceSettings(); return; }
-  vergenceOpen.value = true;
-  void nextTick(() => vergencePanel.value?.querySelector<HTMLButtonElement>(".close")?.focus());
-}
-function closeVergenceSettings() {
-  vergenceOpen.value = false;
-  void nextTick(() => vergenceSettingsButton.value?.$el.focus());
+const vergenceSettingsButton = useTemplateRef<InstanceType<typeof UiButton>>("vergenceButton");
+/** At the right of its button, over the pad: clear of the pictures and of both eyes' controls. */
+function besideVergence(panel: Size, viewport: Size) {
+  const { right, top } = vergenceSettingsButton.value!.$el.getBoundingClientRect();
+  return { left: Math.min(right + 4, viewport.width - panel.width), top: Math.min(top, viewport.height - panel.height) };
 }
 function profileProxy(side: "L" | "R"): ScanProfile {
   return new Proxy({} as ScanProfile, {
@@ -245,21 +228,17 @@ function setDecoder(side: Eye, kind: DecoderKind | null) {
 function decoderView(side: "L" | "R") {
   return computed({ get: () => state.decoder_eyes[side].view, set: value => { state.decoder_eyes = { ...state.decoder_eyes, [side]: { ...state.decoder_eyes[side], view: value } }; } });
 }
-const sampleGridL = ref(false), sampleGridR = ref(false);
+const sampleGrid = ref({ L: false, R: false });
 const matrixHover = ref<Record<Eye, DecoderCellId | null>>({ L: null, R: null });
 const frameHover = ref<Record<Eye, CheckerPoint | null>>({ L: null, R: null });
 watch(() => drawer_height.value > 0, () => {
   matrixHover.value = { L: null, R: null };
 });
-/** Under the scan controls, what the window has left: with the drawer shut it shows the scans, and with more the decoders. */
-const roomElement = ref<HTMLElement | null>(null);
-const room = new ElementSize(roomElement);
-/** The same with the drawer shut: a window with room for the decoders keeps them and the scans on the stage. */
+/** What the window has left under the scans with the drawer shut: with enough the decoders stay there. */
 const stageElement = ref<HTMLElement | null>(null);
 const stage = new ElementSize(stageElement);
-const full = computed(() => stage.height >= outcomeHeight(stage.width) + DECODER_MIN_PX);
-const scansOnStage = computed(() => full.value || drawer_height.value === 0 && room.height >= outcomeHeight(room.width));
-const checkerPsfVisible = computed(() => (full.value || drawer_height.value > 0 && !vergenceOpen.value) && eyes.some(side => decoderKind(side) === "checker"));
+const full = computed(() => stage.height >= DECODER_MIN_PX);
+const checkerPsfVisible = computed(() => (full.value || drawer_height.value > 0) && eyes.some(side => decoderKind(side) === "checker"));
 watch([checkerPsfVisible, () => telemetry.ready], ([visible, ready]) => {
   if (ready) void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
 }, { immediate: true });
@@ -276,15 +255,17 @@ function sampleReadout(side: "L" | "R") {
     return grid;
   });
 }
-const sampleReadoutL = sampleReadout("L"), sampleReadoutR = sampleReadout("R");
-const decoderViewL = decoderView("L"), decoderViewR = decoderView("R");
+const pixelGrids = { L: sampleReadout("L"), R: sampleReadout("R") };
+const decoderViews = reactive({ L: decoderView("L"), R: decoderView("R") });
 function scanControlLimit(side: "L" | "R") {
   return scanMaxHz(telemetry.scan_max_hz, state.scan_synced, side);
 }
 function eyeMode(side: "L" | "R") { return telemetry.scan_eyes[side]?.mode ?? state.scan_profiles[side].scan_mode; }
-const ringViewed = (side: Eye) => state.decoder_eyes[side].view !== "off" && eyeMode(side) === "ellipse";
-const frameOf = (side: Eye) => side === "L" ? frameL.value : frameR.value;
-function decoderStage(side: "L" | "R") { const view = state.decoder_eyes[side].view; return view === "off" ? "polar" : view; }
+/** The view of the ring that is chosen instead of its cells. */
+function ringStage(side: Eye) {
+  const { view } = state.decoder_eyes[side];
+  return view === "off" || eyeMode(side) !== "ellipse" ? null : view;
+}
 const frameByEye = { L: frameL, R: frameR };
 const streamByEye = {
   L: useTemplateRef<InstanceType<typeof StreamView>>("leftStream"),
@@ -308,7 +289,6 @@ function checkerReason(side: Eye) {
   if (!readout) return "Waiting for frame";
   if (!readout.ok) return checkerFailureCaption(readout.reason);
 }
-const pixelGrids = { L: sampleReadoutL, R: sampleReadoutR };
 function cellsForEye(side: Eye) {
   return computed<DecoderCell[]>(() => {
     if (decoderKind(side) === "checker") return checkerReadouts.value[side]?.cells ?? [];
@@ -379,6 +359,13 @@ async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, eve
       window.foveaBridge.openDebugWindow("mirror-link", eye === "L" ? "decoder-left" : "decoder-right");
   }
 }
+const pictureOf = (side: Eye) => ({
+  eye: side, kind: decoderKind(side), stage: ringStage(side), payload: (side === "L" ? stripL : stripR).payload.value,
+  readout: telemetry.ring[side], scanning: scanning.value, previewInverted: state.display_profiles[side].output_invert,
+  checker: checkerReadouts.value[side], hovered: hoveredByEye[side].value, requestId: psfRequestIds.value[side], emptyReason: checkerReason(side),
+});
+/** Another pipe, scan or size starts the picture anew. */
+const pictureKey = (side: Eye) => `${side}:${foveaPipe(side)}:${eyeMode(side)}:${frameByEye[side].value?.shape.slice(0, 2)}`;
 function patchCheckerCapture(side: Eye, patch: { count?: number; armed?: boolean }) {
   if (!telemetry.ready) return;
   return session.call("setCheckerCapture", { side, ...patch }).catch(() => {});
@@ -477,17 +464,16 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
     : `${ms(t.exposure_us[side])} ms`;
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
-const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
-const shortRows = computed(() => shortWindows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
 const scanSettling = computed(() => eyes.some(settling));
 const toneOf = ({ state }: StatusView) => state === "fault" ? "fault" : "warn";
 const isMarked = (tone: string) => tone === "warn" || tone === "fault";
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
+    if (outputOff.value) return { text: outputOff.value.text, tone: toneOf(outputOff.value), title: outputOff.value.title };
     const t = telemetry.scan;
     if (t) {
-      const text = flightRows.value.map(row => row.join(" ")).join("\n");
+      const short = flying.value.flatMap(({ side }) => { const why = shortWindow(telemetry.scan_eyes[side]!); return why ? [`${side} ${why}`] : []; });
       const motion = telemetry.perf.motion;
       const p = motion.exposures;
       // `stalled` = no OK exposure for ten periods (a cable coming loose after
@@ -495,19 +481,18 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       const silent = motion.stalled || (p.ok === 0 && p.late + p.missed + p.other > 0);
       const stall = silent && (p.ok > 0 ? "No exposure for ten periods" : "No exposure this run");
       const exposure = `${t.exposure_mode === "Timed" ? "Timed exposure" : "Exposure"} L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}`;
-      const lines = (...first: (string | false)[]) => [...first, ...shortRows.value, exposure, exposureDetail.value].filter(Boolean).join("\n");
+      const lines = (...first: (string | false)[]) => [...first, ...short, exposure, exposureDetail.value].filter(Boolean).join("\n");
       if (t.mismatch)
         return {
-          text,
+          text: "",
           tone: "warn",
           title: lines(`Exposure mismatch · ${t.mismatch_reason?.replace(/\.\s*$/, "") || "windows not supported"}`, stall,
             `Max frame rate L ${t.frame_rate.L.toFixed(1)} Hz · R ${t.frame_rate.R.toFixed(1)} Hz`),
         };
-      if (stall) return { text, tone: "warn", title: lines(stall) };
-      const healthy = flying.value.filter(({ side }) => !telemetry.stream_faults[side]);
+      if (stall) return { text: "", tone: "warn", title: lines(stall) };
       return {
-        text,
-        tone: scanSettling.value ? "muted" : healthy.every(({ residual }) => residual.clean) ? "ok" : "warn",
+        text: "",
+        tone: scanSettling.value ? "muted" : "ok",
         title: lines(scanSettling.value && "Settling"),
       };
     }
@@ -521,7 +506,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       return `${side} ${patternLabel(p.scan_mode)} · ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return { text: halted.value ? "idle" : `idle — ${reason.text}`, tone: halted.value ? "muted" : toneOf(reason), title: `${reason.title} · Start re-checks` };
+      return { text: halted.value ? reason.text : `idle — ${reason.text}`, tone: toneOf(reason), title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
@@ -535,24 +520,17 @@ const outputOff = useOutputOff();
 /** The pad itself says that the output is off. */
 const haltTag = computed(() => outputOff.value ? null : halted.value);
 const wideStalled = useStalled(() => telemetry.ready, () => surface.framesOf(frameC.value));
-const scanStatus = computed(() => {
-  const summary = scanSummary.value;
-  if (wideStalled.value && !telemetry.stream_faults.C && summary.tone !== "fault")
-    return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames\n${summary.title}` };
-  return summary;
-});
-const failed = computed(() => failedCameras(telemetry.stream_faults));
-const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
-const scanMarked = computed(() => preparing.value || scanSettling.value || isMarked(scanStatus.value.tone) || shortRows.value.some(Boolean));
-const flightShown = computed(() => !starting.value && telemetry.scan !== null);
-/** The lines of the running scan; an eye whose camera failed says so on its own. */
-const flightLines = computed(() => {
-  const lines = flightRows.value.map((row, i) => ({ row, short: shortRows.value[i], lost: undefined as { role: string; title: string } | undefined }));
-  for (const lost of failed.value) if (lost.role !== "C") lines.splice(lost.role === "L" ? 0 : lines.length, 0, { row: [], short: null, lost });
-  return lines;
-});
-/** The failed cameras that no line of the scan names. */
-const failedApart = computed(() => failed.value.filter(({ role }) => !flightShown.value || role === "C"));
+/** The mirrors rest: the numbers of a scan are not flown. */
+const resting = computed(() => !!(outputOff.value ?? halted.value));
+/** A mark an eye, and one for the wide camera when it has no pictures. */
+const marks = computed(() => scanMarks({
+  scans: starting.value || resting.value ? { L: null, R: null } : telemetry.scan_eyes, failed: failedCameras(telemetry.stream_faults),
+  settling: scanSettling.value, concern: scanSummary.value.tone === "warn" ? scanSummary.value.title : null,
+  wideStalled: wideStalled.value,
+}));
+/** What stands before the words while nothing flies. */
+const scanGlyph = computed(() => starting.value ? "pending" as const : telemetry.scan && !resting.value ? null
+  : scanSummary.value.tone === "fault" ? "fault" as const : scanSummary.value.tone === "warn" ? "warning" as const : null);
 
 // The path asked for in volt space, closed back onto its first point for the
 // ellipse so the pad's polyline reads as a loop; the sawtooth and snake
@@ -819,7 +797,7 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div class="camera-row mirror-workspace" :class="{ full }" :style="{ '--drawer': taken + 'px' }">
+  <div class="camera-row mirror-workspace" :class="{ full }" :style="{ '--drawer': drawer_height + 'px' }">
     <div ref="stageElement" class="stage-room" aria-hidden="true" />
     <div class="cameras">
       <div class="view eye-view">
@@ -843,7 +821,7 @@ const statusR = computed(() => ringStatus("R"));
             </RangeSlider>
           </template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
-          <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
+          <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="pixelGrids.L.value" :show-grid="eyeMode('L') !== 'ellipse' && sampleGrid.L" :hovered="hoveredL" :color="THEME.L" />
           <RingOverlay v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" :view="ringL" :color="THEME.L" />
           <DecoderFramePointer @hover="frameHover.L = $event"
             @inspect="(point, event) => inspectDecoder('L', cellAtFrame('L', point), event)" />
@@ -859,6 +837,7 @@ const statusR = computed(() => ringStatus("R"));
           @update:model-value="dragInteraction.update"
           @pointercancel="dragInteraction.cancel"
         >
+          <template #title><PairMarks :serial="state.serials?.L" /></template>
           <template #suffix><CameraFault role="C" :faults="telemetry.stream_faults" /></template>
           <!-- Scan path: dashed + faint while idle (a preview), solid while
                active; closed for the ellipse, open for the sawtooth and the
@@ -958,7 +937,7 @@ const statusR = computed(() => ringStatus("R"));
             </RangeSlider>
           </template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
-          <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />
+          <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="pixelGrids.R.value" :show-grid="eyeMode('R') !== 'ellipse' && sampleGrid.R" :hovered="hoveredR" :color="THEME.R" />
           <RingOverlay v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" :view="ringR" :color="THEME.R" />
           <DecoderFramePointer @hover="frameHover.R = $event"
             @inspect="(point, event) => inspectDecoder('R', cellAtFrame('R', point), event)" />
@@ -1013,26 +992,13 @@ const statusR = computed(() => ringStatus("R"));
               :title="vergenceHint" @click="toggleVergence">
               {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
             </UiButton>
-            <UiButton ref="vergenceSettingsButton" class="settings-button" icon="sliders"
-              title="Auto Vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" @click="toggleVergenceSettings" />
+            <UiButton ref="vergenceButton" class="settings-button" icon="sliders"
+              title="Auto Vergence settings" aria-label="Auto Vergence settings" :pressed="vergenceOpen" />
           </span>
-          <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
-            <span v-if="failedApart.length" class="failed">
-              <span v-for="{ role, title } in failedApart" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
-            </span>
-            <span v-if="flightShown" class="flight" :class="{ split: flightLines.length > 1 }">
-              <template v-for="({ row, short, lost }, i) in flightLines" :key="i">
-                <template v-if="lost"><span>{{ lost.role }}</span><span class="lost" :title="lost.title"><StateGlyph state="fault" :title="lost.title" :size="12" />no pictures</span></template>
-                <template v-else>
-                  <span v-for="(value, cell) in row.slice(0, -1)" :key="cell" :class="{ pattern: cell === row.length - 4, window: cell === row.length - 2 }">{{ value }}</span>
-                  <span class="valid" :class="{ short }" :title="short ?? undefined">{{ row[row.length - 1] }}<StateGlyph
-                    :class="{ hidden: !short }" state="warning" :size="12" :title="short ?? undefined" /></span>
-                </template>
-              </template>
-            </span>
-            <span v-else class="status-text">{{ scanStatus.text }}</span>
-            <StateGlyph v-if="scanMarked || !failedApart.length" :class="{ hidden: !scanMarked }" :state="scanGlyph"
-              :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
+          <div class="scan-status" :class="scanSummary.tone" :title="scanSummary.title">
+            <StateGlyph v-if="scanGlyph" :state="scanGlyph" :title="scanSummary.title" />
+            <span v-for="{ role, state: mark, title } in marks" :key="role" class="mark" :title="title ?? scanSummary.title">{{ role }}<StateGlyph :state="mark" :title="title ?? scanSummary.title" /></span>
+            <span v-if="scanSummary.text" class="status-text">{{ scanSummary.text }}</span>
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
             <span class="status-text">{{ vergenceStatus.text }}</span>
@@ -1077,25 +1043,15 @@ const statusR = computed(() => ringStatus("R"));
               :disabled="!telemetry.ready" @update:model-value="toggleScanSync" />
           </div>
         </div>
-        <div ref="roomElement" class="room">
-          <div v-for="side in scansOnStage ? eyes : []" :key="side" class="room-eye" :aria-label="`${side} scan`">
-            <ScanOutcome stacked :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
-              :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
-              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
-            <template v-if="full">
-              <DecoderView v-if="decoderKind(side) === 'pixels' && !ringViewed(side)" class="decoder-view" fill
-                :key="`${foveaPipe(side)}:${eyeMode(side)}:${frameOf(side)?.shape[1]}x${frameOf(side)?.shape[0]}`"
-                :readout="telemetry.ring[side]" :scanning="scanning" :preview-inverted="state.display_profiles[side].output_invert"
-                @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
-              <RingHistogram v-else-if="decoderKind(side) === 'pixels'" class="decoder-view" :title="ROLE[side]" :color="THEME[side]" :stage="decoderStage(side)"
-                :payload="(side === 'L' ? stripL : stripR).payload.value" :readout="telemetry.ring[side]" :scanning="scanning" />
-              <div v-else-if="decoderKind(side) === 'checker'" class="decoder-view checker">
-                <div class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
-                  <DecoderPsfPanel :readout="checkerReadouts[side]" :hovered="hoveredByEye[side].value" :request-id="psfRequestIds[side]" :empty-reason="checkerReason(side)" />
-                </div>
-              </div>
-            </template>
-          </div>
+        <div class="room outcomes">
+          <ScanOutcome v-for="side in eyes" :key="side" class="room-eye" :aria-label="`${side} scan`" :resting="resting"
+            :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
+            :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
+            :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
+        </div>
+        <div v-if="full" class="room decoders">
+          <DecoderPicture v-for="side in eyes" :key="pictureKey(side)" class="room-eye" v-bind="pictureOf(side)"
+            @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
         </div>
       </div>
       <section class="pad-group right-pad" aria-label="Right mirror steering">
@@ -1130,95 +1086,47 @@ const statusR = computed(() => ringStatus("R"));
     </div>
   </div>
   <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
-    <div class="drawer-fill drawer-page" :class="{ compact: full }">
-      <div v-show="vergenceOpen" ref="vergencePage" />
-      <div v-show="!vergenceOpen" class="control-grid">
-        <UiPanel v-if="!hasZigzag('L')" class="decoder-column" aria-label="L decoder">
-          <UiRow inline label="L decoder">
-            <UiSegmented allow-empty label="L decoder" :options="decoderOptions"
-              :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
-          </UiRow>
-          <template v-if="decoderKind('L') === 'pixels'">
-            <UiSegmented v-if="state.scan_profiles.L.scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
-              :model-value="decoderViewL" :options="RING_VIEW_OPTIONS" label="L ring view"
-              @update:model-value="$event && (decoderViewL = $event)" />
-            <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
-              <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
-                label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
-              <UiButton icon="grid" aria-label="Left sample grid" title="Left sample grid" :pressed="sampleGridL" @click="sampleGridL = !sampleGridL" />
-            </div>
-            <RingHistogram v-if="!full && ringViewed('L')" class="decoder-view" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
-            <DecoderView v-else-if="!full" class="decoder-view" fill
-              :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
-              :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
-              @hover="matrixHover.L = $event"
-              @inspect="(cell, event) => inspectDecoder('L', cell, event)" />
-          </template>
-          <div v-if="decoderKind('L') === 'checker'" class="decoder-view">
-            <div class="checker">
-              <div v-if="!full" class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
-                <DecoderPsfPanel :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
-                  :empty-reason="checkerReason('L')" />
+    <div class="drawer-fill drawer-page control-grid" :class="{ full, snake: eyes.some(hasZigzag) }">
+      <template v-for="side in eyes" :key="side">
+        <UiPanel v-if="!hasZigzag(side)" class="decoder-column" :aria-label="`${side} decoder`">
+          <div class="decoder-choices">
+            <UiRow inline :label="`${side} decoder`">
+              <UiSegmented allow-empty :label="`${side} decoder`" :options="decoderOptions"
+                :model-value="decoderKind(side)" @update:model-value="setDecoder(side, $event)" />
+            </UiRow>
+            <template v-if="decoderKind(side) === 'pixels'">
+              <UiSegmented v-if="state.scan_profiles[side].scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
+                :model-value="decoderViews[side]" :options="RING_VIEW_OPTIONS" :label="`${side} ring view`"
+                @update:model-value="$event && (decoderViews[side] = $event)" />
+              <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+                <UiSegmented :model-value="state.decoder_eyes[side].algorithm ?? 'adaptive'" :options="algorithmOptions"
+                  :label="`${side} signal decoder`" @update:model-value="setAlgorithm(side, $event)" />
+                <UiButton icon="grid" :aria-label="`${ROLE[side]} sample grid`" :title="`${ROLE[side]} sample grid`" :pressed="sampleGrid[side]" @click="sampleGrid[side] = !sampleGrid[side]" />
               </div>
-              <CheckerCaptureControls eye="L" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
-                :model-value="checkerCounts.L.value" :armed="state.checker_capture.L.armed"
-                :progress="telemetry.checker_collecting.L"
-                @update:model-value="checkerCounts.L.value = $event"
-                @update:armed="patchCheckerCapture('L', { armed: $event })" />
-            </div>
+            </template>
+            <CheckerCaptureControls v-else-if="decoderKind(side) === 'checker'" :eye="side" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
+              :model-value="checkerCounts[side].value" :armed="state.checker_capture[side].armed"
+              :progress="telemetry.checker_collecting[side]"
+              @update:model-value="checkerCounts[side].value = $event"
+              @update:armed="patchCheckerCapture(side, { armed: $event })" />
           </div>
+          <DecoderPicture v-if="!full" :key="pictureKey(side)" v-bind="pictureOf(side)"
+            @hover="matrixHover[side] = $event" @inspect="(cell, event) => inspectDecoder(side, cell, event)" />
         </UiPanel>
-        <UiPanel class="pattern-section" aria-label="Scan timing">
+        <UiPanel v-if="side === 'L'" class="pattern-section" aria-label="Scan timing">
           <div class="scan-profiles">
-            <ScanPatternPane v-for="side in eyes" :key="side" :compact="full" class="scan-profile" :class="{ snake: hasZigzag(side) }"
-              :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
-              @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
-              :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
-              :refused="geometry.scan_refused[side]" :max-hz="scanControlLimit(side)"
-              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
+            <ScanPatternPane v-for="eye in eyes" :key="eye" class="scan-profile" :compact="full"
+              :locked="state.snake_lock[eye]" :feedback="telemetry.snake_feedback[eye]"
+              @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [eye]: $event }"
+              :state="profiles[eye]" :eye="eye" :refused="geometry.scan_refused[eye]" :max-hz="scanControlLimit(eye)"
+              :timed="geometry.scan_eyes[eye]?.exposure_mode === 'Timed'" @patch="patchScanProfile(eye, $event)" />
           </div>
         </UiPanel>
-        <UiPanel v-if="!hasZigzag('R')" class="decoder-column" aria-label="R decoder">
-          <UiRow inline label="R decoder">
-            <UiSegmented allow-empty label="R decoder" :options="decoderOptions"
-              :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
-          </UiRow>
-          <template v-if="decoderKind('R') === 'pixels'">
-            <UiSegmented v-if="state.scan_profiles.R.scan_mode === 'ellipse'" wide :title="RING_VIEW_TITLE"
-              :model-value="decoderViewR" :options="RING_VIEW_OPTIONS" label="R ring view"
-              @update:model-value="$event && (decoderViewR = $event)" />
-            <div v-else class="signal-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
-              <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
-                label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
-              <UiButton icon="grid" aria-label="Right sample grid" title="Right sample grid" :pressed="sampleGridR" @click="sampleGridR = !sampleGridR" />
-            </div>
-            <RingHistogram v-if="!full && ringViewed('R')" class="decoder-view" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
-            <DecoderView v-else-if="!full" class="decoder-view" fill
-              :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
-              :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
-              @hover="matrixHover.R = $event"
-              @inspect="(cell, event) => inspectDecoder('R', cell, event)" />
-          </template>
-          <div v-if="decoderKind('R') === 'checker'" class="decoder-view">
-            <div class="checker">
-              <div v-if="!full" class="psf" :style="{ aspectRatio: CHECKER_PSF_ASPECT }">
-                <DecoderPsfPanel :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
-                  :empty-reason="checkerReason('R')" />
-              </div>
-              <CheckerCaptureControls eye="R" :waiting="waiting" :max-samples="MAX_CHECKER_SAMPLES"
-                :model-value="checkerCounts.R.value" :armed="state.checker_capture.R.armed"
-                :progress="telemetry.checker_collecting.R"
-                @update:model-value="checkerCounts.R.value = $event"
-                @update:armed="patchCheckerCapture('R', { armed: $event })" />
-            </div>
-          </div>
-        </UiPanel>
-      </div>
+      </template>
     </div>
   </Drawer>
-  <Teleport :to="vergencePage" :disabled="!vergencePage">
-    <section v-if="vergenceOpen" ref="vergencePanel" class="vergence-panel ui-controls native-controls" aria-label="Auto Vergence settings"
-      :class="{ band: !vergencePage }">
+  <UiPopover v-model:open="vergenceOpen" :anchor="vergenceSettingsButton?.$el" :placed="besideVergence" label="Auto Vergence settings">
+    <div class="vergence-panel ui-controls native-controls">
       <UiPanel title="Alignment">
         <div class="dofs" @pointerdown="holdDof">
           <RangeSlider
@@ -1271,7 +1179,6 @@ const statusR = computed(() => ringStatus("R"));
       <UiPanel class="gains" title="Gains" hint="How fast each quantity closes its error">
         <template #head>
           <UiButton class="actions" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
-          <UiButton class="close" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
         </template>
         <RangeSlider
           v-for="g in GAINS"
@@ -1300,22 +1207,24 @@ const statusR = computed(() => ringStatus("R"));
           <span>{{ minScore.toFixed(2) }}</span>
         </RangeSlider>
       </UiPanel>
-    </section>
-  </Teleport>
+    </div>
+  </UiPopover>
 </template>
 
 <style scoped lang="scss">
 // Three columns: a picture above, and below it an eye's pad or, in the middle, the actions.
 .mirror-workspace {
-  // The actions over two status lines; the name of an eye, its two gains and its toggles; the four rows of its scan.
-  --controls: calc(3 * var(--h-table-row) + 8 * var(--h-control) + 6 * var(--sp-2) + 2 * var(--sp-4) + var(--sp-8));
+  // The actions over their status line; the name of an eye, its two gains and its toggles; the four rows of its
+  // scan; the numbers of its flight. Its plot is as wide as half the actions, which the pads leave two
+  // sliders at least.
+  --controls: calc(5 * var(--h-table-row) + 8 * var(--h-control) + 8 * var(--sp-2) + 5 * var(--sp-4));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
-  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
-  // The scans and decoders under the controls give way with the picture, whose width sets theirs.
-  &.full {
-    --under: calc(8 * var(--h-table-row) + var(--sp-12) + var(--sp-4));
-    --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94));
-  }
+  --under: 0px;
+  --left: calc(var(--free) - var(--beside) - var(--controls) - var(--under));
+  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, var(--left) / .94, (var(--left) - var(--plot)) * 4 / 3));
+  --plot: calc(4 * var(--h-table-row) + var(--sp-4));
+  // The decoders under the scans give way with the picture, whose width sets theirs.
+  &.full { --under: calc(6 * var(--h-table-row)); }
   // The pads leave two sliders room between them.
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
@@ -1329,7 +1238,8 @@ const statusR = computed(() => ringStatus("R"));
   position: absolute;
   visibility: hidden;
   inline-size: calc((100vw - 4 * var(--sp-8)) / 3);
-  block-size: max(0px, var(--page-height) - var(--beside) - (100vw - 4 * var(--sp-8)) / 4 - var(--controls) - var(--sp-12) - var(--sp-4));
+  // As above, with the widest picture.
+  block-size: max(0px, var(--page-height) - var(--beside) - (100vw - 4 * var(--sp-8)) / 3 * .94 - var(--controls) - var(--h-caption));
 }
 .cameras, .workspace-controls {
   display: grid;
@@ -1348,11 +1258,11 @@ const statusR = computed(() => ringStatus("R"));
   justify-self: center;
 }
 
-// What gives way: Fullscreen, which the menu has too, then the read-out, then the name. The menu
+// What gives way: the values in force and Fullscreen, which the menu has too, then the read-out, then the name. The menu
 // button and Project, the drag handle, always stay.
 .stream :deep(> .title) { container: caption / inline-size; }
 @container caption (width < 300px) {
-  .stream :deep(> .title > .fullscreen) { display: none; }
+  .stream :deep(> .title > :is(.fullscreen, .values)) { display: none; }
   .stream :deep(> .title > .title-text) { flex-shrink: 1; }
   .stream :deep(> .title > .title-slot) { flex-shrink: 1000; }
 }
@@ -1369,7 +1279,7 @@ const statusR = computed(() => ringStatus("R"));
   &.warn { color: var(--warn); }
 }
 
-// Each action over its own status, which keeps two lines so that live text moves nothing.
+// Each action over its own status, a line high so that live text moves nothing.
 .scan-row, .display-controls, .scan-controls, .room {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--h-control) minmax(0, 1fr);
@@ -1384,68 +1294,19 @@ const statusR = computed(() => ringStatus("R"));
     :deep(.button-label) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   }
   .scan-status, .vergence-status {
-    block-size: calc(2 * var(--h-table-row));
+    block-size: var(--h-table-row);
     font-size: var(--fs-label);
     line-height: var(--h-table-row);
     display: flex;
+    align-items: center;
     gap: var(--sp-4);
-    // The words take the width, so that no change of theirs moves the mark.
-    > :is(.status-text, .flight) { flex: 1; }
     .hidden { visibility: hidden; }
   }
-  // Two lines, then a second column; the failure title belongs to its camera alone.
-  .failed {
-    flex: none;
-    display: grid;
-    grid: repeat(2, var(--h-table-row)) / auto-flow max-content;
-    column-gap: var(--sp-8);
-    margin-inline-end: var(--sp-8);
-    color: var(--danger-text);
-    > span { display: flex; align-items: center; gap: var(--sp-4); }
-  }
-  .flight {
-    min-width: 0;
-    overflow: hidden;
-    display: grid;
-    --cells: 4;
-    grid-template-columns: repeat(var(--cells), max-content);
-    align-content: start;
-    column-gap: var(--sp-6);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    &.split { --cells: 5; }
-    .valid { display: inline-flex; align-items: center; gap: var(--sp-4); }
-    .short { color: var(--warn); }
-    // As wide as the longest name, so that no change of the waveform moves the rate.
-    .pattern { min-inline-size: 8ch; }
-    .lost { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--sp-4); color: var(--danger-text); }
-  }
-  // Whole values leave a narrow status, never parts of one; the hover keeps them.
-  .scan-status { container: scan-status / inline-size; }
-  @container scan-status (max-width: 300px) {
-    .flight { --cells: 3; &.split { --cells: 4; } .window { display: none; } }
-  }
-  @container scan-status (max-width: 209px) {
-    .flight { --cells: 2; &.split { --cells: 3; } .pattern { display: none; } }
-  }
-  // A failed camera's mark takes 3.5em of the same width.
-  @container scan-status (max-width: 345px) {
-    .failed + .flight { --cells: 4; .window { display: none; } }
-  }
-  @container scan-status (max-width: 255px) {
-    .failed { margin-inline-end: 0; }
-    .failed + .flight { --cells: 3; .pattern { display: none; } }
-  }
-  .status-text {
-    min-width: 0;
-    height: 100%;
-    overflow: hidden;
-    white-space: pre-line;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
+  .scan-status { overflow: clip; }
+  .mark { display: inline-flex; align-items: center; gap: var(--sp-4); margin-inline-end: var(--sp-8); }
+  .status-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  // The words take the width, so that no change of theirs moves the mark.
+  .vergence-status > .status-text { flex-grow: 1; }
   .scan-status { grid-column: 1; grid-row: 2; }
   .vergence-status { grid-column: 3; grid-row: 2; }
 }
@@ -1480,84 +1341,39 @@ const statusR = computed(() => ringStatus("R"));
 .dof-value { display: inline-block; min-inline-size: 11ch; text-align: end; font-variant-numeric: tabular-nums; }
 
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
-.display-eye { --w-label: var(--w-label-wide); display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
+.display-eye { --w-label: var(--w-label-wide); display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
 h4 { line-height: var(--h-table-row); }
 .display-toggles { display: flex; justify-content: space-between; gap: var(--sp-2); > * { flex: none; } }
 .scan-controls { margin-block-start: var(--sp-4); }
-:is(.display-eye, .scan-eye, .room-eye):first-child { grid-column: 1; }
+:is(.display-eye, .scan-eye, .room-eye):nth-child(1) { grid-column: 1; }
 :is(.display-eye, .scan-eye, .room-eye):nth-child(2) { grid-column: 3; }
 .display-divider { grid-column: 2; grid-row: 1; position: relative; display: grid; place-items: center; }
 .display-divider::before { content: ""; position: absolute; inset-block: 0; border-inline-start: 1px dashed var(--border); }
 .join-profiles { z-index: 1; }
 
-// What is left under the controls down to the handle of the drawer. It never makes the page higher.
-.room {
-  block-size: max(0px, var(--free) - var(--beside) - var(--tile) * .75 - var(--controls) - var(--sp-12) - var(--sp-4));
-  margin-block-start: calc(-1 * var(--sp-4));
-  overflow: clip;
-}
-.room-eye { margin-block-start: var(--sp-8); display: flex; flex-direction: column; gap: var(--sp-4); min-block-size: 0; }
+.outcomes { min-block-size: calc(var(--sp-2) + 3 * var(--h-table-row)); }
+// What is left under the scans down to the handle of the drawer. It never makes the page higher.
+.decoders { block-size: max(var(--h-control), var(--left) + var(--under) - var(--tile) * .75 - max(var(--plot), var(--tile) * .19) - var(--h-caption)); overflow: clip; }
 
-// The drawer: a decoder an eye, and the scans between them. One height whatever the waveform, the
-// decoder and the page: what its fullest part needs, and more of a window that has it to spare.
+// The drawer: a decoder an eye, its choices beside its picture, and the dials of the scans between them.
+// One height whatever the waveform and the decoder: two dials high, and one where the pictures are on the stage.
 .drawer-page {
-  block-size: calc(clamp(5 * var(--h-control) + var(--sp-12), 41vh - 8 * var(--h-control), 9 * var(--h-control)) + 2 * var(--sp-8));
-  > * { block-size: 100%; }
-  // Without the scans and decoders, which are on the stage.
-  &.compact { block-size: calc(3 * var(--h-control) + var(--sp-2) + 2 * var(--sp-8)); }
+  block-size: calc(4 * var(--h-control) + var(--sp-4) + 2 * var(--sp-8));
+  &.full { block-size: calc(3 * var(--h-control) + var(--sp-2) + 2 * var(--sp-8)); }
 }
 .control-grid { display: flex; > * + * { border-inline-start: 1px solid var(--border); } }
-.decoder-column { flex: 0 0 224px; }
+.decoder-column { flex: 1 1 0; display: flex; flex-direction: row; gap: var(--sp-8); min-inline-size: 0; }
+.decoder-choices { flex: 0 0 calc(var(--w-select) + var(--w-choice)); display: grid; align-content: start; gap: var(--sp-4); }
 .signal-row { display: flex; justify-content: space-between; }
-.decoder-view { flex: 1; min-block-size: 0; }
-.checker {
-  display: flex;
-  gap: var(--sp-8);
-  block-size: 100%;
-  .psf { flex: none; block-size: 100%; max-inline-size: calc(100% - 14ch); }
-  > :last-child { flex: 1; align-content: start; }
-  @media (min-height: 900px) {
-    flex-direction: column;
-    gap: var(--sp-4);
-    .psf { flex: 1; block-size: auto; min-block-size: 0; max-inline-size: 100%; align-self: center; }
-    > :last-child { flex: none; }
-  }
-}
-.pattern-section { flex: 1 1 0; }
+.pattern-section { flex: none; }
+.snake { .scan-profile:not(.zigzag) { flex: none; } .decoder-column { flex: 0 0 calc(var(--w-slider) + var(--w-choice)); } .pattern-section { flex: 1 1 0; } }
+.full { .decoder-column { flex: none; } .pattern-section { flex: 1 1 0; } }
 .scan-profiles { flex: 1; display: flex; min-block-size: 0; gap: var(--sp-8); }
 .scan-profile {
   flex: 1 1 auto;
   & + & { border-inline-start: 1px dashed var(--border); padding-inline-start: var(--sp-8); }
 }
 
-.gains .close { margin-inline-start: auto; }
 .dofs { display: grid; gap: var(--sp-2); }
-// The other page of the drawer; while that is closed a band, which the page gives its height.
-.vergence-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
-  &.band {
-    position: fixed;
-    inset: auto 0 0;
-    border-block-start: 1px solid var(--border);
-    --surface: var(--bg-chrome);
-    background: var(--surface);
-    // Under it, the handle of a closed drawer.
-    &::after { content: ""; grid-column: 1 / -1; block-size: var(--h-caption); }
-  }
-  > * + * { border-inline-start: 1px solid var(--border); }
-  > .gains {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, var(--w-slider)));
-    column-gap: var(--sp-8);
-    align-content: start;
-    > :first-child { grid-column: 1 / -1; }
-  }
-  // All seven sliders in one row; the depth and its read-out need more than the others.
-  @media (min-width: 1280px) {
-    grid-template-columns: minmax(0, 2.5fr) minmax(0, 1.05fr) minmax(0, 4.1fr);
-    .dofs { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--sp-8); }
-    > .gains { grid-template-columns: repeat(4, minmax(0, var(--w-slider))); }
-  }
-}
+.vergence-panel { display: grid; inline-size: calc(var(--w-slider) + 2 * var(--sp-8)); }
 </style>

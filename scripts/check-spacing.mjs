@@ -47,8 +47,6 @@ const DRAWINGS = {
   "app/modules/calibrate-dynamics/ResponsePlot.vue": /^\.graph$/,
   "app/modules/mirror-link/CheckerIntensityPanel.vue": /^\.intensity-panel$/,
   "app/modules/mirror-link/CheckerView.vue": /^\.frozen-scan$/,
-  "app/modules/mirror-link/ScanPatternPane.vue": /^\.outcome$/, // the scan scope
-  "app/modules/mirror-link/index.vue": /^\.decoder-column$/, // the decoder's picture
 };
 /** The numbers on the axes of a plot: the one use of the 10 px size. */
 const TICKS = {

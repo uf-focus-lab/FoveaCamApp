@@ -1,5 +1,5 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
-<!-- What an eye's scan flies: its plot, and its numbers at the right or, `stacked`, below. -->
+<!-- What an eye's scan flies: its plot over its numbers. -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import StateGlyph from '@src/components/StateGlyph.vue';
@@ -22,7 +22,8 @@ const props = defineProps<{
   timed?: boolean;
   refused?: ScanRefusal | null;
   maxHz?: number | null;
-  stacked?: boolean;
+  /** The mirrors rest: the numbers are of no flight. */
+  resting?: boolean;
 }>();
 const emit = defineEmits<{ patch: [ScopePatch] }>();
 const zigzag = computed(() => props.state.scan_mode === 'zigzag');
@@ -34,11 +35,11 @@ const short = computed(() => props.flying && shortWindow(props.flying));
 const refusal = computed(() => refusedFor(props.refused));
 </script>
 <template>
-  <div class="outcome" :class="{ stacked }">
+  <div class="outcome">
     <div class="plot">
       <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
     </div>
-    <div class="flight-row" :class="{ refused: refusal }">
+    <div class="flight-row" :class="{ refused: refusal, resting }">
       <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying, short }" :title="refusal ?? short ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%${flying ? limitText(flying) : ''}`)">Valid <b v-if="validFraction === null">—</b><b v-else>{{ validText(validFraction) }}<StateGlyph v-if="short" class="short-mark" state="warning" :size="12" :title="short" /></b></span>
       <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
       <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
@@ -49,35 +50,25 @@ const refusal = computed(() => refusedFor(props.refused));
   </div>
 </template>
 <style scoped lang="scss">
-/* Its dials, not its plot, say how wide a column is. */
-.outcome { display: flex; gap: var(--sp-12); min-inline-size: 0; min-block-size: 0; contain: inline-size; }
-/* As large as the height allows, and as the numbers beside it leave room. */
-.plot { block-size: 100%; aspect-ratio: 360 / 137; min-inline-size: 0; }
+.outcome { display: grid; align-content: start; gap: var(--sp-2); min-inline-size: 0; contain: inline-size; }
+.plot { aspect-ratio: 360 / 137; min-inline-size: 0; }
+/* The numbers in two columns; their mark ends the third row. */
 .flight-row {
-  flex: none;
-  display: grid; grid-template-columns: 15ch 12px; align-content: start; column-gap: var(--sp-4);
+  display: grid;
+  grid-template: repeat(3, var(--h-table-row)) / minmax(max-content, 3fr) minmax(max-content, 2fr);
+  column-gap: var(--sp-8);
   font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums;
   .flown { display: contents; }
-  .readout, .rate, :deep(.flown > span) { grid-column: 1; display: flex; justify-content: space-between; }
+  .readout, .rate, :deep(.flown > span) { display: flex; justify-content: space-between; }
+  .readout { grid-area: 1 / 1; }
+  :deep(.flown > span) { grid-area: 2 / 1; }
+  :deep(.flown > span + span) { grid-area: 1 / 2; }
+  :deep(.flown > span + span + span) { grid-area: 2 / 2; }
+  .refusal, :deep(.flown > .state-glyph) { grid-area: 3 / 2; align-self: center; justify-self: end; }
+  .rate { grid-area: 3 / 1 / auto / -1; inline-size: 0; justify-content: start; gap: var(--sp-4); }
   :deep(b) { inline-size: auto; font-weight: inherit; color: var(--text); }
-  .refusal, :deep(.flown > .state-glyph) { grid-area: 2 / 2; align-self: center; }
   &.refused .flown :deep(.state-glyph) { visibility: hidden; }
-}
-/* The numbers in two columns; their mark ends the third row. */
-.stacked {
-  flex-direction: column;
-  gap: var(--sp-2);
-  .plot { block-size: auto; flex: none; }
-  .flight-row {
-    grid-template: repeat(3, var(--h-table-row)) / minmax(max-content, 3fr) minmax(max-content, 2fr);
-    column-gap: var(--sp-8);
-    .readout { grid-area: 1 / 1; }
-    :deep(.flown > span) { grid-area: 2 / 1; }
-    :deep(.flown > span + span) { grid-area: 1 / 2; }
-    :deep(.flown > span + span + span) { grid-area: 2 / 2; }
-    .refusal, :deep(.flown > .state-glyph) { grid-area: 3 / 2; justify-self: end; }
-    .rate { grid-area: 3 / 1 / auto / -1; inline-size: 0; justify-content: start; gap: var(--sp-4); }
-  }
+  &.resting :deep(b) { color: var(--text-faint); }
 }
 .ui-refused b, .settling b { color: inherit; }
 .short b { color: var(--warn); }

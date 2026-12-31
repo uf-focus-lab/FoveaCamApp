@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import ResidualReadout from "@modules/mirror-link/ResidualReadout.vue";
-import ScanPatternPane from "@modules/mirror-link/ScanPatternPane.vue";
+import ScanOutcome from "@modules/mirror-link/ScanOutcome.vue";
 import { DEFAULT_SCAN_PROFILE, type ScanTelemetry } from "@modules/mirror-link/contract";
 import { eyeScanPlan, nominalScan, scanScope } from "@modules/mirror-link/scan-program";
 import { reachText, ringingText, scanResidual, type ScanResidual } from "@modules/mirror-link/residual";
@@ -83,20 +83,20 @@ describe("scan span", () => {
   });
 });
 
-describe("scan pattern pane", () => {
+describe("scan outcome", () => {
   const state = { ...DEFAULT_SCAN_PROFILE, scan_mode: "ellipse" as const };
-  const pane = (props: object) => renderToString(createSSRApp({ render: () =>
-    h(ScanPatternPane, { state, scope: scanScope(nominalScan(eyeScanPlan(state)), false), ...props }) }));
+  const outcome = (props: object) => renderToString(createSSRApp({ render: () =>
+    h(ScanOutcome, { state, scope: scanScope(nominalScan(eyeScanPlan(state)), false), ...props }) }));
 
   it("reads the running scan while an edit or a refusal leaves the scope unplanned", async () => {
     const flying = { valid_fraction: .5, residual: residual(.4, .92) } as ScanTelemetry;
-    const html = await pane({ flying, refused: { fault: "Range", keys: ["scan_amp"] } });
+    const html = await outcome({ flying, refused: { fault: "Range", keys: ["scan_amp"] } });
     for (const text of ["50%", "0.4 px", "92%"]) expect(html).toContain(text);
     expect(html).toMatch(/state-glyph fault refusal"/);
   });
 
   it("reads nothing while idle", async () => {
-    const html = await pane({});
+    const html = await outcome({});
     expect(html.match(/<b[^>]*>—<\/b>/g)).toHaveLength(4);
     expect(html).toMatch(/state-glyph fault refusal hidden"/);
   });

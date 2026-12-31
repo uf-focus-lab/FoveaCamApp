@@ -829,18 +829,14 @@ resize it; label tracks `telemetry.scan`; disabled until `ready`; reads Stop Sca
 Start, so a Stop cancels a start still preparing; pending while a stop is in flight; the
 second click of a double click is ignored; solid `--accent` fill idle, solid `--danger` while
 scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
-a compact status span — pattern, rate, exposure window and valid share while active, as
-cells of one row, or a row per eye led by its letter when any of them differs. The window
-is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
-every window, the share and the `Timed` fallback are in the `title`. A share under 50 %, the target at 1°, is
-amber with a warning glyph, and its `title` names the window. A narrow window
-drops the exposure window, then the pattern, which the path beside it shows, whole; the share
-stays at every width. `preparing` from Start until the scan runs, `idle` /
+a compact status line: while a scan runs, a mark an eye (`scanMarks`, below), whose `title` holds the pattern,
+the period, every window, the valid share and the `Timed` fallback. A share under 50 %, the target at 1°, is a
+warning, and its `title` names the window. Else `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
-for a stopped run, §lifecycle) otherwise. A halt shows in the title row of both eyes, as in every app, and this line stays `idle`. A glyph slot before the text, always reserved, holds a
-spinner while a start or an edit is prepared, and a warning icon with the warn tone. Warn-toned on `mismatch`, on a run whose
+for a stopped run, §lifecycle) otherwise. While the output is off or a halt stands, the fault glyph and its word come first. A
+glyph before the words also shows a start being prepared and a refusal. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
 the `title` then says no exposure has completed for two scan periods — or, for a run with no OK push at all, that none has completed this run), or on a refusal or a stop. The `title`
@@ -860,18 +856,21 @@ latched, §lifecycle). The OK-toned `Timed` hover gives the same per-eye exposur
 toggle the hardware override; the button's own explanation rides the ROW's `title`
 (a disabled button suppresses hover).
 
-The drawer's page has ONE height, whatever the waveform, the decoder or its view, so that no
-choice moves the pictures: the two decoder columns outside, each eye's **Scan Pattern** pane
-(`ScanPatternPane.vue`) between them. The vergence settings (Verge Distance, Vertical Shift,
-the timeout, the SHARED tuning block with the keys, defaults, ranges and hovers of
-`@lib/vergence/tuning`, as Disparity Scope's) are its second page; while the drawer is shut
-they stand in its place. A ring view that is chosen replaces the matrix by its histogram.
+Under the scan controls stand each eye's scope and its numbers (`ScanOutcome.vue`), at every size of the
+window and in every state; they dim while the mirrors rest. A window with room for them keeps the decoder or
+PSF of each eye there too (`full`). The drawer holds the rest: each eye's decoder choices, with their
+pictures unless `full`, and between them the dials and timing of the scans (`ScanPatternPane.vue`). Its height
+depends on the window alone, never on the waveform or the decoder, so that no choice moves the pictures. A
+ring view that is chosen replaces the matrix by its histogram.
 
-While the drawer is shut, the height left under the scan controls shows each eye's scope and its
-numbers (`ScanOutcome.vue`). A window with 64 px more also has room for the decoder or PSF of each eye
-(`full`): there both stay under the controls when the drawer opens, and the drawer holds the settings
-alone, lower and still of one height. What stands where depends on the window alone, never on the waveform.
-Under **Start Scan** each eye has its line; an eye whose camera failed says so on its own. **Start Scan** is disabled while the mirror output is off.
+The vergence settings (Verge Distance, Vertical Shift, the timeout, the SHARED tuning block with the keys,
+defaults, ranges and hovers of `@lib/vergence/tuning`, as Disparity Scope's) are a popover beside their
+button, over the right pad.
+
+The line under **Start Scan** has a mark an eye (`scanMarks`): a check as expected, a warning below it, a
+spinner while the scan follows an edit, a fault for a camera that failed; the reason and the numbers in full
+are its `title`. While the output is off or halted it says so instead. **Start Scan** is disabled while the
+mirror output is off.
 
 The scan shape and the Scan Pattern pane edit the profile of their eye. The session applies
 changes to its scan (§actuation). **Frequency** shows two decimal places and
@@ -935,7 +934,7 @@ decision and the local row amplitude scales its confidence. The reader uses no
 pilots, QR layout or reference bits. Applications may separately average scores
 for a known stationary payload. The reader never averages successive payloads.
 
-One STATUS vocabulary across the drawer, scan and vergence alike: `muted` = nothing
+One STATUS vocabulary across the page, scan and vergence alike: `muted` = nothing
 running, `ok` = healthy, `warn` = the operator must look, with a `dim` modifier on `ok` for
 a deliberate, expected pause (`paused: scanning`). The Verge/Shift sliders are never
 DISABLED while the loop drives them — they read as loop-owned (`--accent-bright`) and a

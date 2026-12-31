@@ -35,21 +35,18 @@ window narrows the whole workspace evenly so the camera row fits.
 Below the camera row, the two position pads sit at the outer
 edges. They show the commanded scan paths and their centers. **Start Scan**,
 **Auto Vergence**, the display controls and the scan's shape, frequency and
-amplitude of each eye use the space between the pads.
+amplitude of each eye use the space between the pads. Under them stand each eye's plot and its numbers.
+The marks under **Start Scan** tell for each eye whether the scan is as expected; hover one for the reason.
 
-The bottom **Controls** drawer holds the scope, the dials and the timing of both eyes between the decoder panels.
+The bottom **Controls** drawer holds the decoders of both eyes, the dials and the timing.
 Click the up chevron at the bottom edge to open it or press `` Ctrl-` ``. Drag the
 horizontal grip to resize the drawer, or click the grip to close it. The pictures and
 pads shrink to make room for it. Scroll within the drawer to see any controls
 below the visible area. The per-eye display controls
 include **Preview Gain**, **Scan Gain**, **Invert brightness**, and **Rectify**.
-If rectification is unavailable, the **Rectify** tooltip explains why. The gear
-beside **Auto Vergence** opens its settings and the manual alignment controls, in the
-drawer while that is open. The smallest window is 1100 × 720.
-
-While the drawer is closed, both scopes stand under the scan controls. A larger window, such as
-1440 × 900, also shows both decoders there, and keeps them there while the drawer is open: the drawer
-then holds the dials, the timing and the decoder settings only.
+If rectification is unavailable, the **Rectify** tooltip explains why. The sliders button
+beside **Auto Vergence** opens its settings and the manual alignment controls beside it.
+The smallest window is 1100 × 720. A larger one, such as 1440 × 900, also shows both decoders under the plots.
 
 ### To aim
 

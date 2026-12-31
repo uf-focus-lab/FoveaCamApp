@@ -36,8 +36,8 @@ const initializeCaptureState = {
       ["const drawer_height = ref(0);", `const virtualCapture = window.virtualCapture;
 const drawer_height = ref(virtualCapture.initial.drawerHeight);`],
       ["<Drawer v-model=\"drawer_height\"", `<Drawer :toggle="virtualCapture.initial.drawerHeight > 0" v-model="drawer_height"`],
-      ["const sampleGridL = ref(false), sampleGridR = ref(false);",
-       'const sampleGridL = ref(virtualCapture.initial.sampleGrid.L), sampleGridR = ref(virtualCapture.initial.sampleGrid.R); virtualCapture.read = () => ({ drawerHeight: drawer_height.value, sampleGrid: { L: sampleGridL.value, R: sampleGridR.value } });'],
+      ["const sampleGrid = ref({ L: false, R: false });",
+       'const sampleGrid = ref({ ...virtualCapture.initial.sampleGrid }); virtualCapture.read = () => ({ drawerHeight: drawer_height.value, sampleGrid: { ...sampleGrid.value } });'],
     ];
     for (const [from, to] of replacements) {
       if (!source.includes(from)) throw new Error("Mirror Link capture state seam changed: " + from);

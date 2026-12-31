@@ -1,30 +1,23 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
-<!-- An eye's scan in the drawer: its phases and timing, and beside them what is flown. It is as high
-     as the drawer gives it. -->
+<!-- An eye's phases and timing, in the drawer. -->
 <script setup lang="ts">
 import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import type { LockFeedback } from './optical-lock';
 import { computed } from 'vue';
-import type { ScanProfile, ScanRefusal, ScanScopeTelemetry, ScanTelemetry } from './contract';
+import type { ScanProfile, ScanRefusal } from './contract';
 import { refusedFor } from './scan-controls';
 import ScanDial from './ScanDial.vue';
-import ScanOutcome from './ScanOutcome.vue';
 import ZigzagControls from './ZigzagControls.vue';
 import type { ScopePatch } from './scope-interaction';
 const props = defineProps<{
   state: ScanProfile;
   locked?: boolean;
   feedback?: LockFeedback | null;
-  scope?: ScanScopeTelemetry | null;
-  /** The eye's running scan. */
-  flying?: ScanTelemetry | null;
-  /** The scan still follows an edit. */
-  settling?: boolean;
   eye?: 'L' | 'R';
   timed?: boolean;
   refused?: ScanRefusal | null;
   maxHz?: number | null;
-  /** Its settings alone, in two rows: the scan stands on the stage. */
+  /** In two rows of settings, or one of dials. */
   compact?: boolean;
 }>();
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch] }>();
@@ -40,26 +33,11 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
       <ScanDial v-model="state.scan_axis_deg" :refusal="refusedFor(refused, 'scan_axis_deg')" :mode="state.scan_mode" />
       <ScanDial v-model="state.scan_phase" />
     </div>
-    <ScanOutcome v-if="!compact" class="outcome" :stacked="zigzag" :state="state" :scope="scope" :flying="flying" :settling="settling" :eye="eye" :timed="timed"
-      :refused="refused" :max-hz="maxHz" @patch="emit('patch', $event)" />
   </div>
 </template>
 <style scoped>
-/* The dials over the plot. */
-.scan-pattern {
-  display: grid;
-  grid-template: auto minmax(0, 1fr) / 1ch minmax(0, 1fr);
-  gap: var(--sp-4);
-  min-inline-size: 0;
-  min-block-size: 0;
-}
-.outcome { grid-column: 2; }
+.scan-pattern { display: grid; grid-template-columns: 1ch minmax(0, 1fr); align-content: start; gap: var(--sp-4); min-inline-size: 0; }
 .eye { font: var(--fw-strong) var(--fs-label)/var(--h-control) var(--font-mono); }
-.dials { display: flex; gap: var(--sp-4); }
-/* Its settings fill the height: the plot stands beside them. */
-.zigzag {
-  grid-template: minmax(0, 1fr) / 1ch max-content minmax(0, 1fr);
-  &.compact { grid-template-columns: 1ch minmax(0, 1fr); }
-  .outcome { grid-column: 3; min-inline-size: 28ch; max-inline-size: var(--w-slider); }
-}
+.dials { display: grid; justify-items: start; gap: var(--sp-4); }
+.compact .dials { display: flex; }
 </style>

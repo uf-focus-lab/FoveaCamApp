@@ -21,7 +21,7 @@ const props = defineProps<{
   maxHz?: number | null;
   timed?: boolean;
   refused?: ScanRefusal | null;
-  /** In two rows. */
+  /** In two rows, else three. */
   compact?: boolean;
 }>();
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch] }>();
@@ -87,14 +87,14 @@ const timing = computed(() => {
 </template>
 
 <style scoped>
-.controls { display: grid; align-content: start; gap: var(--sp-4); }
-/* Two rows, with or without the size of a batch. */
-.parameters { display: grid; grid-template-columns: repeat(2, var(--w-slider-min)); gap: var(--sp-2) var(--sp-4); }
+.controls { display: grid; align-content: start; gap: var(--sp-2); }
+/* One row, with or without the size of a batch. */
+.parameters { display: grid; grid-template-columns: repeat(4, minmax(0, var(--w-slider-min))); gap: var(--sp-4); }
 .compact {
   grid-template-columns: max-content minmax(0, 1fr);
-  .parameters { grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, var(--w-slider-min))); }
+  .parameters { grid-column: 1 / -1; }
 }
-.options { display: flex; justify-content: space-between; gap: var(--sp-12); }
+.options { display: flex; gap: var(--sp-12); }
 .options > * { flex: none; }
 /* As wide as its longest state, the toggle at its end. */
 .options > .lock { inline-size: 22ch; }
