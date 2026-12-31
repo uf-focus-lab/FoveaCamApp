@@ -1,7 +1,7 @@
 <!-- Per-fovea drift measurement over the calibrate-drift session; the pads
      show and pin each eye's mirror angle. -->
 <script setup lang="ts">
-import { usePendingWrites } from "@src/components/controller-session";
+import { useOutputOff, usePendingWrites } from "@src/components/controller-session";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
@@ -47,7 +47,9 @@ function delta(derived: Point2d | null, saved: Point2d | null): Point2d | null {
   return { x: derived.x - (saved?.x ?? 0), y: derived.y - (saved?.y ?? 0) };
 }
 const measuring = computed(() => telemetry.selfCalibration.phase !== "idle");
-const halted = computed(() => telemetry.motion_status?.kind === "halted");
+/** The mirror output is off, as the pads show it, or the session holds the mirrors still. */
+const outputOff = useOutputOff();
+const halted = computed(() => !!outputOff.value || telemetry.motion_status?.kind === "halted");
 const block = (role: "L" | "R" | "ALL") => updateBlock(role, halted.value, telemetry.detection);
 const updatable = computed(() => ({
   L: !measuring.value && !halted.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),

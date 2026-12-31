@@ -379,7 +379,7 @@ time that calibration reaches a bound controller.
   `follow` or another command, in Drift and in Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
 
 Update measures at the press, from where the mirrors hold the markers. While the mirror output is off the Save
-buttons are therefore disabled and say so (`updateBlock`); Apply of a self-calibration writes what was already
+buttons are therefore disabled and say so (`updateBlock`), by the signal that puts **halted** on the pads; Apply of a self-calibration writes what was already
 measured and stays.
 
 With the mirrors on the markers, Update re-derives the stored drift. An eye that was not measured keeps its saved
