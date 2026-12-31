@@ -14,7 +14,7 @@ Under the Left and Right previews are the live readouts:
 - **Δ vs Saved** — how far that live measurement sits from the drift already saved.
 - A position pad for the mirror, which you can drag to override the servo. An empty pad says why in its corner: **no intrinsic** when the wide camera has no intrinsic calibration.
 
-The middle column has a group for each way to a correction: **Markers**, with its three save buttons and the saved values, and **Scene**, with **Measure** and **Apply**.
+The middle column has a group for each way to a correction: **Markers**, with its three save buttons and the saved values, and **Scene**, with **Measure** and **Apply**. The colored button is the next step of **Scene**: **Measure**, then **Apply** once there is something to apply.
 
 The center column carries the currently committed values: **Saved Drift (L)** and **Saved Drift (R)**.
 
@@ -31,6 +31,7 @@ The update buttons are deliberately gated so you cannot commit a meaningless val
 
 - An update button is **disabled unless its eye currently has a live marker lock.** If the fovea's tracker is not locked, the derived drift reads **N/A** and that eye's button is greyed out — an unlocked eye would otherwise report a bogus value from a mirror parked at origin. Re-acquire the lock (check for **✗** on the marker input) before committing.
 - An update button is also **disabled when the live measurement is within measurement noise of what is already saved** — that is, when **Δ vs Saved** is negligibly small. Re-committing a value that hasn't really changed is churn, not signal, so the app blocks it.
+- Every update button is **disabled while the mirrors do not follow the markers**: while the mirror output is off, and after it came back until you press **▶**.
 - **Update Drift (All)** requires *both* eyes to pass those gates.
 
 So if a button is greyed out, either that eye is not locked (fix the tracking) or the drift hasn't meaningfully changed (nothing to commit — you are already up to date).

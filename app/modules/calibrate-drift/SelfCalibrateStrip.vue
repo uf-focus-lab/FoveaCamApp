@@ -52,6 +52,8 @@ async function apply() {
 
 const blocked = computed(() => measureBlock(telemetry.value));
 const applyBlocked = computed(() => applyBlock(measured.value));
+/** Until a measurement can be applied, or is. */
+const measuresNext = computed(() => !blocked.value && !!applyBlocked.value && !measured.value.applied);
 const status = computed(() => stripStatus(measured.value, refused.value));
 const disagree = computed(() => measured.value.applyFault?.code === "matches_disagree");
 const rows = computed(() => [
@@ -79,7 +81,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
       <SequenceMap class="map" :box="box" :points="points" :cols="grid.cols" :rows="grid.rows" />
       <div class="action-row">
         <!-- One button for both, so that the keyboard focus stays on it. -->
-        <UiButton class="run" :variant="running ? 'running' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
+        <UiButton class="run" :variant="running ? 'running' : measuresNext ? 'primary' : 'default'" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
           :title="running ? 'Stop and keep what was measured' : blocked ?? 'Measure the drift from the scene, without markers'"
           @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
         <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"

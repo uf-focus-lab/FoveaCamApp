@@ -319,6 +319,8 @@ Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts
   No parameter shows a check while the matches disagree.
 - Below them, each eye's magnification: stored → measured, on a bar of ±5 %. Check = Apply stores it,
   ring = weak, amber warning = differs by more than 5 %.
+- Measure is the primary button until there is something to apply, then Apply; the marker saves never are.
+  They are disabled while the mirrors are halted or waiting: the drift is read from where the mirrors hold the markers.
 - Apply writes nothing the strip does not show. It stores the parameters `applies` lists and the
   magnifications that apply; every other value is struck through, and the tooltip of Apply names them.
 - Residuals lie over the wide view from each match, before the solve (gray) and after it (in the

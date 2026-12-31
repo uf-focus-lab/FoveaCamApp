@@ -41,10 +41,11 @@ describe("drift-gate.gateOnLock", () => {
 
 describe("drift-gate.updateBlock", () => {
   const seen = { L: {}, C: {}, R: {} };
-  it("names the output before a missing marker, and nothing with both", () => {
-    expect(updateBlock("ALL", true, { ...seen, L: null })).toBe("The mirror output is switched off.");
-    expect(updateBlock("L", false, { ...seen, L: null })).toBe("No marker on L");
-    expect(updateBlock("ALL", false, seen)).toBeNull();
+  it("names the output, then the wait, then a missing marker, and nothing with all of them", () => {
+    expect(updateBlock("ALL", true, "Waiting", { ...seen, L: null })).toBe("The mirror output is switched off.");
+    expect(updateBlock("ALL", false, "Waiting", { ...seen, L: null })).toBe("Waiting");
+    expect(updateBlock("L", false, null, { ...seen, L: null })).toBe("No marker on L");
+    expect(updateBlock("ALL", false, null, seen)).toBeNull();
   });
 });
 
