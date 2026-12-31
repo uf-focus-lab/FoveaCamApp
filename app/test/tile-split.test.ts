@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   MIN_TILE_FRACTION,
   equalFractions,
+  placeThree,
   reconcileFractions,
   resizeAtDivider,
 } from "@src/viewer/tile-split";
@@ -97,5 +98,26 @@ describe("resizeAtDivider", () => {
     expect(resizeAtDivider(fr, 2, 0.1)).toEqual(fr); // last tile has no right edge
     expect(resizeAtDivider(fr, 0, Number.NaN)).toEqual(fr);
     expect(resizeAtDivider(fr, 0, 0.1)).not.toBe(fr);
+  });
+});
+
+describe("placeThree", () => {
+  const PLACES = { gap: 8, caption: 22, least: 160 }, R = 4 / 3;
+  const at = (width: number, height: number) => placeThree({ width, height, ...PLACES }, R, [R, R]);
+
+  it("takes the split that covers the most of the stage's shape", () => {
+    expect(at(1084, 560).kind).toBe("beside");
+    expect(at(1400, 340).kind).toBe("row");
+    expect(at(600, 700).kind).toBe("over");
+  });
+  it("keeps every picture on the stage", () => {
+    for (const [w, h] of [[1084, 540], [1424, 720], [1400, 340], [600, 700], [700, 700]] as const) {
+      const { kind, large, small: [a, b] } = at(w, h), tall = (width: number) => width / R + PLACES.caption;
+      const across = kind === "beside" ? large + 8 + a : kind === "row" ? large + a + b + 16 : Math.max(large, a + b + 8);
+      const down = kind === "beside" ? Math.max(tall(large), 2 * tall(a) + 8) : kind === "row" ? tall(large) : tall(large) + 8 + tall(a);
+      expect(across, `${w}x${h} ${kind}`).toBeLessThanOrEqual(w + 1e-6);
+      expect(down, `${w}x${h} ${kind}`).toBeLessThanOrEqual(h + 1e-6);
+      expect(Math.min(w - across, h - down), `${w}x${h} ${kind}`).toBeLessThan(1e-6);
+    }
   });
 });

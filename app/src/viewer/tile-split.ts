@@ -108,3 +108,29 @@ export function resizeAtDivider(fr: readonly number[], i: number, deltaFrac: num
   out[i + 1] = b - d;
   return out;
 }
+
+/** Where three pictures stand: the large one beside the other two, all in one row, or the large one over the other two. */
+export type ThreePlaces = { kind: "beside" | "row" | "over"; large: number; /** Widths of the other two. */ small: [number, number] };
+
+/** The places of three pictures (width over height) that cover the most of `width` × `height`, none of them cut.
+ *  `caption`: the height a tile has besides its picture. `least`: no column beside the large one is narrower. */
+export function placeThree(
+  { width, height, gap, caption, least }: { width: number; height: number; gap: number; caption: number; least: number },
+  large: number, small: readonly [number, number],
+): ThreePlaces {
+  const [a, b] = small, free = width - gap, slim = 1 / a + 1 / b;
+  // By the height, or by the width so that both columns end on one line.
+  const big = Math.min((height - caption) * large, (free * slim + caption + gap) / (1 / large + slim), free - least);
+  const side = Math.max(least, Math.min(free - big, (height - gap - 2 * caption) / slim));
+  const high = Math.min(height - caption, (width - 2 * gap) / (large + a + b));
+  const wide = Math.min(width, (height - 2 * caption - gap + gap / (a + b)) / (1 / large + 1 / (a + b)));
+  const low = (wide - gap) / (a + b);
+  const options: ThreePlaces[] = [
+    { kind: "beside", large: big, small: [side, side] },
+    { kind: "row", large: high * large, small: [high * a, high * b] },
+    { kind: "over", large: wide, small: [low * a, low * b] },
+  ];
+  const covered = (p: ThreePlaces) => p.large < 1 || Math.min(...p.small) < 1 ? 0
+    : p.large ** 2 / large + p.small[0] ** 2 / a + p.small[1] ** 2 / b;
+  return options.reduce((best, next) => covered(next) > covered(best) ? next : best);
+}

@@ -43,7 +43,7 @@ The wide feed follows its own timestamps.
 
 In the ordinary stream layout, the upper panel shows one **tile** per enabled stream whose block spans the current playhead time. Tiles are drawn in **Z-order** — the master track first, then top-to-bottom through the timeline tracks — so the arrangement of your tracks controls which view sits where.
 
-The panel header shows the number of views and an optional **no wide designation** warning (see below). (The **3D View** control now lives on the transport bar — see [Playback controls](#playback-controls).)
+A recording without a designated wide stream shows a **no wide designation** tag in the title bar (see below), and one with fovea footprints a **Projections** switch. (The **3D View** control lives on the transport bar — see [Playback controls](#playback-controls).)
 
 There is **one tile slot per track**. A slot with no view right now — an empty or disabled track, or the second track of a stereo pair that is merged into one tile — shows a subdued **placeholder** naming the track and why it is empty, so the tile row always lines up with the tracks below.
 
@@ -58,7 +58,7 @@ The viewer restores your last playhead position. On first open, it starts near t
 
 ### Master / wide stream
 
-If the recorder marked a wide/center stream, it becomes the **master** and its tile leads. If none was designated, the Viewer uses the first stream as master and shows a **no wide designation** hint in the header — playback is unaffected, only the ordering is a best guess.
+If the recorder marked a wide/center stream, it becomes the **master** and its tile leads. If none was designated, the Viewer uses the first stream as master and shows a **no wide designation** tag in the title bar — playback is unaffected, only the ordering is a best guess.
 
 ### Tile widths
 

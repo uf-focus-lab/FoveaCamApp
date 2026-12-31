@@ -98,6 +98,7 @@ import {
 import {
   equalFractions,
   MIN_TILE_FRACTION,
+  placeThree,
   reconcileFractions,
   resizeAtDivider,
 } from "../viewer/tile-split";
@@ -120,6 +121,7 @@ import {
 } from "../viewer/export/banner";
 import TitleBarButton from "../components/TitleBarButton.vue";
 import UiButton from "../ui/UiButton.vue";
+import UiIcon from "../ui/UiIcon.vue";
 import UiDialog from "../ui/UiDialog.vue";
 import UiRow from "../ui/UiRow.vue";
 import UiSelect from "../ui/UiSelect.vue";
@@ -362,6 +364,7 @@ onUnmounted(() => {
   if (playheadRaf !== null) cancelAnimationFrame(playheadRaf);
   if (settleTimer) clearTimeout(settleTimer);
   tracksRO?.disconnect();
+  stageRO?.disconnect();
   disposeEngineDown?.();
   disposeConfirmClose?.();
   disposeSession?.();
@@ -791,9 +794,6 @@ function toggleEnlarged(tile: Tile): void {
   const key = tileKey(tile);
   enlargedTile.value = enlargedTile.value === key ? null : key;
 }
-/** How many slots actually render a view (placeholders excluded) — the header
- *  count keeps its "N views" meaning. */
-const tileViewCount = computed(() => orderedSlots.value.filter((s) => s.kind === "tile").length);
 /** Persisted tile FRACTIONS reconciled to the live slot count: drops
  *  stale entries, appends missing, renormalizes to sum 1; equal fractions when
  *  none persisted. The width source of truth for the flex row. */
@@ -806,7 +806,7 @@ const effectiveTileSizes = computed(() =>
 function tileFlex(si: number): string {
   return `${effectiveTileSizes.value[si] ?? equalFractions(orderedSlots.value.length)[si] ?? 1} 1 0`;
 }
-/** Three places, with a picture or without: a 3D pair or the master as high as the panel, the others over each other beside it. */
+/** Three places, with a picture or without: the large one is a 3D pair or the master. */
 const trioLarge = computed(() => {
   const slots = orderedSlots.value;
   if (groupedVisits.value || slots.length !== 3) return -1;
@@ -821,19 +821,31 @@ const trioSized = computed(() => {
   const [a, b] = tileSizes.value.filter((_, i) => i !== trioLarge.value);
   return Math.abs(a! - b!) < 1e-6 && Math.abs(tileSizes.value[trioLarge.value]! - a!) > 1e-6;
 });
-const trioStyle = computed(() => {
+/** The room of the tiles, and what `tokens.css` gives to a caption with its rules, a gutter and the least picture. */
+const stage = ref({ width: 0, height: 0, gap: 8, caption: 22, least: 160 });
+/** Divider set by hand: beside it is, whatever covers most. */
+const trio = computed(() => {
   const large = trioLarge.value;
-  if (large < 0) return undefined;
+  if (large < 0) return null;
   const ratios = orderedSlots.value.map(slotRatio);
-  // Its width follows from the height until a divider was dragged.
-  return { "--ratio": ratios[large], "--side-ratio": Math.max(...ratios.filter((_, i) => i !== large)),
-    ...(trioSized.value ? { "--large": tileSizes.value[large] } : {}) };
+  const places = placeThree(stage.value, ratios[large]!, ratios.filter((_, i) => i !== large) as [number, number]);
+  return trioSized.value ? { ...places, kind: "beside" as const } : places;
+});
+const trioStyle = computed(() => {
+  if (!trio.value) return undefined;
+  const { kind, large, small } = trio.value, px = (...widths: number[]) => widths.map(w => `${w}px`);
+  const columns = kind === "beside" ? px(large, stage.value.gap, small[0]) : kind === "over" ? px(small[0], small[1])
+    : px(...orderedSlots.value.map((_, i) => i === trioLarge.value ? large : small[i > trioLarge.value ? i - 1 : i]!));
+  if (kind === "beside" && trioRight.value) columns.reverse();
+  return { "--columns": columns.join(" "), "--big": `${large}px`, ...(trioSized.value ? { "--large": tileSizes.value[trioLarge.value] } : {}) };
 });
 function trioArea(si: number): Record<string, string> {
-  const large = trioLarge.value;
-  if (large < 0) return {};
+  const large = trioLarge.value, small = si > large ? si : si + 1;
+  if (!trio.value) return {};
+  if (trio.value.kind === "row") return { gridArea: `1 / ${si + 1}` };
+  if (trio.value.kind === "over") return si === large ? { gridArea: "1 / 1 / auto / span 2", inlineSize: "var(--big)" } : { gridArea: `2 / ${small}` };
   const [big, side] = trioRight.value ? ["3", "1"] : ["1", "3"];
-  return { gridArea: si === large ? `1 / ${big} / span 2` : `${si > large ? si : si + 1} / ${side}` };
+  return { gridArea: si === large ? `1 / ${big} / span 2` : `${small} / ${side}` };
 }
 /** Stable per-slot key: real tiles key on their content, placeholders on track. */
 function slotKey(slot: TileSlot): string {
@@ -1412,6 +1424,18 @@ watch(tracksEl, (el) => {
   }
 });
 
+const tilesEl = ref<HTMLElement | null>(null);
+let stageRO: ResizeObserver | null = null;
+watch(() => tilesEl.value, (el) => {
+  stageRO?.disconnect();
+  stageRO = null;
+  if (!el) return;
+  const token = (name: string) => parseFloat(getComputedStyle(el).getPropertyValue(name));
+  const gap = token("--sp-8"), caption = token("--h-caption") + 2, least = token("--w-picture-min");
+  stageRO = new ResizeObserver(([entry]) => { stage.value = { width: entry!.contentRect.width, height: entry!.contentRect.height, gap, caption, least }; });
+  stageRO.observe(el);
+});
+
 const isMasterChannel = (channel: string) => channel === master.value.channel;
 const pairByChannel = computed(() => new Map(
   pairs.value.flatMap(pair => [[pair.left, pair] as const, [pair.right, pair] as const]),
@@ -1731,7 +1755,6 @@ const previewFlex = computed(() =>
 // px → fraction against the tiles-row width; live during the drag, persisted on
 // release. Pointer capture on the handle keeps events flowing while tile widths
 // (flex-grow) shift underneath.
-const tilesEl = ref<HTMLElement | null>(null);
 type TileDividerDrag = { index: number; pointerId: number; startX: number; startSizes: number[]; /** Share of the large picture of three. */ startLarge: number };
 const tileDividerDrag = ref<TileDividerDrag | null>(null);
 function onTileDividerDown(e: PointerEvent, index: number): void {
@@ -1879,24 +1902,10 @@ function onPanelResizeUp(): void {
       <!-- ===== PREVIEW AREA: tile strip + optional property panel ===== -->
       <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits && trioLarge < 0, single: !groupedVisits }" :style="{ flex: previewFlex }">
         <section class="preview" :class="{ measured: trioLarge >= 0 }">
-          <header class="preview-head">
-            <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
-            <span v-if="!master.designated" class="hint" title="The recording names no wide stream · the first one is the master">
-              no wide designation
-            </span>
-            <div class="head-controls">
-              <UiRow
-                v-if="footprintCapable"
-                inline
-                label="Projections"
-                title="Show fovea footprint projections for every stream at the playhead. Off: only the hovered/focused stream projects."
-              ><UiToggle v-model="showAllProjections" label="Show all projections" /></UiRow>
-            </div>
-          </header>
         <div
           ref="tilesEl"
           class="tiles"
-          :class="{ reordering: tileDrag && tileDrag.moved, 'visit-grid': groupedVisits, enlarged: visibleSlots.length === 1, trio: trioLarge >= 0, sized: trioSized, right: trioRight }"
+          :class="{ reordering: tileDrag && tileDrag.moved, 'visit-grid': groupedVisits, enlarged: visibleSlots.length === 1, trio: !!trio, row: trio?.kind === 'row', over: trio?.kind === 'over', sized: trioSized, right: trioRight }"
           :style="trioStyle"
           @pointermove="onTileDragMove"
           @pointerup="onTileDragUp"
@@ -1910,7 +1919,7 @@ function onPanelResizeUp(): void {
                  pair. Faint at rest (borderless idiom), accent on hover; inert
                  during a reorder so it never clashes with the drop indicator. -->
             <div
-              v-if="si > 0 && !groupedVisits && (trioLarge < 0 || si === 1)"
+              v-if="si > 0 && !groupedVisits && (!trio || (trio.kind === 'beside' && si === 1))"
               class="tile-divider"
               title="Drag to resize"
               @pointerdown="onTileDividerDown($event, si - 1)"
@@ -2283,6 +2292,14 @@ function onPanelResizeUp(): void {
       @abort="abortExport"
       @clear="send({ type: 'export-clear-finished' })"
     />
+    <template v-if="file" #own>
+      <span v-if="!master.designated" class="hint" title="The recording names no wide stream · the first one is the master"><UiIcon name="warning" /><span>no wide designation</span></span>
+      <span v-if="footprintCapable" class="ui-controls native-controls"><UiRow
+        inline
+        label="Projections"
+        title="Show fovea footprint projections for every stream at the playhead. Off: only the hovered/focused stream projects."
+      ><UiToggle v-model="showAllProjections" label="Show all projections" /></UiRow></span>
+    </template>
     <TitleBarButton v-if="file" icon="reset" title="Reset layout" @click="resetUiState" />
     <TitleBarButton v-if="file" icon="folder" :title="`Reveal in Finder · ${props.path}`" @click="openFolder" />
   </TitleBar>
@@ -2372,6 +2389,23 @@ function onPanelResizeUp(): void {
   &.single :deep(.frame-view > .title > *) { pointer-events: auto; }
 }
 
+// In the caption, whose row is higher than the tag.
+.hint {
+  align-self: center;
+  color: var(--warn);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+  border: 1px solid #fa06;
+  border-radius: var(--radius);
+  padding: 0 var(--sp-6);
+  svg { display: none; }
+  @media (width < 800px) {
+    border: 0;
+    > span { display: none; }
+    svg { display: block; }
+  }
+}
+
 // ---- preview panel ----
 .preview {
   display: flex;
@@ -2381,32 +2415,6 @@ function onPanelResizeUp(): void {
   min-height: 0;
   background: var(--bg-chrome);
   &.measured { container-type: size; }
-
-  // Lower than a page bar: the pictures have the height.
-  .preview-head {
-    box-sizing: border-box;
-    flex: none;
-    block-size: var(--h-control);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-8);
-    padding: 0 var(--sp-8);
-    background: var(--bg-panel-alt);
-    font-size: var(--fs-label);
-    color: var(--text-muted);
-    .hint {
-      color: var(--warn);
-      border: 1px solid #fa06;
-      border-radius: var(--radius);
-      padding: 0 var(--sp-6);
-    }
-    .head-controls {
-      margin-left: auto;
-      display: flex;
-      align-items: center;
-      gap: var(--sp-8);
-    }
-  }
 
   // --- fovea footprint overlay (drawn in the master tile's annotations svg) ---
   // The svg itself is pointer-events:none (FrameView); footprint groups opt back
@@ -2456,19 +2464,11 @@ function onPanelResizeUp(): void {
       :deep(.title) { font-size: var(--fs-label); }
     }
     &.trio {
-      --around: calc(var(--h-control) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
-      --free: calc(100cqw - 3 * var(--sp-8));
-      --head: calc(var(--h-caption) + var(--sp-2));
-      // By the height; and by the width, so that both columns end on one line.
-      --high: calc((100cqh - var(--around)) * var(--ratio));
-      --even: calc((2 * var(--free) / var(--side-ratio) + var(--head) + var(--sp-8)) / (1 / var(--ratio) + 2 / var(--side-ratio)));
-      --big: min(var(--high), var(--even), var(--free) - var(--w-picture-min));
-      --side: min(var(--free) - var(--big), ((100cqh - var(--h-control) - 3 * var(--sp-8)) / 2 - var(--head)) * var(--side-ratio));
       display: grid;
       align-content: start;
-      grid-template: repeat(2, auto) / var(--big) var(--sp-8) max(var(--w-picture-min), var(--side));
+      grid-template-columns: var(--columns);
       row-gap: var(--sp-8);
-      &.right { grid-template-columns: max(var(--w-picture-min), var(--side)) var(--sp-8) var(--big); }
+      &.over, &.row { column-gap: var(--sp-8); }
       &.sized { grid-template-columns: calc((100% - var(--sp-8)) * var(--large)) var(--sp-8) minmax(0, 1fr); }
       &.sized.right { grid-template-columns: minmax(0, 1fr) var(--sp-8) calc((100% - var(--sp-8)) * var(--large)); }
       .tile { align-self: start; max-block-size: 100%; }
