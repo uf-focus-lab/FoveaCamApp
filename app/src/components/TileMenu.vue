@@ -9,11 +9,13 @@ import "@src/ui/native-controls.css";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
 import UiRow from "@src/ui/UiRow.vue";
+import { placeByTile, type Size } from "@src/ui/placement";
 import { PAGE_DEAD } from "./dead-session";
 import { CAMERA_ROWS, nextStop, swallowPress } from "./tile-menu";
 
 const props = defineProps<{
-  at: { x: number; y: number };
+  /** The picture it adjusts, and stands beside. */
+  tile: HTMLElement;
   title?: string | null;
   info: Record<string, string>;
   hints?: Record<string, string>;
@@ -21,6 +23,9 @@ const props = defineProps<{
   actions: { icon: string; label: string; run(): void }[];
 }>();
 const emit = defineEmits<{ close: [] }>();
+
+const place = (panel: Size, viewport: Size) => placeByTile(props.tile.getBoundingClientRect(),
+  Array.from(document.querySelectorAll(".frame-view"), (picture) => picture.getBoundingClientRect()), panel, viewport);
 
 const cameraRows = inject(CAMERA_ROWS, null);
 const body = useTemplateRef<HTMLElement>("body");
@@ -62,7 +67,7 @@ function run(action: { run(): void }) {
 </script>
 
 <template>
-  <UiPopover v-model:open="open" :anchor="null" :at="at" label="Tile">
+  <UiPopover v-model:open="open" :anchor="null" :placed="place" label="Tile">
     <div ref="body" class="tile-menu ui-controls native-controls" tabindex="-1" autofocus @keydown.capture="step">
       <section class="info">
         <strong v-if="title">{{ title }}</strong>

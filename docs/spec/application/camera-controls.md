@@ -82,7 +82,10 @@ Two controls never set the same value. One rule, in `app/orchestrator/camera-set
 Source: `app/src/components/TileMenu.vue`, opened by `FrameView`. The rows are `CameraRows.vue`; only
 an app window provides them (`CAMERA_ROWS`), so a projection or a recording has no camera controls.
 
-A right click opens it at the pointer; the button in the caption opens it from there. It lists:
+A right click on the tile and the button in its caption open it in one place: under the picture, at its
+left edge, over the pad or the controls. Where that would cover a picture, or leaves the window, it stands
+where it covers the least of the pictures on the page, the tile's own counted twice (`placeByTile`); only
+where no place is free of them does it cover one. It lists:
 
 1. the tile's `info` lines, with `infoHints` as tooltips, and the camera's pixel format;
 2. Exposure and Gain of the tile's camera (`cameraOf`: the serial in its pipe id), then what the app

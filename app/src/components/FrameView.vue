@@ -136,32 +136,28 @@ function expand(): void {
   container.value?.requestFullscreen();
 }
 
-/** The open menu: where, and whether its button opened it. */
-type OpenMenu = { at: { x: number; y: number }; button?: HTMLElement };
+/** The open menu, and the button that opened it. */
+type OpenMenu = { id: number; button?: HTMLElement };
+let menus = 0;
 const menu = shallowRef<OpenMenu | null>(null);
 const serial = computed(() => cameraOf(props.feed?.source));
 const menuActions = ref<{ icon: string; label: string; run(): void }[]>([]);
-function openMenu(next: OpenMenu) {
+function openMenu(button?: HTMLElement) {
   const full = !!container.value && document.fullscreenElement === container.value;
   menuActions.value = [
     ...(props.projection ? [{ icon: "monitor", label: "Project to window", run: project }] : []),
     ...(full ? [{ icon: "shrink", label: "Leave fullscreen", run: () => void document.exitFullscreen() }]
       : props.fullscreen ? [{ icon: "expand", label: "Fullscreen", run: expand }] : []),
   ];
-  menu.value = next;
+  menu.value = { id: ++menus, button };
 }
 function contextMenu(e: MouseEvent) {
   if (props.info === false || e.defaultPrevented) return;
   e.preventDefault();
   if (drag.value) return;
-  const at = { x: e.clientX, y: e.clientY };
   // While the button is down the browser takes its release for a press outside, and closes what is open.
-  if (e.buttons) window.addEventListener("mouseup", () => openMenu({ at }), { once: true });
-  else openMenu({ at });
-}
-function menuFromButton(e: MouseEvent) {
-  const button = e.currentTarget as HTMLElement, { left, bottom } = button.getBoundingClientRect();
-  openMenu({ at: { x: left, y: bottom }, button });
+  if (e.buttons) window.addEventListener("mouseup", () => openMenu(), { once: true });
+  else openMenu();
 }
 async function menuClosed(closed: OpenMenu) {
   if (menu.value !== closed) return; // another one opened
@@ -360,7 +356,7 @@ function mouseEdge(point: FramePointer | null) {
 
 <template>
   <div
-    class="container"
+    class="container frame-view"
     :class="{ 'no-frame': !image }"
     :style="style"
     ref="container"
@@ -381,7 +377,7 @@ function mouseEdge(point: FramePointer | null) {
         title="Info and controls (right-click)"
         aria-haspopup="dialog"
         :aria-expanded="!!menu"
-        @click.stop="menuFromButton"
+        @click.stop="openMenu($event.currentTarget as HTMLElement)"
       >
         <Icon :icon="faEllipsis" />
       </button>
@@ -437,8 +433,8 @@ function mouseEdge(point: FramePointer | null) {
         No Frame
       </FrameOverlay>
     </slot>
-    <Teleport v-if="menu && info" to="body">
-      <TileMenu :key="`${menu.at.x},${menu.at.y}`" :at="menu.at" :title="name ?? title" :info="info" :hints="infoHints" :serial="serial"
+    <Teleport v-if="menu && info && container" to="body">
+      <TileMenu :key="menu.id" :tile="container" :title="name ?? title" :info="info" :hints="infoHints" :serial="serial"
         :actions="menuActions" @close="menuClosed(menu)">
         <slot name="menu"></slot>
       </TileMenu>
