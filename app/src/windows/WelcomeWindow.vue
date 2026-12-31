@@ -120,7 +120,7 @@ function openConfig() {
     </div>
     <div class="modules">
       <div class="group">
-        <h2>Applications</h2>
+        <h2 class="text-subheading">Applications</h2>
         <button
           v-for="a in applications"
           :key="a.id"
@@ -131,7 +131,7 @@ function openConfig() {
         </button>
       </div>
       <div class="group">
-        <h2>Calibration</h2>
+        <h2 class="text-subheading">Calibration</h2>
         <button
           v-for="a in calibration"
           :key="a.id"
@@ -142,7 +142,7 @@ function openConfig() {
         </button>
       </div>
       <div class="group">
-        <h2>Utilities</h2>
+        <h2 class="text-subheading">Utilities</h2>
         <button
           v-for="a in utilities"
           :key="a.id"
@@ -187,9 +187,9 @@ function openConfig() {
     display: flex;
     align-items: center;
     gap: var(--sp-6);
-    color: var(--text-dim);
+    color: var(--text-muted);
     padding: var(--sp-4) var(--sp-8);
-    border-top: 1px solid var(--tint-2);
+    border-top: 1px solid var(--border);
     font-size: var(--fs-label);
 
     .dot {
@@ -202,7 +202,7 @@ function openConfig() {
       }
     }
     .unassigned { font-variant-numeric: tabular-nums; }
-    .rig-name { margin-left: auto; color: var(--accent-bright); font-weight: 700; }
+    .rig-name { margin-left: auto; color: var(--accent-bright); font-weight: var(--fw-strong); }
   }
 }
 
@@ -219,7 +219,7 @@ function openConfig() {
 
   .group { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4) 0; }
   .group:not(:first-child) { border-top: 1px solid var(--border); }
-  h2 { margin: 0; padding-inline: var(--sp-8); color: var(--text-muted); font-size: var(--fs-label); font-weight: 600; line-height: var(--h-row); }
+  h2 { padding-inline: var(--sp-8); line-height: var(--h-row); }
 
   button {
     display: flex;
@@ -240,7 +240,7 @@ function openConfig() {
   button:active { background: var(--tint-2); }
 
   .footnote {
-    color: var(--text-disabled);
+    color: var(--text-faint);
     font-size: var(--fs-label);
     text-align: center;
     padding: var(--sp-6) 0;

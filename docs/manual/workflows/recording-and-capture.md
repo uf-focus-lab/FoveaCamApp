@@ -58,7 +58,7 @@ Recordings are `.fcap` files. Unless you change the path, they go into a dated p
 
 ### Compression
 
-By default recordings store the raw sensor data uncompressed. The **Recording compression** setting (in [Settings](./settings.md)) can switch this to **zlib (lossless)**, which compresses every recorded camera stream losslessly — the file is smaller and the [Viewer](./viewer.md) opens it exactly the same way, with no quality loss and nothing extra to do on playback.
+By default recordings store the raw sensor data uncompressed. The **Compression** setting (in [Settings](./settings.md)) can switch this to **zlib (lossless)**, which compresses every recorded camera stream losslessly — the file is smaller and the [Viewer](./viewer.md) opens it exactly the same way, with no quality loss and nothing extra to do on playback.
 
 The method is read **when a recording starts**, so changing it applies to your *next* recording; a recording already running keeps the method it began with. Old recordings made before you changed the setting still open normally.
 

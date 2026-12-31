@@ -11,6 +11,7 @@ You may find the full license in project root directory.
   disconnected rigs stay reachable; the connected rig is selected by default).
 -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiDialog from "@src/ui/UiDialog.vue";
@@ -26,7 +27,7 @@ import "@src/ui/native-controls.css";
 import { computed, onMounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
 import { wireEncode } from "@lib/store-codec";
-import { getCameraKey } from "@lib/camera-config";
+import { getCameraKey, ROLE, type Role } from "@lib/camera-config";
 import { useConfigRef } from "@lib/config";
 import { anaglyphCards, type AnaglyphStyle } from "../../../docs/schema/anaglyph";
 import TeleCanvasSettings from "@src/components/telecanvas/TeleCanvasSettings.vue";
@@ -602,11 +603,11 @@ onMounted(() => {
       <section v-show="activeTab === 'global'" class="columns">
         <div class="column choices">
           <UiPanel class="files" title="Files" line>
-            <UiRow label="Default save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
+            <UiRow label="Save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
               <UiTextField :model-value="default_save_dir ?? ''" label="Default save directory" :invalid="!saveDirValid"
                 placeholder="auto" @update:model-value="setSaveDir" />
             </UiRow>
-            <UiRow label="Recording compression" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
+            <UiRow label="Compression" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
               <UiSelect class="field" v-model="record_compression" label="Recording compression" :options="[{ value: 'none', label: 'None (raw)' }, { value: 'zlib', label: 'zlib (lossless)' }]" />
             </UiRow>
           </UiPanel>
@@ -629,10 +630,10 @@ onMounted(() => {
                 </UiButton>
               </div>
             </UiRow>
-            <UiRow label="Auto-close empty projections" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
+            <UiRow label="Auto-close" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
               <UiToggle :model-value="projection_auto_close ?? true" @update:model-value="projection_auto_close = $event" label="Auto-close empty projections" />
             </UiRow>
-            <UiRow label="Profiler hover card" title="Where the pipeline-graph hover card sits. Applies live to an open Profiler.">
+            <UiRow label="Profiler card" title="Where the pipeline-graph hover card sits. Applies live to an open Profiler.">
               <UiSelect class="field" v-model="profiler_hover_card" label="Profiler hover card" :options="[{ value: 'follow', label: 'Follow cursor' }, { value: 'corner', label: 'Snap to corner' }]" />
             </UiRow>
             <UiRow label="Scan laps" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
@@ -694,7 +695,7 @@ onMounted(() => {
               <UiToggle :model-value="selectedIds.has(row.id)" label="Select for aggregation" @update:model-value="toggleSelect(row.id)" />
               <span class="kind" :class="row.kind">{{ row.kind }}</span>
               <span class="name" :title="contentText(row)">{{ contentText(row) }}</span>
-              <span class="role">{{ row.role }}</span>
+              <UiCameraMark v-if="row.role && row.role in ROLE" class="role" :role="row.role as Role" /><span v-else class="role" />
               <span class="dim tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : row.label">{{ row.aggregated ? "aggregate" : row.label }}</span>
               <span class="dim time" :title="row.localeTime">{{ row.localeTime }}</span>
               <span class="acts">
@@ -720,7 +721,7 @@ onMounted(() => {
               <span class="acts"><UiButton icon="refresh" variant="quiet" title="Refresh calibration data" aria-label="Refresh" @click="refresh" /></span>
             </template>
             <template v-for="g in grouped" :key="g.category">
-              <h4>{{ g.title }}</h4>
+              <h4 class="text-subheading">{{ g.title }}</h4>
               <div v-for="e in g.items" :key="entryId(e)" class="entry ui-small">
                 <StateGlyph v-if="e.category === 'triples' && e.key === connectedKey" state="ok" title="Connected rig" />
                 <span class="name" :title="e.key">{{ e.label }}</span>
@@ -762,8 +763,8 @@ onMounted(() => {
 .tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
 /* Every field ends where its row does. */
 .columns .column .field { flex: 1; inline-size: auto; }
-.choices { --w-label: var(--w-slider-min); }
-.overrides { --w-label: var(--w-choice); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
+.choices, .overrides { --w-label: var(--w-label-wide); }
+.overrides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
 /* At the size it opens at, the choices stand in two columns over the TeleCanvas read-outs. */
 @media (700px <= width < 900px) {
   .choices { display: grid; grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr); border-block-end: 1px solid var(--border); }
@@ -778,19 +779,19 @@ onMounted(() => {
 .anaglyph { flex: 1; display: flex; gap: var(--sp-4); }
 .anaglyph .swatch { flex: 1; overflow: hidden; padding: 0; }
 .swatch :deep(.button-label) { flex: 1; display: flex; }
-.swatch :deep(.button-label > span) { flex: 1; line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; }
+.swatch :deep(.button-label > span) { flex: 1; line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: var(--fw-strong); }
 .swatch :deep(.button-label > .bright) { color: var(--bg-chrome); }
 .swatch.selected { outline: 2px solid var(--accent-bright); }
 .triple { flex: 0 1 42ch; }
 .acts { flex: none; display: flex; gap: var(--sp-2); margin-inline-start: auto; }
-.dim { color: var(--text-faint); font-size: var(--fs-label); white-space: nowrap; }
-h4 { margin: var(--sp-4) 0 0; color: var(--text-muted); font-size: var(--fs-label); font-weight: 600; }
+.dim { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+h4 { margin-block-start: var(--sp-4); }
 .entry { display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-control); white-space: nowrap; }
-.entry + .entry { border-block-start: 1px solid var(--tint-2); }
+.entry + .entry { border-block-start: 1px solid var(--border); }
 .name { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .kind { flex: none; inline-size: 9ch; color: var(--text-muted); font-size: var(--fs-label); }
-.kind.intrinsic, .role { color: var(--accent-bright); }
-.role { flex: none; inline-size: 2ch; font-weight: 700; }
+.kind.intrinsic { color: var(--accent-bright); }
+.role { flex: none; inline-size: 2ch; }
 .tag { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .time { flex: none; font-variant-numeric: tabular-nums; }
 .viz-body { display: flex; inline-size: 72ch; max-inline-size: 100%; block-size: 60vh; }

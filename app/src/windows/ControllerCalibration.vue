@@ -98,7 +98,7 @@ function formatValue(value: unknown): string {
 const payloadRows = computed(() => Object.entries(detail.value?.payload ?? {}).map(([k, v]) => [k, formatValue(v)]));
 
 const subject = (s: StoredRecordInfo["subject"]) => (typeof s === "number" ? `#${s}` : s);
-const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "var(--text-dim)";
+const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "var(--text-strong)";
 </script>
 
 <template>
@@ -197,7 +197,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
 }
 .flag {
   font-size: var(--fs-label);
-  font-weight: 400;
+  font-weight: var(--fw-text);
   color: var(--text-faint);
   border: 1px solid var(--border-muted);
   border-radius: var(--sp-12);
@@ -214,7 +214,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   gap: var(--sp-2) var(--sp-6);
   font-size: var(--fs-label);
   .role {
-    font-weight: 700;
+    font-weight: var(--fw-strong);
   }
   .serial {
     font-family: var(--font-mono);
@@ -242,7 +242,7 @@ table.records {
   }
   th {
     color: var(--text-muted);
-    font-weight: 500;
+    font-weight: var(--fw-text);
   }
   tr.record {
     cursor: pointer;
@@ -259,8 +259,8 @@ table.records {
     border: 1.5px solid var(--border-muted);
     box-sizing: border-box;
     &.on {
-      background: var(--text-dim);
-      border-color: var(--text-dim);
+      background: var(--text-strong);
+      border-color: var(--text-strong);
     }
   }
 }

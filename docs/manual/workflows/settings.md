@@ -29,8 +29,8 @@ takes effect — **live**, or read once when an app starts.
 
 | Setting | What it does | When it applies |
 |---|---|---|
-| **Default save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red outline means the path isn't writable. | New sub-app sessions |
-| **Recording compression** | How recordings store their raw camera streams: **None (raw)** writes the full uncompressed sensor data (the default), or **zlib (lossless)** compresses each frame with lossless zlib. zlib recordings play back in the Viewer exactly like raw ones — no format change on your side. | Recordings started after the change (running recordings keep their method) |
+| **Save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red outline means the path isn't writable. | New sub-app sessions |
+| **Compression** | How recordings store their raw camera streams: **None (raw)** writes the full uncompressed sensor data (the default), or **zlib (lossless)** compresses each frame with lossless zlib. zlib recordings play back in the Viewer exactly like raw ones — no format change on your side. | Recordings started after the change (running recordings keep their method) |
 | **TeleCanvas** | How the app casts its projection overlay to an external display — see [TeleCanvas](#telecanvas) below. | Live |
 | **Marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
 | **Center marker** | Size of the center marker, of the others. | Live |
@@ -61,7 +61,7 @@ The two marker fields are the same values the **Extrinsic** and **Drift**
 calibration windows expose on their own sliders. Editing either place updates
 the other while both are open — they share one setting.
 
-> **Recording compression** applies to every app's record button. With **zlib**
+> **Compression** applies to every app's record button. With **zlib**
 > selected, recordings shrink losslessly. Note that lossless zlib may not keep up
 > with full-rate 12-bit capture on all three cameras at once — if it can't, the
 > recorder drops frames rather than stall, and those drops are reported in the

@@ -83,7 +83,7 @@ footer {
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--ui-mono);
-    color: var(--text-dim);
+    color: var(--text-muted);
   }
   .fault { color: var(--danger-text); }
 }
