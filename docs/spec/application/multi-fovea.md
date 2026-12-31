@@ -260,8 +260,8 @@ An object opens when settled, and a host stall brakes and holds.
 ### Camera controls and target gallery
 
 The wide header exposes the camera's available exposure, gain and frame rate
-ranges, in the order and units of a tile's caption (ms, dB); exposures are kept
-in whole µs and edited in steps of 0.1 ms. Manual adjustments temporarily enable frame-rate control or disable
+ranges, in the order and units of a tile's caption (ms, dB); exposures are kept,
+shown and typed to 1 µs, and stepped by 0.1 ms. Manual adjustments temporarily enable frame-rate control or disable
 automatic gain or exposure as needed. On session teardown the app restores
 the original values and modes. Closing the cameras holds up the orchestrator's loop, about 0.3 s with
 synthetic cameras; the mirrors are off before. Recording checkpoints include the camera
