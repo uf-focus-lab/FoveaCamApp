@@ -20,8 +20,8 @@ until asked. It takes no camera lease: it reaches a camera only while the app ho
 
 Exposure is in µs, gain in dB. A value is clamped to the camera's range and takes the camera out of
 auto. `auto` is the camera's own mode: `Once`, `Continuous`, or `Off`, which alone keeps the value the
-camera found. Edits are saved 300 ms after the last one, and at the end of the session. Unify and
-Reset Config drop edits not saved yet. Under trigger sync a saved exposure sets the pulse anew.
+camera found. Edits are saved 300 ms after the last one, and at the end of the session. Unify saves
+pending edits before it copies; Reset Config drops those of its camera. Under trigger sync a saved exposure sets the pulse anew.
 
 ### Both foveas {#sync}
 
@@ -32,7 +32,8 @@ camera's value; a row whose other camera has another one (`differs`) says so wit
 the other value in its tooltip. A value is clamped to the range both cameras have. When auto ends, both
 keep the value that the edited camera found. A row is held while either camera an edit would set is
 held, and both are checked before either is written. If one camera then refuses, the command fails with
-its serial, the other keeps and saves the value, and the menu shows what the cameras have.
+its serial, the other keeps and saves the value, the menu shows what the cameras have, and the glyph's
+tooltip gives the reason.
 The answer's `synced` is null, and there is no toggle, for a camera that is not one of a pair.
 
 A value cannot be claimed by a peer: claims cover the static state of a session.

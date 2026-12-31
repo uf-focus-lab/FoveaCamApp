@@ -6,6 +6,7 @@ import { computed, onScopeDispose, shallowRef } from "vue";
 import { useSession } from "@lib/orchestrator/client";
 import { cameras, type CameraValueKey, type CameraValues } from "@lib/orchestrator/camera-contract";
 import type { AutoMode } from "@lib/camera-config";
+import { errorLine } from "@lib/util/errors";
 import { newestInTurn, useLocalEcho } from "@src/composables/liveInput";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import UiButton from "@src/ui/UiButton.vue";
@@ -20,6 +21,8 @@ const session = useSession(cameras, "cameras");
 
 /** Undefined until the camera has answered. */
 const values = shallowRef<CameraValues | null>();
+/** Why the last edit of a value failed. */
+const refusals = shallowRef<Partial<Record<CameraValueKey, string>>>({});
 let edits = 0;
 async function read() {
   const before = edits, had = !!values.value;
@@ -42,7 +45,9 @@ async function set(key: CameraValueKey, edit: { value?: number; auto?: AutoMode 
   edits++;
   try {
     values.value = await session.call("setCameraValue", { serial: props.serial, key, ...edit });
-  } catch {
+    refusals.value = { ...refusals.value, [key]: undefined };
+  } catch (error) {
+    refusals.value = { ...refusals.value, [key]: errorLine(error) };
     await read(); // reported by the session client; shows what the cameras have
   }
 }
@@ -66,7 +71,7 @@ function row(key: CameraValueKey, label: string, units: string, digits: number, 
     return {
       key, label, now, step, manual,
       difference: now && other && differs(key, now) ? `${other.role === "L" ? "Left" : "Right"}: ${text(other.value)}${
-        (other.auto ?? "Off") === "Off" ? "" : ` (${other.auto === "Once" ? "auto once" : "auto"})`}\nThe next edit sets both` : null,
+        (other.auto ?? "Off") === "Off" ? "" : ` (${other.auto === "Once" ? "auto once" : "auto"})`}${refusals.value[key] ? `\n${refusals.value[key]}` : ""}\nThe next edit sets both` : null,
       at: track.to(value.value), min: now ? track.to(now.min) : 0, max: now ? track.to(now.max) : 1,
       detents: now ? detents?.(now) : undefined,
       title: now?.holder ? `${now.holder} sets it while it runs` : now && !manual ? "Set by the camera" : undefined,
@@ -100,8 +105,8 @@ const governed = computed(() => shown.value.map(({ label }) => label.toLowerCase
         <UiButton :pressed="r.now!.auto === 'Continuous'" :aria-label="`Auto ${r.label.toLowerCase()}`"
           :title="r.now!.auto === 'Continuous' ? 'Auto: press to keep this value' : 'Auto: the camera sets it all the time'" :disabled="!!r.now!.holder"
           @click="set(r.key, { auto: r.now!.auto === 'Continuous' ? 'Off' : 'Continuous' })">Auto</UiButton>
-        <UiButton icon="crosshair" :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder"
-          title="Auto once: the camera sets it now, then leaves it" @click="set(r.key, { auto: 'Once' })" />
+        <UiButton :pressed="r.now!.auto === 'Once'" :aria-label="`Auto ${r.label.toLowerCase()} once`" :disabled="!!r.now!.holder"
+          title="Auto once: the camera sets it now, then leaves it" @click="set(r.key, { auto: 'Once' })">1×</UiButton>
       </span>
       <StateGlyph v-if="r.now!.holder" state="idle" icon="lock" :title="r.title" />
     </span>

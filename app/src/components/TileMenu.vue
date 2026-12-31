@@ -79,11 +79,11 @@ function run(action: { run(): void }) {
 </template>
 
 <style scoped>
-.tile-menu { --w-slider: 100%; inline-size: calc(var(--w-side) - 2 * var(--sp-8)); font-size: var(--fs-body); }
+.tile-menu { inline-size: calc(var(--w-side) - 2 * var(--sp-8)); font-size: var(--fs-body); }
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }
-section + section { margin-block-start: var(--sp-6); padding-block-start: var(--sp-6); border-block-start: 1px solid var(--border-strong); }
+section + section { margin-block-start: var(--sp-4); padding-block-start: var(--sp-4); border-block-start: 1px solid var(--border-strong); }
 .info { gap: 0; }
 strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-title); }
 .tile-menu .action { justify-content: flex-start; }

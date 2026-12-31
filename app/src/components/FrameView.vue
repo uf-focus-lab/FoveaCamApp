@@ -33,6 +33,11 @@ const props = defineProps({
     required: false,
     default: "",
   },
+  /** What the menu calls the tile, where its title says something else. */
+  name: {
+    type: String,
+    default: undefined,
+  },
   footnote: {
     type: String,
     required: false,
@@ -433,7 +438,7 @@ function mouseEdge(point: FramePointer | null) {
       </FrameOverlay>
     </slot>
     <Teleport v-if="menu && info" to="body">
-      <TileMenu :key="`${menu.at.x},${menu.at.y}`" :at="menu.at" :title="title" :info="info" :hints="infoHints" :serial="serial"
+      <TileMenu :key="`${menu.at.x},${menu.at.y}`" :at="menu.at" :title="name ?? title" :info="info" :hints="infoHints" :serial="serial"
         :actions="menuActions" @close="menuClosed(menu)">
         <slot name="menu"></slot>
       </TileMenu>

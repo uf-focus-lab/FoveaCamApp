@@ -31,6 +31,11 @@ const props = defineProps({
     required: false,
     default: null,
   },
+  /** What the menu calls the tile, where its title says something else. */
+  name: {
+    type: String,
+    default: undefined,
+  },
   footnote: {
     type: String,
     required: false,
@@ -163,6 +168,7 @@ if (props.projectable) publishTile(tile, () => projection.value);
     :info="info"
     :info-hints="HINTS"
     :title="title"
+    :name="name"
     :footnote="footnote"
     :theme="theme"
     :invert="invert"

@@ -1272,6 +1272,13 @@ const statusR = computed(() => ringStatus("R"));
   justify-self: center;
 }
 
+// The eye's name comes first; both of these are in the menu.
+.stream :deep(> .title) { container: caption / inline-size; }
+@container caption (width < 300px) {
+  .stream :deep(> .title > :is(.project, .fullscreen)) { display: none; }
+  .stream :deep(> .title > .title-text) { flex-shrink: 0; }
+}
+
 // The ring's read-out, in the title row of its fovea.
 .ring-status {
   min-inline-size: 0;

@@ -33,9 +33,9 @@ export function nextStop(count: number, at: number, key: string): number | null 
 }
 
 /** While on, a press `outside`, with any button, reaches nothing: it steers no mirror, presses no
- *  button and resets no slider. What follows from the press is caught until its button is up. */
+ *  button and resets no slider. What follows from the press is caught until its button is up or the system cancels it. */
 export function swallowPress(page: EventTarget, outside: (event: Event) => boolean): () => void {
-  const FOLLOWS = ["click", "auxclick", "contextmenu"], FIRST = { capture: true };
+  const FOLLOWS = ["click", "auxclick", "contextmenu"], ENDS = ["pointerup", "pointercancel"], FIRST = { capture: true };
   const stop = (event: Event) => {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -45,9 +45,11 @@ export function swallowPress(page: EventTarget, outside: (event: Event) => boole
     event.stopImmediatePropagation(); // its default stays: it closes the menu
     if (event.type !== "pointerdown") return;
     for (const type of FOLLOWS) page.addEventListener(type, stop, FIRST);
-    page.addEventListener("pointerup", () => setTimeout(() => {
-      for (const type of FOLLOWS) page.removeEventListener(type, stop, FIRST);
-    }), { capture: true, once: true });
+    const over = () => {
+      for (const type of ENDS) page.removeEventListener(type, over, FIRST);
+      setTimeout(() => { for (const type of FOLLOWS) page.removeEventListener(type, stop, FIRST); });
+    };
+    for (const type of ENDS) page.addEventListener(type, over, FIRST);
   }
   page.addEventListener("pointerdown", press, FIRST);
   page.addEventListener("mousedown", press, FIRST);

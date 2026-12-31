@@ -58,10 +58,10 @@ describe("the press that closes the menu", () => {
     send(types.slice(3));
     expect(reached.filter((type) => !["pointerup", "mouseup"].includes(type))).toEqual([]);
   });
-  it("lets the next press through", async () => {
+  it.each(["pointerup", "pointercancel"])("lets the next press through after a %s", (end) => {
     vi.useFakeTimers();
     const { reached, stop, send } = page(true);
-    send([...PRESS, "pointerup"]);
+    send([...PRESS, end]);
     stop();
     vi.runAllTimers();
     vi.useRealTimers();
