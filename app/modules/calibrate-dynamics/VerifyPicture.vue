@@ -154,8 +154,8 @@ const ratio = computed(() => { const [h, w] = panels.value.find(v => v.mat)?.mat
   display: grid; justify-content: start; align-content: start; gap: var(--sp-8); }
 .hidden { visibility: hidden; }
 /* A column is never narrower than the one line of its caption, however low the picture. */
-.n1 { grid-template-columns: minmax(0, max(var(--picture), 66ch)); }
-.n2 { grid-template-columns: repeat(2, minmax(0, max(var(--picture), 66ch))); }
+.n1 { grid-template-columns: minmax(0, max(var(--picture), 70ch)); }
+.n2 { grid-template-columns: repeat(2, minmax(0, max(var(--picture), 70ch))); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; gap: var(--sp-6); }
 /* Two lines always: one per axis, filled or not. */
 .changes { margin: 0; display: grid; grid-auto-rows: var(--h-table-row); min-height: calc(2 * var(--h-table-row)); font-variant-numeric: tabular-nums; color: var(--text-strong); }
@@ -175,6 +175,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
 .swatch { inline-size: 18px; block-size: 6px; overflow: visible; }
 .swatch line { stroke-width: 1.5px; }
+figcaption > :not(.readouts) { flex: none; }
 .readouts { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: end; gap: var(--sp-8); font-variant-numeric: tabular-nums; }
 .readouts small { font-size: var(--fs-label); }
 .readouts > :not(.meter) { flex: none; }
@@ -184,7 +185,7 @@ figcaption { display: flex; align-items: center; gap: var(--sp-6); block-size: v
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
 .readouts .before { min-width: 12ch; color: var(--text-muted); }
-.meter { flex: 0 1 var(--w-slider-min); min-inline-size: var(--w-label); height: var(--h-table-row); overflow: visible; }
+.meter { flex: 0 1 var(--w-slider-min); min-inline-size: var(--w-label); margin-inline-start: var(--sp-4); height: var(--h-table-row); overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
