@@ -542,7 +542,7 @@ function applySidecar(load: SidecarLoad): void {
   tileSizes.value = st.tileSizes ? [...st.tileSizes] : [];
   threeD.value = st.threeD; // global mode (sidecar already collapsed old maps)
   split.value = st.split;
-  panelOpen.value = st.panelOpen;
+  panelOpen.value = st.panelOpen && !narrow.matches;
   panelWidth.value = st.panelWidth;
   const migratedVisits = groupedVisits.value && st.tracks.flat().some(c => c === "left" || c === "right")
     && !st.tracks.flat().some(c => c.startsWith("fovea/"));
@@ -826,8 +826,8 @@ const trioSized = computed(() => {
   const [a, b] = tileSizes.value.filter((_, i) => i !== trioLarge.value);
   return Math.abs(a! - b!) < 1e-6 && Math.abs(tileSizes.value[trioLarge.value]! - a!) > 1e-6;
 });
-/** The room of the tiles, and what `tokens.css` gives to a caption with its rules, a gutter and the least picture. */
-const stage = ref({ width: 0, height: 0, gap: 8, caption: 22, least: 160 });
+/** The room of the tiles, and what `tokens.css` gives to a caption, a gutter and the least picture. */
+const stage = ref({ width: 0, height: 0, gap: 8, caption: 20, least: 160 });
 /** Divider set by hand: beside it is, whatever covers most. */
 const trio = computed(() => {
   const large = trioLarge.value;
@@ -1439,7 +1439,7 @@ watch(() => tilesEl.value, (el) => {
   stageRO = null;
   if (!el) return;
   const token = (name: string) => parseFloat(getComputedStyle(el).getPropertyValue(name));
-  const gap = token("--sp-8"), caption = token("--h-caption") + 2, least = token("--w-picture-min");
+  const gap = token("--sp-8"), caption = token("--h-caption"), least = token("--w-picture-min");
   stageRO = new ResizeObserver(([entry]) => { stage.value = { width: entry!.contentRect.width, height: entry!.contentRect.height, gap, caption, least }; });
   stageRO.observe(el);
 });
@@ -1801,6 +1801,11 @@ function onTileDividerUp(e: PointerEvent): void {
 // A right-side inspector of the FOCUSED stream: the popover's static+live stats
 // (reused via stats.ts) PLUS timeline/topology context. Toggle + width persist
 // to the sidecar. When nothing is focused it shows a dim placeholder.
+const narrow = window.matchMedia("(width < 900px)");
+/** A window that gets narrow keeps its pictures: the panel closes, and opens again on request. */
+const closeWhenNarrow = () => { if (narrow.matches) panelOpen.value = false; };
+narrow.addEventListener("change", closeWhenNarrow);
+onUnmounted(() => narrow.removeEventListener("change", closeWhenNarrow));
 function togglePanel(): void {
   panelOpen.value = !panelOpen.value;
   persist();
@@ -2535,7 +2540,6 @@ function onPanelResizeUp(): void {
     background: var(--bg-canvas);
     // Borderless at rest: a faint track-hue outline
     // that RAISES on highlight/focus rather than a loud constant border.
-    border: 1px solid transparent;
     border-radius: var(--radius);
     overflow: hidden;
     outline: none;
@@ -2553,7 +2557,6 @@ function onPanelResizeUp(): void {
     // Placeholder slot (empty/disabled/pair-collapsed track): subdued, no video.
     &.placeholder {
       background: var(--bg-panel-alt);
-      border-style: dashed;
       opacity: 0.8;
     }
 

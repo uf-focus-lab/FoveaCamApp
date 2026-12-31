@@ -1229,6 +1229,8 @@ const statusR = computed(() => ringStatus("R"));
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
   --wide: max(var(--tile), var(--w-slider) + var(--w-slider-min));
+  // Two sliders at their widest, and the link between them.
+  --sliders: calc(var(--w-slider) + var(--w-slider) + var(--h-control) + 2 * var(--sp-2));
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
@@ -1247,7 +1249,7 @@ const statusR = computed(() => ringStatus("R"));
 .workspace-actions {
   display: grid;
   row-gap: var(--sp-4);
-  inline-size: min(var(--wide), 2 * (var(--tile)) - var(--pad));
+  inline-size: min(var(--wide), 2 * (var(--tile)) - var(--pad), var(--sliders));
   justify-self: center;
 }
 

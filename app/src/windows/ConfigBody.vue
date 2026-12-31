@@ -764,7 +764,7 @@ onMounted(() => {
 .tab-content { flex: 1; min-block-size: 0; overflow-y: auto; }
 /* Every field ends where its row does. */
 .columns .column .field { flex: 1; inline-size: auto; }
-.choices, .overrides { --w-label: var(--w-label-wide); }
+.choices, .overrides { --w-label: var(--w-label-wide); --row-max: calc(var(--w-label) + var(--sp-4) + var(--w-slider)); }
 .overrides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--w-label) + var(--w-slider)), 1fr)); gap: var(--sp-2) var(--sp-12); }
 /* At the size it opens at, the choices stand in two columns over the TeleCanvas read-outs. */
 @media (700px <= width < 900px) {
@@ -774,7 +774,7 @@ onMounted(() => {
 }
 /* Below this a column is too narrow for the TeleCanvas read-outs. */
 @media (min-width: 900px) {
-  .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-block-size: 100%; }
+  .columns { display: grid; grid-template-columns: repeat(2, minmax(0, var(--w-table-max))); min-block-size: 100%; }
   .column + .column { border-inline-start: 1px solid var(--border); }
 }
 .anaglyph { flex: 1; display: flex; gap: var(--sp-4); }

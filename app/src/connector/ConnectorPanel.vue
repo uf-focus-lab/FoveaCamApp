@@ -216,11 +216,11 @@ function run(command: string, moves: boolean) {
 </template>
 
 <style scoped>
-.connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
+.connector-panel { max-inline-size: var(--w-table-max); display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
 .url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: var(--fs-label); white-space: nowrap; }
 .url.off > span, .url.off .host-choice { color: var(--text-faint); }
 /* As wide as the longest IPv4 address, so the port and Copy stay in place. */
-.url .host-choice, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + 2 * var(--h-control)); }
+.url .host-choice, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + var(--h-control) + var(--sp-8)); }
 .url .host { padding-inline-start: var(--sp-6); }
 .port { flex: none; inline-size: var(--w-number); margin-inline: var(--sp-2); }
 .hidden { visibility: hidden; }
