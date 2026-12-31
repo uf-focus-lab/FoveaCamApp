@@ -3,7 +3,7 @@ import { computed } from "vue";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import { payloadToMat } from "@lib/orchestrator/client";
 import { isEmpty } from "@lib/util";
-import { ROLE } from "@lib/camera-config";
+import { ROLE, THEME } from "@lib/camera-config";
 import { metaLine } from "../meta-line";
 import FrameView from "@src/components/FrameView.vue";
 
@@ -13,7 +13,7 @@ const props = defineProps<{
   meta?: unknown;
 }>();
 
-const NAMED: Record<string, string> = { left: ROLE.L, center: ROLE.C, right: ROLE.R };
+const EYES: Record<string, "L" | "C" | "R"> = { left: "L", center: "C", right: "R" };
 const image = computed(() =>
   isEmpty(props.image) ? props.image : payloadToMat(props.image),
 );
@@ -26,14 +26,15 @@ const line = computed(() => metaLine(props.meta, isEmpty(props.image) ? null : p
       <!-- FrameView sizes its canvas to its box only when it is given both sizes. -->
       <FrameView
         v-if="!isEmpty(image)"
-        :title="NAMED[name] ?? name"
+        :title="EYES[name] ? ROLE[EYES[name]] : name"
         :mat="image"
+        :theme="EYES[name] && THEME[EYES[name]]"
         flush
         width="100%"
         height="100%"
       />
     </div>
-    <span class="line" :title="meta ? JSON.stringify(meta, null, 2) : undefined">{{ line }}</span>
+    <span class="line" >{{ line }}</span>
   </div>
 </template>
 

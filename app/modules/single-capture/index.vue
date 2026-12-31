@@ -32,7 +32,7 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 <template>
   <NoCameras v-if="!telemetry.cameras.length" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else class="content">
-    <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" />
+    <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" :values="false" />
     <section class="camera ui-controls native-controls" aria-label="Camera">
       <span class="caption">Camera</span>
       <UiSelect v-model="state.serial" class="chosen" label="Camera" :title="cameras.find(({ value }) => value === state.serial)?.label" :options="cameras" />
@@ -60,6 +60,13 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 .chosen { flex: 0 1 var(--w-slider); min-inline-size: var(--w-slider-min); }
 .values { flex: 100 1 58ch; min-inline-size: 0; display: flex; gap: var(--sp-8); }
 .values > :deep(.value-row) { flex: 1 1 0; min-inline-size: 0; }
+/* A slider keeps its least width: under a narrow picture the values take a row of their own. */
+@media (width < 900px) and (max-aspect-ratio: 3/2) {
+  .content { --beneath: calc(2 * var(--h-control) + var(--sp-2) + var(--sp-4)); }
+  .camera { flex-wrap: wrap; row-gap: var(--sp-2); }
+  .chosen { flex-grow: 1; max-inline-size: none; }
+  .values { flex-basis: 100%; }
+}
 @media (min-aspect-ratio: 3/2) {
   .content { --beneath: 0px; --side: calc(var(--w-slider) + var(--sp-8)); grid-template-columns: max-content minmax(0, 1fr); }
   .camera, .values { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
