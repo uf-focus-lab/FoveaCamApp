@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, shallowRef, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
 import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
-import { arrowHint, arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, typedArrow, typedArrowHint, type SliderEntry } from "./slider-step";
+import { arrowHint, arrowSlider, cursorMeets, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits, typedArrow, typedArrowHint, type SliderEntry } from "./slider-step";
 
 defineOptions({ inheritAttrs: false });
 
@@ -149,7 +149,7 @@ const editHint = computed(() => !canEdit.value ? undefined
 const trackWidth = ref(0);
 watch(element, (track, _, onCleanup) => {
   if (!track) return;
-  const observer = new ResizeObserver(() => { trackWidth.value = track.getBoundingClientRect().width; });
+  const observer = new ResizeObserver(() => { trackWidth.value = track.getBoundingClientRect().width; readTexts(); });
   observer.observe(track);
   onCleanup(() => observer.disconnect());
 }, { flush: "post" });
@@ -159,6 +159,24 @@ function ratioOf(value: number) {
   if (r === l) return 0.5;
   return (value - l) / (r - l);
 }
+
+/** Where the label and the value stand in the track: the glyphs, not the lanes they fill. */
+const texts = shallowRef<[number, number][]>([]);
+const intent = useTemplateRef<HTMLElement>("intent");
+function readTexts() {
+  const track = element.value?.getBoundingClientRect();
+  if (!track?.width || !intent.value) return;
+  const now = Array.from(intent.value.children).filter((child) => !child.matches(".track-marks, .infill, .cursor-line")).map((child): [number, number] => {
+    const range = document.createRange(), lane = child.getBoundingClientRect();
+    range.selectNodeContents(child);
+    const text = range.getBoundingClientRect();
+    return [Math.max(text.left, lane.left) - track.left, Math.min(text.right, lane.right) - track.left];
+  });
+  if (String(now) !== String(texts.value)) texts.value = now;
+}
+onMounted(readTexts);
+onUpdated(readTexts);
+const notched = computed(() => cursorMeets(ratioOf(props.modelValue), trackWidth.value, texts.value));
 
 const cursorStyle = computed(() => {
   return {
@@ -388,7 +406,7 @@ function handleKeydown(e: KeyboardEvent) {
       @keydown="handleKeydown"
       @blur="blur"
     >
-      <div class="intent">
+      <div ref="intent" class="intent">
         <slot>
           <span v-if="label !== undefined || entry" class="label">{{ label }}</span>
           <span v-if="label !== undefined || entry" class="readout" :class="{ 'edit-target': canEdit }"
@@ -412,7 +430,7 @@ function handleKeydown(e: KeyboardEvent) {
           ></div>
         </div>
         <div class="infill" :style="infillStyle"></div>
-        <div class="cursor-line" :style="cursorStyle"></div>
+        <div class="cursor-line" :class="{ notched }" :style="cursorStyle"></div>
       </div>
       <div class="cursor" :style="cursorStyle"></div>
     </div>
@@ -534,6 +552,12 @@ function handleKeydown(e: KeyboardEvent) {
   // Whole at every value, and inside both ends.
   .infill { z-index: 2; }
   .cursor-line { background: currentColor; }
+  // Among glyphs a whole line reads as one of them.
+  .cursor-line.notched {
+    background:
+      linear-gradient(currentColor, currentColor) top / 100% 4px no-repeat,
+      linear-gradient(currentColor, currentColor) bottom / 100% 4px no-repeat;
+  }
   .cursor-line,
   .cursor {
     inset-inline-start: clamp(0px, round(calc(var(--at) - 1px), 1px), 100% - 2px);

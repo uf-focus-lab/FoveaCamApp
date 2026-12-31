@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { arrowHint, parseSliderEntry, readoutWidth, stepDigits, typedArrow, typedArrowHint } from "@src/ui/slider-step";
+import { arrowHint, cursorMeets, parseSliderEntry, readoutWidth, stepDigits, typedArrow, typedArrowHint } from "@src/ui/slider-step";
+
+describe("the cursor among the texts", () => {
+  // A 200 px track with "Gain" at its left and "3.0 dB" at its right.
+  const texts = [[6, 32], [158, 194]] as const, at = (px: number) => cursorMeets(px / 200, 200, texts);
+
+  it("meets a text that its line touches", () => {
+    for (const px of [6, 20, 32, 158, 170, 194]) expect(at(px)).toBe(true);
+  });
+
+  it("is a whole line at the ends and between the texts", () => {
+    for (const px of [0, 2, 40, 100, 150, 200]) expect(at(px)).toBe(false);
+  });
+
+  it("knows no text in an empty lane", () => {
+    expect(cursorMeets(0.5, 200, [[100, 100], [120, 90]])).toBe(false);
+  });
+});
 
 describe("editable slider entry", () => {
   it("parses, rounds to the readout and clamps to the bounds", () => {

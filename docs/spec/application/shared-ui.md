@@ -49,7 +49,7 @@ A few fixed choices stand side by side in `UiSegmented`; a longer or open list g
 
 Set `tickMarks` to `major` for major marks or `both` for major and minor marks. The default is `none`. On dense grids, marks use a spacing that is an integer multiple of the configured step. Major and minor ticks share a length and differ in intensity. The fill inverts both inside the rounded track. Detents remain independently configurable snap targets.
 
-Clicking the area immediately above or below the track focuses the slider without changing the value. Keyboard focus adds an outline against the existing track edge. Small cursor markers fit in the shared space between stacked tracks. [WAI-ARIA slider pattern](https://www.w3.org/WAI/ARIA/apg/patterns/slider/) · [WCAG focus-visible technique](https://www.w3.org/WAI/WCAG22/Techniques/css/C45.html)
+Clicking the area immediately above or below the track focuses the slider without changing the value. Keyboard focus adds an outline against the existing track edge. Small cursor markers fit in the shared space between stacked tracks. The cursor's line spans the track; where it would meet the glyphs of the label or the value it is two notches of 4 px, at the top and the bottom. [WAI-ARIA slider pattern](https://www.w3.org/WAI/ARIA/apg/patterns/slider/) · [WCAG focus-visible technique](https://www.w3.org/WAI/WCAG22/Techniques/css/C45.html)
 
 ## Continuous input {#continuous-input}
 

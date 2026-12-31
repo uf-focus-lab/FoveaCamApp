@@ -70,6 +70,14 @@ export function stepDigits(step: number): number {
   return decimals(clean(Math.abs(step)));
 }
 
+/** The room that a glyph keeps from the cursor's line. */
+const GLYPH_GAP = 2;
+/** Whether the cursor's line, 2 px wide, meets a text of the slider and is drawn as two notches; `texts` are spans of the track in px. */
+export function cursorMeets(ratio: number, width: number, texts: readonly (readonly [left: number, right: number])[]): boolean {
+  const left = Math.max(0, Math.min(Math.round(ratio * width - 1), width - 2));
+  return texts.some(([from, to]) => to > from && left < to + GLYPH_GAP && left + 2 > from - GLYPH_GAP);
+}
+
 /** Typed entry → model value on the readout's precision, inside the bounds. Null when unparsable. */
 export function parseSliderEntry(text: string, min: number, max: number, digits: number, bounded = true): number | null {
   const value = parseDecimal(text);
