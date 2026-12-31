@@ -7,7 +7,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
 import { AIM_STABLE_FRAMES, type AimPicture, type AimRoom, type AimView, type FrameEdge, type Pt, type View } from "./procedure";
 import { AIM_REJECTION, AIM_SEARCH, AIM_SITUATION, needText, needVolts } from "./step-causes";
-import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
+import { EYE_COLOR, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: AimPicture | null; eyes: readonly LiveEye[]; auto: boolean;
@@ -57,7 +57,7 @@ const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [Liv
   }));
 const needsLine = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.text} V`).join(" · ") +
   (needs.value.some(n => n.over) ? ` · limit ±${props.picture?.limitV} V` : ""));
-const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean; span: string }) => `${EYE_NAME[n.eye]}: ${n.span} V for the pose its aim uses` +
+const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean; span: string }) => `${ROLE[n.eye]}: ${n.span} V for the pose its aim uses` +
   (n.known ? "" : " · span over the searched distances: the LED's distance is unknown until an eye aims") +
   (n.over ? ` · past the ±${props.picture?.limitV} V aim limit` : "");
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
@@ -169,7 +169,7 @@ const ratio = computed(() => { const [h, w] = views.value.find(v => v.mat)?.mat?
       <FrameView class="frame" :mat="v.mat" :fullscreen="false" :info="false" :theme="EYE_COLOR[v.id]">
         <g v-if="v.view && v.center" class="overlay" :transform="`scale(${v.view.scale})`">
           <g v-for="r in v.reach" :key="r.eye" :class="['reach', r.eye, { small: r.small }]" :style="{ stroke: EYE_COLOR[r.eye], fill: EYE_COLOR[r.eye] }">
-            <title>What the {{ EYE_NAME[r.eye] }} mirror reaches under the ±{{ picture?.limitV }} V aim limit{{ r.small ? ' · a region smaller than the ring' : '' }}</title>
+            <title>What the {{ ROLE[r.eye] }} mirror reaches under the ±{{ picture?.limitV }} V aim limit{{ r.small ? ' · a region smaller than the ring' : '' }}</title>
             <path :d="r.path" />
             <text :x="r.label.x" :y="r.label.y" :font-size="r.label.size" :text-anchor="r.label.anchor">{{ r.eye }} ±{{ picture?.limitV }} V</text>
           </g>

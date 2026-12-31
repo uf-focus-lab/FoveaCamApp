@@ -430,6 +430,8 @@ function exportDraft() {
 .message { flex: 1 1 0; min-inline-size: 0; margin: 0; display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
+/* No room beside the bar's controls: a fault takes a line of its own, whole. */
+@media (max-width: 1280px) { .message.error { order: 1; flex: 1 0 100%; block-size: auto; min-block-size: var(--h-row); white-space: normal; } }
 .primary { min-width: var(--w-select); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .again { min-inline-size: var(--w-label); }
