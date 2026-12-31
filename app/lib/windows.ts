@@ -135,6 +135,7 @@ export const APP_REGISTRY = {
     title: "Extrinsic",
     session: "calibrate-extrinsic",
     group: "calibration",
+    smallest: { minWidth: 800, minHeight: 620 },
   },
   "calibrate-distortion": {
     title: "Distortion",
@@ -145,6 +146,7 @@ export const APP_REGISTRY = {
     title: "Drift",
     session: "calibrate-drift",
     group: "calibration",
+    smallest: { minWidth: 800, minHeight: 620 },
   },
   "calibrate-rig": {
     title: "Whole Rig",

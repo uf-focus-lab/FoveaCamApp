@@ -112,14 +112,12 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         </div>
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
-        <div class="lower">
-          <SelfCalibrateStrip :session="session" />
-          <MarkerSliders>
-            <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
-              :min="0.05" :max="1" :neutral="0.5" :step="0.05"
-              title="Fraction of the angular marker offset removed per detection" />
-          </MarkerSliders>
-        </div>
+                <SelfCalibrateStrip :session="session" />
+        <MarkerSliders>
+          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
+            :min="0.05" :max="1" :neutral="0.5" :step="0.05"
+            title="Fraction of the angular marker offset removed per detection" />
+        </MarkerSliders>
       </template>
     </template>
   </TripleStage>
@@ -133,14 +131,6 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 
 <style scoped>
 .stage { --under: calc(3 * var(--h-control) + 3 * var(--sp-2)); }
-/* In a low window it scrolls: the picture over it keeps the width of its column. */
-.lower {
-  --picture: calc((100vw - 4 * var(--sp-8)) / 3 * .75);
-  --above: calc(2 * var(--h-caption) + var(--h-control) + var(--under) + 2 * var(--sp-8));
-  max-block-size: max(12 * var(--h-table-row), var(--page-height) - var(--picture) - var(--above));
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
 .pad { align-self: center; inline-size: max(var(--w-picture-min), var(--pad)); }
 .actions { display: grid; position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: var(--sp-4); }
 .pending { position: absolute; inset: 0 var(--sp-4) 0 auto; }
