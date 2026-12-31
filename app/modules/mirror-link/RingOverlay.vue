@@ -45,7 +45,7 @@ defineProps<{ view: RingViewGeometry; color: string }>();
         :y1="t.y1"
         :x2="t.x2"
         :y2="t.y2"
-        stroke="var(--text-dim)"
+        stroke="var(--text-strong)"
         :stroke-width="view.stroke"
         :opacity="t.long ? 0.9 : 0.5"
       />

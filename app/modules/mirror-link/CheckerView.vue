@@ -277,7 +277,7 @@ onUnmounted(() => {
     color: var(--text-muted);
     font-size: var(--fs-label);
   }
-  h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-title); font-weight: 600; }
+  h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-title); font-weight: var(--fw-strong); }
 }
 .inspection-status { margin: 0; padding: var(--sp-12); color: var(--text-muted); text-align: center; }
 .save-status {

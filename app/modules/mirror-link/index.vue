@@ -437,7 +437,7 @@ const gainRows = (side: Eye) => (["preview", state.scan_profiles[side].scan_mode
   const { min, max } = gainRange(side), disabled = gainDisabled(side, mode), model = gains[side][mode];
   const name = mode === "preview" ? "Preview Gain" : "Scan Gain";
   return {
-    mode, name, readout: disabled ? "—" : model.value.toFixed(1) + " dB",
+    mode, name, readout: disabled ? "—" : model.value.toFixed(1), unit: disabled ? "" : " dB",
     slider: {
       modelValue: model.value, "onUpdate:modelValue": (value: number) => { model.value = value; },
       "aria-label": `${side} ${name}`, tickMarks: "both" as const, min, max, step: 0.1, disabled,
@@ -839,7 +839,7 @@ const statusR = computed(() => ringStatus("R"));
           <template #menu>
             <RangeSlider v-for="gain in gainRows('L')" :key="gain.mode" v-bind="gain.slider">
               <span>{{ gain.name }}</span>
-              <span>{{ gain.readout }}</span>
+              <span>{{ gain.readout }}<span class="text-unit">{{ gain.unit }}</span></span>
             </RangeSlider>
           </template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
@@ -954,7 +954,7 @@ const statusR = computed(() => ringStatus("R"));
           <template #menu>
             <RangeSlider v-for="gain in gainRows('R')" :key="gain.mode" v-bind="gain.slider">
               <span>{{ gain.name }}</span>
-              <span>{{ gain.readout }}</span>
+              <span>{{ gain.readout }}<span class="text-unit">{{ gain.unit }}</span></span>
             </RangeSlider>
           </template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
@@ -1001,7 +1001,7 @@ const statusR = computed(() => ringStatus("R"));
              hardware exposure override. -->
         <div class="scan-row ui-controls native-controls">
           <span class="action-hint" :title="scanHint">
-            <UiButton class="scan-button" :variant="stoppable ? 'default' : 'primary'" :pressed="stoppable"
+            <UiButton class="scan-button" :variant="stoppable ? 'running' : 'primary'"
               :disabled="!telemetry.ready || verging || !!outputOff && !stoppable" :pending="scanCall === 'stopScan'" :icon="stoppable ? 'stop' : 'play'"
               :title="scanHint" @click="toggleScan">
               {{ stoppable ? "Stop Scan" : "Start Scan" }}
@@ -1042,10 +1042,10 @@ const statusR = computed(() => ringStatus("R"));
         </div>
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
           <div v-for="side in eyes" :key="side" class="display-eye" :aria-label="`${side} gain and display`">
-            <h4>{{ side === "L" ? "Left" : "Right" }}</h4>
+            <h4 class="text-subheading">{{ side === "L" ? "Left" : "Right" }}</h4>
             <RangeSlider v-for="gain in gainRows(side)" :key="gain.mode" class="gain-slider" v-bind="gain.slider">
               <span>{{ gain.name }}</span>
-              <span>{{ gain.readout }}</span>
+              <span>{{ gain.readout }}<span class="text-unit">{{ gain.unit }}</span></span>
             </RangeSlider>
             <div class="display-toggles">
               <UiRow inline label="Invert" :title="waiting ?? `${side} invert brightness`">
@@ -1233,7 +1233,7 @@ const statusR = computed(() => ringStatus("R"));
             <span>Verge Distance</span>
             <span>
               <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
-              <span class="dof-value">{{ distance !== Infinity ? `${(distance / 1000).toFixed(4)}m` : "∞" }}</span>
+              <span class="dof-value">{{ distance !== Infinity ? `${(distance / 1000).toFixed(4)} m` : "∞" }}</span>
             </span>
           </RangeSlider>
           <RangeSlider
@@ -1265,7 +1265,7 @@ const statusR = computed(() => ringStatus("R"));
           :step="0.1"
         >
           <span>Timeout</span>
-          <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
+          <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} <span class="text-unit">s</span></span>
         </RangeSlider>
       </UiPanel>
       <UiPanel class="gains" title="Gains" hint="How fast each quantity closes its error">
@@ -1310,17 +1310,16 @@ const statusR = computed(() => ringStatus("R"));
   // The actions over two status lines; the name of an eye, its two gains and its toggles; the four rows of its scan.
   --controls: calc(3 * var(--h-table-row) + 8 * var(--h-control) + 6 * var(--sp-2) + 2 * var(--sp-4) + var(--sp-8));
   --beside: calc(2 * var(--sp-8) + var(--h-caption) + var(--sp-4));
-  --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3));
+  --tile: max(var(--w-picture-min), round(down, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls)) * 4 / 3), var(--sp-4)));
   // The scans and decoders under the controls give way with the picture, whose width sets theirs.
   &.full {
     --under: calc(8 * var(--h-table-row) + var(--sp-12) + var(--sp-4));
-    --tile: max(var(--w-picture-min), min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94));
+    --tile: max(var(--w-picture-min), round(down, min((100vw - 4 * var(--sp-8)) / 3, (var(--free) - var(--beside) - var(--controls) - var(--under)) / .94), var(--sp-4)));
   }
   // The pads leave two sliders room between them.
   --pad: min(var(--tile), 2 * (var(--tile) - var(--w-slider-min)) - var(--h-control) - 2 * var(--sp-2), max(var(--controls), var(--free) - var(--beside) - var(--tile) * 3 / 4));
   // The actions are wider than a small picture: they reach under its neighbours as far as the pads leave room.
   --wide: max(var(--tile), var(--w-slider) + var(--w-slider-min));
-  --gutter: max(var(--sp-8), min((var(--wide) + var(--pad) + 2 * var(--sp-8) - 2 * var(--tile)) / 2, (100vw - 2 * var(--sp-8) - 3 * var(--tile)) / 2));
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
@@ -1337,7 +1336,7 @@ const statusR = computed(() => ringStatus("R"));
   grid-template-columns: repeat(3, var(--tile));
   justify-content: center;
   align-items: start;
-  column-gap: var(--gutter);
+  column-gap: var(--sp-8);
 }
 .view { min-inline-size: 0; }
 .stream { inline-size: 100%; aspect-ratio: 4 / 3; isolation: isolate; }
@@ -1345,7 +1344,7 @@ const statusR = computed(() => ringStatus("R"));
 .workspace-actions {
   display: grid;
   row-gap: var(--sp-4);
-  inline-size: min(var(--wide), 2 * (var(--tile) + var(--gutter) - var(--sp-8)) - var(--pad));
+  inline-size: min(var(--wide), 2 * (var(--tile)) - var(--pad));
   justify-self: center;
 }
 
@@ -1366,7 +1365,7 @@ const statusR = computed(() => ringStatus("R"));
   white-space: nowrap;
   color: var(--text-muted);
   font: var(--fs-label)/var(--h-caption) var(--font-mono);
-  &.ok { color: var(--text-bright); }
+  &.ok { color: var(--text); }
   &.warn { color: var(--warn); }
 }
 
@@ -1390,9 +1389,8 @@ const statusR = computed(() => ringStatus("R"));
     line-height: var(--h-table-row);
     display: flex;
     gap: var(--sp-4);
-    // First, where no change of the text moves it.
-    > .state-glyph { order: -1; }
-    > .repeating { order: 1; margin-inline-start: auto; }
+    // The words take the width, so that no change of theirs moves the mark.
+    > :is(.status-text, .flight) { flex: 1; }
     .hidden { visibility: hidden; }
   }
   // Two lines, then a second column; the failure title belongs to its camera alone.
@@ -1461,7 +1459,7 @@ const statusR = computed(() => ringStatus("R"));
   min-width: 0;
   color: var(--text-muted);
   &.ok {
-    color: var(--text-bright);
+    color: var(--text);
   }
   &.dim {
     opacity: 0.65;
@@ -1482,8 +1480,8 @@ const statusR = computed(() => ringStatus("R"));
 .dof-value { display: inline-block; min-inline-size: 11ch; text-align: end; font-variant-numeric: tabular-nums; }
 
 // Gains and display of the eyes, side by side, and the button that links them on the line between.
-.display-eye { --w-label: var(--w-choice); display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
-h4 { margin: 0; color: var(--text-muted); font: var(--fs-label)/var(--h-table-row) var(--font-mono); }
+.display-eye { --w-label: var(--w-label-wide); display: grid; align-content: start; row-gap: var(--sp-2); min-inline-size: 0; }
+h4 { line-height: var(--h-table-row); }
 .display-toggles { display: flex; justify-content: space-between; gap: var(--sp-2); > * { flex: none; } }
 .scan-controls { margin-block-start: var(--sp-4); }
 :is(.display-eye, .scan-eye, .room-eye):first-child { grid-column: 1; }

@@ -2,9 +2,9 @@
 <!-- An eye's scan in the drawer: its phases and timing, and beside them what is flown. It is as high
      as the drawer gives it. -->
 <script setup lang="ts">
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import type { LockFeedback } from './optical-lock';
 import { computed } from 'vue';
-import { ROLE, THEME } from '@lib/camera-config';
 import type { ScanProfile, ScanRefusal, ScanScopeTelemetry, ScanTelemetry } from './contract';
 import { refusedFor } from './scan-controls';
 import ScanDial from './ScanDial.vue';
@@ -33,7 +33,7 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
 </script>
 <template>
   <div class="scan-pattern" :class="{ zigzag, compact }">
-    <b v-if="eye" class="eye" :style="{ color: THEME[eye] }" :title="ROLE[eye]">{{ eye }}</b>
+    <UiCameraMark v-if="eye" class="eye" :role="eye" />
     <ZigzagControls v-if="zigzag" class="settings" :compact="compact" :locked="locked" :feedback="feedback" @lock="emit('lock', $event)" :state="state" :max-hz="maxHz" :timed="timed"
       :refused="refused" @patch="emit('patch', $event)" />
     <div v-else class="settings dials">
@@ -54,7 +54,7 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
   min-block-size: 0;
 }
 .outcome { grid-column: 2; }
-.eye { font: 600 var(--fs-label)/var(--h-control) var(--font-mono); }
+.eye { font: var(--fw-strong) var(--fs-label)/var(--h-control) var(--font-mono); }
 .dials { display: flex; gap: var(--sp-4); }
 /* Its settings fill the height: the plot stands beside them. */
 .zigzag {

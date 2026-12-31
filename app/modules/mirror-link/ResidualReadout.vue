@@ -21,7 +21,7 @@ b { display:inline-block; font-weight:inherit; color:var(--text); }
 .ringing { width:10ch; }
 .reach { width:4ch; }
 .loose b { color:var(--warn); }
-.strong b { font-weight:700; }
+.strong b { font-weight: var(--fw-strong); }
 .settling b { color:inherit; }
 .hidden { visibility:hidden; }
 </style>

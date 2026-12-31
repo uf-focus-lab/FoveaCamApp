@@ -77,7 +77,7 @@ function setRows(rows: number) {
       <RangeSlider v-model="frequency" tick-marks="both" v-bind="refused('scan_hz', frequencyHint)" :aria-label="ring ? 'Orbit frequency' : 'Scan frequency'" :aria-valuetext="`${frequency.toFixed(SCAN_HZ_DIGITS)} hertz`"
         :min="frequencyRange.min" :max="frequencyRange.max" :neutral="frequencyReset" :detents="frequencyDetents"
         :step="0.1" :max-fraction-digits="SCAN_HZ_DIGITS">
-        <span>Freq</span><span class="frequency-value">{{ frequency.toFixed(SCAN_HZ_DIGITS) }} Hz</span>
+        <span>Freq</span><span class="frequency-value">{{ frequency.toFixed(SCAN_HZ_DIGITS) }} <span class="text-unit">Hz</span></span>
       </RangeSlider>
       <RangeSlider :model-value="state.scan_amp" tick-marks="both" aria-label="Scan amplitude" v-bind="refused('scan_amp', 'Half the total scan span in degrees. Right-click restores the calibrated default.')"
         :min="SCAN_AMP_RANGE.min" :max="amplitudeMax ?? SCAN_AMP_RANGE.max" :neutral="amplitudeDefault ?? .5" :step=".01"
