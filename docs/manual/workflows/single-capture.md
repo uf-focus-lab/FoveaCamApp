@@ -6,9 +6,10 @@ Single Capture is the simplest app: pick one connected camera and watch its live
 
 ## What you see
 
-Open **Single Capture** from the Welcome launcher (Applications) or the **Apps** menu. The window shows one large live frame — titled **Camera View** — above a single control:
+Open **Single Capture** from the Welcome launcher (Applications) or the **Apps** menu. The window shows one large live frame — titled **Camera View** — with its controls beside it, or under it in a narrow window:
 
-- A **Camera** dropdown. It starts on **Select a Camera** and lists every connected camera as `vendor model (serial)`.
+- A **Camera** dropdown. It starts on **Select a Camera** and lists every connected camera as `serial · vendor model`.
+- **Exposure** and **Gain** of the chosen camera, as in the menu of its picture.
 
 Until you pick a camera the frame stays blank.
 
