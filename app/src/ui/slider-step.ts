@@ -106,3 +106,7 @@ export function typedArrowHint(step: number, digits: number): string {
 export type SliderEntry = { readout: string; value: number; units: string; commit: (value: number) => void;
   /** The value has the units of the track, so arrow keys step it, also while typing. */ trackUnits?: boolean;
   /** Why a typed value is not taken: the editor stays open and marked. */ refuse?: (value: number) => string | undefined };
+
+/** Whether the cursor, 2 px wide at `x`, would touch a text: `texts` are their left and right ends. */
+export const cursorMeets = (x: number, texts: readonly (readonly [number, number])[], clear = 2): boolean =>
+  texts.some(([left, right]) => x + 1 + clear > left && x - 1 - clear < right);

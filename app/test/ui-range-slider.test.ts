@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrowHint, parseSliderEntry, readoutWidth, stepDigits, typedArrow, typedArrowHint } from "@src/ui/slider-step";
+import { arrowHint, cursorMeets, parseSliderEntry, readoutWidth, stepDigits, typedArrow, typedArrowHint } from "@src/ui/slider-step";
 
 describe("editable slider entry", () => {
   it("parses, rounds to the readout and clamps to the bounds", () => {
@@ -46,4 +46,12 @@ describe("editable slider entry", () => {
     expect(stepDigits(0.02)).toBe(2);
     expect(stepDigits(0.1 * 3)).toBe(1);
   });
+});
+
+it("keeps the cursor off the label and the value, and whole beside them", () => {
+  const texts: [number, number][] = [[6, 40], [130, 160]];
+  const meets = (x: number) => cursorMeets(x, texts);
+  expect([1, 5, 40, 42].map(meets)).toEqual([false, true, true, true]);
+  expect([43, 100, 126].map(meets)).toEqual([false, false, false]);
+  expect([129, 145, 162, 166].map(meets)).toEqual([true, true, true, false]);
 });
