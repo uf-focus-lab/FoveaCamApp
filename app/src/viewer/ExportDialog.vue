@@ -151,10 +151,10 @@ async function confirm(): Promise<void> {
         <UiRow label="Transparency" :title="alphaEnabled ? 'Out-of-bounds regions transparent' : alphaReason">
           <UiToggle :model-value="effectiveAlpha" label="Transparency" :title="alphaEnabled ? 'Out-of-bounds regions transparent' : alphaReason" :disabled="!alphaEnabled" @update:model-value="alpha = $event" />
         </UiRow>
-        <UiRow label="Parallel exports" title="Run multiple exports at once instead of one after another · applies to all exports">
-          <UiToggle :model-value="parallel" label="Parallel exports" @update:model-value="emit('set-parallel', $event)" />
+        <UiRow label="Parallel exports" title="Several exports at once · applies to all">
+          <UiToggle :model-value="parallel" label="Parallel exports" title="Several exports at once · applies to all" @update:model-value="emit('set-parallel', $event)" />
         </UiRow>
-        <UiRow label="Output" :title="outName"><template #value>{{ outName }}</template></UiRow>
+        <UiRow label="Output"><template #value>{{ outName }}</template></UiRow>
       </div>
       <template #actions>
         <UiButton @click="emit('close')">Cancel</UiButton>
@@ -165,7 +165,7 @@ async function confirm(): Promise<void> {
 </template>
 
 <style scoped>
-.fields { display: flex; flex-direction: column; gap: var(--sp-2); inline-size: calc(var(--w-slider) + var(--w-slider-min)); }
+.fields { --w-label: var(--w-label-wide); display: flex; flex-direction: column; gap: var(--sp-2); inline-size: calc(var(--w-slider) + var(--w-slider-min) + var(--sp-12)); }
 div.fields .wide { inline-size: 100%; }
 div.fields .fps { flex: none; inline-size: var(--w-number); }
 .missing { color: var(--text-strong); }

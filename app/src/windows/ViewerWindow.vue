@@ -806,12 +806,12 @@ const effectiveTileSizes = computed(() =>
 function tileFlex(si: number): string {
   return `${effectiveTileSizes.value[si] ?? equalFractions(orderedSlots.value.length)[si] ?? 1} 1 0`;
 }
-/** Three pictures: the master as high as the panel, the others over each other beside it. */
+/** Three places, with a picture or without: a 3D pair or the master as high as the panel, the others over each other beside it. */
 const trioLarge = computed(() => {
   const slots = orderedSlots.value;
-  if (groupedVisits.value || slots.length !== 3 || slots.some(slot => slot.kind !== "tile")) return -1;
-  const at = slots.findIndex(slot => slot.kind === "tile" && slot.tile.channels.some(isMasterChannel));
-  return Math.max(0, at);
+  if (groupedVisits.value || slots.length !== 3) return -1;
+  const pair = slots.findIndex(slot => slot.kind === "tile" && slot.tile.kind === "pair");
+  return pair >= 0 ? pair : Math.max(0, slots.findIndex(slot => tracks.value[slot.track]?.some(isMasterChannel)));
 });
 /** Where the large picture stands: right when it is the last in the order. */
 const trioRight = computed(() => trioLarge.value === 2);
@@ -824,9 +824,9 @@ const trioSized = computed(() => {
 const trioStyle = computed(() => {
   const large = trioLarge.value;
   if (large < 0) return undefined;
-  const slot = orderedSlots.value[large]!;
+  const ratios = orderedSlots.value.map(slotRatio);
   // Its width follows from the height until a divider was dragged.
-  return { "--ratio": slot.kind === "tile" ? tileRatio(slot.tile) : 4 / 3,
+  return { "--ratio": ratios[large], "--side-ratio": Math.max(...ratios.filter((_, i) => i !== large)),
     ...(trioSized.value ? { "--large": tileSizes.value[large] } : {}) };
 });
 function trioArea(si: number): Record<string, string> {
@@ -926,6 +926,13 @@ function tileRatio(tile: Tile): number {
   if (!picture) return 4 / 3;
   const [height, width] = picture.mat.shape, beside = picture.stages.mix?.mode === "beside";
   return width! * (beside ? 2 : 1) / height!;
+}
+/** A place without a picture keeps the shape of its stream's. */
+function slotRatio(slot: TileSlot): number {
+  if (slot.kind === "tile") return tileRatio(slot.tile);
+  const info = channelInfoByName.value.get(tracks.value[slot.track]?.[0] ?? "");
+  const { width, height } = info ? assembleStaticStats(info) : { width: 0, height: 0 };
+  return width && height ? width / height : 4 / 3;
 }
 function tileKey(tile: Tile): string {
   return tile.kind === "single" ? tile.channel : `pair:${tile.pair.base}`;
@@ -1874,7 +1881,7 @@ function onPanelResizeUp(): void {
         <section class="preview" :class="{ measured: trioLarge >= 0 }">
           <header class="preview-head">
             <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
-            <span v-if="!master.designated" class="hint" title="No wide/center stream designated by the recorder — master is the first frame channel">
+            <span v-if="!master.designated" class="hint" title="The recording names no wide stream · the first one is the master">
               no wide designation
             </span>
             <div class="head-controls">
@@ -1925,7 +1932,7 @@ function onPanelResizeUp(): void {
               }"
               :style="{ flex: tileFlex(si), ...trioArea(si), '--track-color': slotColor(slot) }"
               tabindex="0"
-              title="Click to focus · drag the header to reorder · right-click for stream stats"
+              title="Click: focus · right-click: stats"
               @pointerenter="setHover(slot.tile.channels)"
               @pointerleave="clearHover"
               @focus="focusTile(slot.tile)"
@@ -2030,14 +2037,14 @@ function onPanelResizeUp(): void {
               v-else
               :ref="(el) => registerTileEl(el as Element | null, si)"
               class="tile placeholder"
-              :style="{ flex: tileFlex(si), '--track-color': slotColor(slot) }"
+              :style="{ flex: tileFlex(si), ...trioArea(si), '--track-color': slotColor(slot) }"
             >
               <div class="tile-head" :style="{ '--track-color': slotColor(slot) }">
                 <span class="chip" />
                 <span class="tile-tag">{{ trackTag(slot.track) }}</span>
                 <span class="tile-name">{{ placeholderLabel(slot) }}</span>
               </div>
-              <div class="tile-body">
+              <div class="tile-body" :style="{ '--ratio': slotRatio(slot) }">
                 <div class="tile-placeholder">{{ placeholderReason(slot) }}</div>
               </div>
             </div>
@@ -2132,7 +2139,7 @@ function onPanelResizeUp(): void {
         </div>
         <div class="bar-group right" @pointerdown.stop>
           <UiRow v-if="hasPairs" inline label="3D" title="3D View — applies to every L/R pair">
-            <UiSelect :model-value="threeD" label="3D view" :options="THREE_D_MODES.map(value => ({ value, label: value }))" @update:model-value="setThreeDMode" />
+            <UiSelect class="three-d" :model-value="threeD" label="3D view" title="How every pair of left and right is shown" :options="THREE_D_MODES.map(value => ({ value, label: value }))" @update:model-value="setThreeDMode" />
           </UiRow>
           <UiButton icon="inspector" variant="quiet" :pressed="panelOpen" title="Toggle property panel" aria-label="Property panel" @click="togglePanel" />
           <UiButton :icon="timelineCollapsed ? 'chevron-up' : 'chevron-down'" variant="quiet" :title="timelineCollapsed ? 'Show timeline' : 'Collapse timeline'" :aria-label="timelineCollapsed ? 'Show timeline' : 'Collapse timeline'" @click="toggleCollapse" />
@@ -2219,7 +2226,7 @@ function onPanelResizeUp(): void {
                 }"
                 :style="style"
                 tabindex="0"
-                :title="`${channel}${disabled.has(channel) || interval.disabled ? ' (disabled)' : ''} · drag to reorder · right-click for stats · V toggles when focused`"
+                :title="`${channel}${disabled.has(channel) || interval.disabled ? ' (disabled)' : ''} · drag to reorder · right-click: stats · V: show or hide`"
                 @pointerdown.stop="(e) => onBlockPointerDown(e, channel)"
                 @pointerenter="setHover([channel])"
                 @pointerleave="clearHover"
@@ -2276,7 +2283,7 @@ function onPanelResizeUp(): void {
       @abort="abortExport"
       @clear="send({ type: 'export-clear-finished' })"
     />
-    <TitleBarButton v-if="file" icon="reset" title="Reset UI state (re-run auto layout)" @click="resetUiState" />
+    <TitleBarButton v-if="file" icon="reset" title="Reset layout" @click="resetUiState" />
     <TitleBarButton v-if="file" icon="folder" :title="`Reveal in Finder · ${props.path}`" @click="openFolder" />
   </TitleBar>
 
@@ -2347,6 +2354,7 @@ function onPanelResizeUp(): void {
   .msg { flex: 1; }
 }
 
+.three-d { inline-size: calc(var(--w-number) + var(--w-label)); }
 .panel-export { margin-inline-start: auto; align-self: center; }
 
 // ---- preview area (tile strip + optional property panel) ----
@@ -2449,12 +2457,18 @@ function onPanelResizeUp(): void {
     }
     &.trio {
       --around: calc(var(--h-control) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
-      --big: minmax(0, calc((100cqh - var(--around)) * var(--ratio)));
-      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-control) - 2 * var(--sp-8) - var(--sp-8)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
+      --free: calc(100cqw - 3 * var(--sp-8));
+      --head: calc(var(--h-caption) + var(--sp-2));
+      // By the height; and by the width, so that both columns end on one line.
+      --high: calc((100cqh - var(--around)) * var(--ratio));
+      --even: calc((2 * var(--free) / var(--side-ratio) + var(--head) + var(--sp-8)) / (1 / var(--ratio) + 2 / var(--side-ratio)));
+      --big: min(var(--high), var(--even), var(--free) - var(--w-picture-min));
+      --side: min(var(--free) - var(--big), ((100cqh - var(--h-control) - 3 * var(--sp-8)) / 2 - var(--head)) * var(--side-ratio));
       display: grid;
-      grid-template: repeat(2, minmax(0, 1fr)) / var(--big) var(--sp-8) var(--side);
+      align-content: start;
+      grid-template: repeat(2, auto) / var(--big) var(--sp-8) max(var(--w-picture-min), var(--side));
       row-gap: var(--sp-8);
-      &.right { grid-template-columns: var(--side) var(--sp-8) var(--big); }
+      &.right { grid-template-columns: max(var(--w-picture-min), var(--side)) var(--sp-8) var(--big); }
       &.sized { grid-template-columns: calc((100% - var(--sp-8)) * var(--large)) var(--sp-8) minmax(0, 1fr); }
       &.sized.right { grid-template-columns: minmax(0, 1fr) var(--sp-8) calc((100% - var(--sp-8)) * var(--large)); }
       .tile { align-self: start; max-block-size: 100%; }
