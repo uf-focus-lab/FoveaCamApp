@@ -34,16 +34,18 @@ window narrows the whole workspace evenly so the camera row fits.
 
 Below the camera row, the two position pads sit at the outer
 edges. They show the commanded scan paths and their centers. **Start Scan**,
-**Auto Vergence**, and per-eye display controls use the space between the pads.
+**Auto Vergence**, the display controls and the scan's shape, frequency and
+amplitude of each eye use the space between the pads.
 
-The bottom **Controls** drawer holds the **scan controls** of both eyes between the decoder panels.
+The bottom **Controls** drawer holds the scope, the dials and the timing of both eyes between the decoder panels.
 Click the up chevron at the bottom edge to open it or press `` Ctrl-` ``. Drag the
 horizontal grip to resize the drawer, or click the grip to close it. The pictures and
 pads shrink to make room for it. Scroll within the drawer to see any controls
 below the visible area. The per-eye display controls
 include **Preview Gain**, **Scan Gain**, **Invert brightness**, and **Rectify**.
 If rectification is unavailable, the **Rectify** tooltip explains why. The gear
-beside **Auto Vergence** opens its settings and the manual alignment controls.
+beside **Auto Vergence** opens its settings and the manual alignment controls, in the
+drawer while that is open. The smallest window is 1100 × 720.
 
 ### To aim
 
@@ -135,7 +137,7 @@ each eye’s own limit. Your frequency and other scan settings are remembered. O
 the tool never starts a scan automatically.
 
 
-The scan's shape and timing live together in the drawer's **Scan controls**. The path on the **Center Wide**
+The scan's shape stands under the gains of its eye, its timing in the drawer. The path on the **Center Wide**
 view always previews what the current settings will trace — dashed before you
 start, solid while it runs — and the stretches drawn thicker are the parts the
 cameras actually expose.
@@ -316,7 +318,7 @@ intermediate frames while the camera continues streaming. The worker waits for t
 previous result to be consumed before sampling again. The profiler shows a row for
 each active eye, with separate utilization and input/result rates.
 
-In linear **Pixels** mode, the **Sample grid** button below the matrix toggles
+In linear **Pixels** mode, the **Sample grid** button above the matrix toggles
 chip outlines in that eye’s camera view. Hover a cell to highlight its visible
 footprint, including hatched cells that have some camera coverage. Hover works
 with the outlines off. The live image can be newer than the decoded geometry.
@@ -350,8 +352,8 @@ on screen:
 |---|---|
 | `no ring` | No circular track was found — the emitter is out of frame, too dim (raise **Scan Gain**), or the pattern is not a closed loop (a line or a Sawtooth sweep). |
 | `no leader` | A ring, but no start marker: usually too dim or the emitter is not sending this format. |
-| `below resolution` | The message is too long for the ring you are drawing. Raise **Amplitude** (Scan Pattern pane), or shorten the emitter's message. |
-| `low contrast @ bit N` | The chips have blurred together at that point in the message — the dot is too big for the chip arc. Raise **Amplitude** (Scan Pattern pane), shorten the message, or improve focus. The hover shows the measured contrast. |
+| `below resolution` | The message is too long for the ring you are drawing. Raise **Amp**, or shorten the emitter's message. |
+| `low contrast @ bit N` | The chips have blurred together at that point in the message — the dot is too big for the chip arc. Raise **Amp**, shorten the message, or improve focus. The hover shows the measured contrast. |
 | `chip period inconsistent with LEN` | What was read as a message does not fill the ring the way its length field says — usually a mis-locked start marker on a noisy frame. |
 | `no terminating gap`, `truncated` | The ring was garbled — check focus, exposure (the **Status** line must not be amber) and that the emitter's cycle matches the scan frequency. |
 | `crc mismatch` | The message arrived damaged. Single frames fail all the time; a *persistent* failure means the emitter's rate and the scan frequency disagree. |

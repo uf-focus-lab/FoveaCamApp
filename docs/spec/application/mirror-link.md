@@ -746,11 +746,10 @@ divide the available width and retain the source raster aspect ratio. If
 the full camera row, including its titles and readouts, exceeds the visible
 height, the whole workspace narrows with equal side insets.
 
-The pads and controls always sit below the camera row and can be reached by
-scrolling. Each interactive pad is at least half the camera tile width in both
-dimensions, with room for its readouts. The pads anchor the outer edges and
-the controls share the middle. At narrow widths the middle controls move
-below the pads. The Controls drawer reserves scroll space below the workspace.
+Below the pictures the two pads anchor the outer edges and the controls of both eyes share
+the middle: gains, Invert and Rectify, then each eye's scan shape (`ScanShape.vue`): the
+waveform and the three rows it has, so no waveform changes the height. A pad gives way
+before the controls do. The smallest window is 1100 × 720.
 
 The L/R main views bind, at pipe rate, `scanPipes[side] ?? rectifyPipes[side] ??
 nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
@@ -859,25 +858,17 @@ readout), or the blocked status title followed by "· Start re-checks" (the bloc
 latched, §lifecycle). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
 `<label>`: a label would forward a status-span click to the button and
 toggle the hardware override; the button's own explanation rides the ROW's `title`
-(a disabled button suppresses hover). The drawer carries FOUR columns (nested
-`HorizontalDivision`s, ≈ 0.20 / 0.23 / 0.27 / 0.30 — the two right columns carry the
-longest strings: the window readouts, the frequency readout and the status line): the
-mirror controls (Verge Distance, Vertical Shift); the vergence loop — the Auto Vergence
-toggle with its status FIRST (the thing you press and the thing you read, above the knobs
-that tune them), then the SHARED tuning block (one Gains group: Pan, Depth, Vertical, each with a
-one-line hover, one reset; plus Min Match
-Score) — the SAME keys, defaults, ranges and hovers as
-Disparity Scope's, out of `@lib/vergence/tuning`; the **Scan Pattern** pane
-(`ScanPatternPane.vue`, below); and Preview Gain, Scan Gain, the Ring Reader toggle,
-the **Rectify** toggle (`UiToggle`, as the Ring
-Reader row, on `rectify`, disabled until `ready`; its hover appends "Unavailable: no
-calibration; views show the raw image." while it is on, `ready`, and `rectifyPipes` is
-null) and a
-Status row. Scan Gain follows the selected mode; Preview Gain applies during alignment. The §ring-views
-strips are NOT in the drawer — they live under the center tile.
+(a disabled button suppresses hover).
 
-The Scan Pattern pane edits the selected eye’s profile. The session applies changes to
-the corresponding eye's scan (§actuation). **Frequency** shows two decimal places and
+The drawer's page has ONE height, whatever the waveform, the decoder or its view, so that no
+choice moves the pictures: the two decoder columns outside, each eye's **Scan Pattern** pane
+(`ScanPatternPane.vue`) between them. The vergence settings (Verge Distance, Vertical Shift,
+the timeout, the SHARED tuning block with the keys, defaults, ranges and hovers of
+`@lib/vergence/tuning`, as Disparity Scope's) are its second page; while the drawer is shut
+they stand in its place. A ring view that is chosen replaces the matrix by its histogram.
+
+The scan shape and the Scan Pattern pane edit the profile of their eye. The session applies
+changes to its scan (§actuation). **Frequency** shows two decimal places and
 uses 0.10 Hz steps, or 0.01 Hz with ⌘/Ctrl. **Schedule phase** is a circular `ScanDial`
 with zero at twelve o’clock, increasing clockwise. Its readout shows radians to three
 decimal places. Arrow keys adjust by 0.01 rad, or 0.001 rad with ⌘/Ctrl. Home and
@@ -892,11 +883,10 @@ background suppression. Sawtooth's scope supports resizing or translating the no
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
 the nominal window. Sawtooth has an axis dial like Ring, and no return control (the
-planner's turn is minimum-time). Above the scope are four readouts, each number under its
-label in a column of fixed width, so every pane width shows the same row; each is "—" while
+planner's turn is minimum-time). Beside the scope are four readouts, one a row; each is "—" while
 idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
 error in the valid window, in fovea pixels, or mdeg without a fovea focal length),
-**Amplitude** (flown as a share of the amplitude asked, rounded down) and **Span** (the part
+**Amp** (flown as a share of the amplitude asked, rounded down) and **Span** (the part
 of that amplitude the windows expose; never a warning by itself). They read the
 running scan (`scan_eyes`), also while an edit is pending or refused. From an edit until
 the settled scan flies (`scan_settling`) the numbers are muted, a pending glyph takes the warning glyph's place, and the scan
