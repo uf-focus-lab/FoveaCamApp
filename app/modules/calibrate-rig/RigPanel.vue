@@ -4,6 +4,8 @@
   spec: docs/spec/application/calibrate-rig.md#the-window
 -->
 <script setup lang="ts">
+import UiPageBar from "@src/ui/UiPageBar.vue";
+import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useArmed } from "@src/connector/arm";
 import { ROLE, THEME } from "@lib/camera-config";
@@ -116,9 +118,9 @@ function fit(role: string) {
 
 <template>
   <section class="rig-panel ui-controls native-controls" aria-label="Rig calibration">
-    <header class="bar">
+    <UiPageBar class="bar">
       <!-- One button for both, so that the keyboard focus stays on it. -->
-      <UiButton class="run" :class="{ active: running, armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="!running && !blocked && !telemetry.apply && !owed ? 'primary' : 'default'"
+      <UiButton class="run" :class="{ armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="running ? 'running' : !blocked && !telemetry.apply && !owed ? 'primary' : 'default'"
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
       <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="!clear" :pending="pending === 'next'"
@@ -135,7 +137,7 @@ function fit(role: string) {
         <span class="steps" aria-hidden="true"><i v-for="(part, i) in parts" :key="i" :class="part.state"><b :style="{ inlineSize: part.fill * 100 + '%' }"></b></i></span>
         <span class="counts"><span title="Placement of the display"><UiIcon name="monitor" :size="12" />{{ countOf(run.placement) }}</span><span title="Pose of this placement"><UiIcon name="camera" :size="12" />{{ countOf(run.pose) }}</span><span title="Mirror visit of this pose"><UiIcon name="crosshair" :size="12" />{{ countOf(run.visit) }}</span></span>
       </span>
-    </header>
+    </UiPageBar>
 
     <div class="facts">
       <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><span v-if="platform.code" class="note" :class="platform.state">{{ inWords(platform.code) }}</span></span>
@@ -163,7 +165,7 @@ function fit(role: string) {
           </div>
         </div>
         <div class="strip">
-          <b class="name">{{ c.role }}</b>
+          <UiCameraMark :role="c.role" />
           <MotionStatusTag v-if="c.role !== 'C' && telemetry.motion_status?.kind === 'halted'" :status="telemetry.motion_status" />
           <span :title="`${SIDE[c.role]}: dots in the last picture${c.of ? ', of the whole target' : ''}`"><StateGlyph v-if="c.few" state="warning" title="Too few dots" :size="12" />{{ c.dots ?? "—" }}<small v-if="c.role === 'C'">/{{ c.of ?? "—" }}</small><span class="word">&nbsp;dots</span></span>
           <span title="Exposure">{{ c.exposure }}</span>
@@ -221,17 +223,15 @@ function fit(role: string) {
 .row, .change, .counts, .strip { font-family: var(--ui-mono); }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
 
-.bar { flex: 0 0 calc(var(--h-control) + 2 * var(--sp-6)); box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-6); padding-inline: var(--sp-8); border-block-end: 1px solid var(--border); }
 .run { inline-size: var(--w-select); justify-content: start; }
-.run.active { border-color: var(--text); }
 .run.armed { border-color: var(--warn); color: var(--warn); }
 .places { flex: none; display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); margin-inline-end: calc(-1 * var(--sp-4)); }
 .placements { flex: none; inline-size: var(--w-short); }
 .bar > .now { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-6); margin-inline-start: var(--sp-6); white-space: nowrap; }
-.doing { min-inline-size: min-content; font-size: var(--fs-title); font-weight: 600; line-height: 1.15; white-space: normal; }
-.now.fault > .doing, .now.fault > .reason { min-inline-size: min-content; line-height: 1.15; white-space: normal; color: var(--text-dim); }
+.doing { min-inline-size: min-content; font-size: var(--fs-title); font-weight: var(--fw-strong); line-height: 1.15; white-space: normal; }
+.now.fault > .doing, .now.fault > .reason { min-inline-size: min-content; line-height: 1.15; white-space: normal; color: var(--text-strong); }
 .now.warning > .doing, .now.warning > .reason { color: var(--warn); }
-.code { min-inline-size: min-content; line-height: 1.15; white-space: normal; color: var(--text-dim); }
+.code { min-inline-size: min-content; line-height: 1.15; white-space: normal; color: var(--text-strong); }
 .progress { flex: none; display: flex; align-items: center; gap: var(--sp-8); }
 .steps { display: flex; gap: var(--sp-2); inline-size: var(--w-slider-min); }
 .steps i { flex: 1; block-size: 8px; background: var(--ui-surface); overflow: hidden; }
@@ -243,9 +243,9 @@ function fit(role: string) {
 .counts { display: flex; gap: var(--sp-8); }
 .counts span { display: flex; align-items: center; justify-content: end; gap: var(--sp-4); inline-size: 7.5ch; }
 .counts span:first-child { inline-size: 7ch; }
-.counts svg { color: var(--text-dim); }
+.counts svg { color: var(--text-muted); }
 
-.facts { flex: 0 0 var(--h-control); min-block-size: 0; box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-12); padding-inline: var(--sp-8); white-space: nowrap; color: var(--text-muted); border-block-end: 1px solid var(--border); }
+.facts { flex: 0 0 var(--h-caption); min-block-size: 0; box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-12); padding-inline: var(--sp-8); white-space: nowrap; color: var(--text-muted); font-size: var(--fs-label); border-block-end: 1px solid var(--border); }
 .fact { flex: none; display: flex; align-items: center; gap: var(--sp-4); }
 .platform { inline-size: 27ch; overflow: hidden; }
 .platform .note { flex: none; }
@@ -263,7 +263,7 @@ function fit(role: string) {
 .evidence { flex: 0 1000 28ch; min-inline-size: var(--w-number); overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; }
 .evidence.none { color: var(--text-faint); }
 
-.cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: var(--sp-8); padding: var(--sp-8); min-block-size: 0; }
+.cameras { flex: 0 1 auto; display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, round(down, (100cqi - 4 * var(--sp-8)) / 3, var(--sp-4)))); justify-content: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-8) var(--sp-2); min-block-size: 0; }
 /* What is left of the height stands under the three. */
 article { display: grid; grid-template-rows: minmax(0, auto) auto auto; align-content: start; min-block-size: 0; min-inline-size: 0; }
 .stage { aspect-ratio: 4 / 3; place-self: stretch; min-block-size: 0; display: grid; place-items: start center; }
@@ -274,15 +274,14 @@ article { display: grid; grid-template-rows: minmax(0, auto) auto auto; align-co
 .map { position: absolute; inset-block-end: var(--sp-4); inset-inline-end: var(--sp-4); block-size: 20%; }
 .strip { display: flex; align-items: center; gap: var(--sp-12); block-size: var(--h-table-row); margin-block: var(--sp-4) var(--sp-2); font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; overflow: hidden; }
 .strip > * { flex: none; display: flex; align-items: center; }
-.name { color: var(--role); }
-small { color: var(--text-dim); font-size: inherit; }
+small { color: var(--text-muted); font-size: inherit; }
 .tally { margin-inline-start: auto; gap: var(--sp-4); color: var(--text-muted); }
 .table { padding-block-start: var(--sp-2); border-block-start: 1px solid var(--border); }
 .row { display: grid; grid-template-columns: 10px 8ch minmax(16px, 1fr) 8ch 7ch 6ch 11px; align-items: center; gap: var(--sp-4); block-size: var(--h-table-row); font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; }
 .label { color: var(--text-muted); overflow: hidden; }
 .value, .sigma { text-align: end; }
-.sigma, .unit { color: var(--text-dim); }
-.row.weak .value, .row.inconsistent .value, .row.unobservable .value, .row.none .value { color: var(--text-dim); }
+.sigma, .unit { color: var(--text-muted); }
+.row.weak .value, .row.inconsistent .value, .row.unobservable .value, .row.none .value { color: var(--text-muted); }
 .mark { display: grid; color: var(--warn); }
 .row.held .label { color: var(--warn); }
 .quality.hollow { visibility: hidden; }
@@ -294,17 +293,17 @@ small { color: var(--text-dim); font-size: inherit; }
 .quality .warning { background: var(--warn); }
 @media (min-height: 900px) { .row { block-size: var(--h-row); line-height: var(--h-row); } }
 
-footer { position: relative; flex: none; display: flex; border-block-start: 1px solid var(--border-strong); }
+footer { position: relative; flex: none; display: flex; border-block-start: 1px solid var(--border); }
 .fold, .brief { display: none; }
 .details { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 .details > * { align-content: start; padding: var(--sp-4) var(--sp-8); min-inline-size: 0; }
 .changes { display: grid; grid-template: repeat(8, var(--h-table-row)) / repeat(2, minmax(0, 32ch)); grid-auto-flow: column; column-gap: var(--sp-12); border-inline-start: 1px solid var(--border); }
-.change { font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-dim); }
+.change { font-size: var(--fs-label); line-height: var(--h-table-row); white-space: nowrap; color: var(--text-muted); }
 .changes > .change { display: grid; grid-template-columns: 7ch minmax(0, 1fr) 1ch 7ch 4ch 11px; gap: var(--sp-6); align-items: center; }
 .change.writes .to { color: var(--text); }
 .change.warning .to { color: var(--warn); }
 .change.held .to { text-decoration: line-through; text-decoration-color: var(--text-faint); }
-.press { flex: none; inline-size: var(--w-select); display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-6); padding: var(--sp-4) var(--sp-8) var(--sp-4) 0; }
+.press { flex: none; inline-size: var(--w-select); display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2); padding: var(--sp-4) var(--sp-8) var(--sp-4) 0; }
 .keep { justify-content: start; }
 .marks { display: flex; align-items: center; justify-content: space-between; block-size: var(--h-row); }
 .outcome { display: flex; align-items: center; gap: var(--sp-4); block-size: var(--h-row); white-space: nowrap; }
@@ -337,7 +336,7 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
   .brief { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: var(--sp-12); overflow: hidden; white-space: nowrap; font-size: var(--fs-label); }
   .brief > * { flex: none; }
   .details { display: none; }
-  .open > .details { position: absolute; inset: auto 0 100%; display: grid; background: var(--bg-app); border-block-start: 1px solid var(--border-strong); }
+  .open > .details { position: absolute; inset: auto 0 100%; display: grid; background: var(--bg-app); border-block-start: 1px solid var(--border); }
   .press { inline-size: auto; flex-direction: row; align-items: center; padding: 0; }
   .keep { inline-size: var(--w-label); }
 }
