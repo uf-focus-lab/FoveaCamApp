@@ -123,9 +123,9 @@ const STATE_LABEL: Record<string, string> = {
   display: flex;
   align-items: baseline;
   gap: var(--sp-4);
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   margin-bottom: var(--sp-4);
-  .count { color: var(--text-muted); font-weight: 400; }
+  .count { color: var(--text-muted); font-weight: var(--fw-text); }
   .clear { margin-inline-start: auto; }
 }
 .note {
@@ -150,7 +150,7 @@ const STATE_LABEL: Record<string, string> = {
   &.running { background: var(--accent-bright); }
   &.done { background: var(--ok); }
   &.failed { background: var(--danger); }
-  &.aborted { background: var(--text-disabled); }
+  &.aborted { background: var(--text-faint); }
   &.queued { background: var(--warn); }
 }
 .bar {

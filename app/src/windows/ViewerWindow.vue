@@ -11,6 +11,7 @@ You may find the full license in project root directory.
   spec: docs/spec/application/viewer.md#timeline (engine topology: #topology)
 -->
 <script setup lang="ts">
+import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Stages } from "@lib/surface/stages";
 import type { Mat } from "core/Vision";
@@ -1872,7 +1873,7 @@ function onPanelResizeUp(): void {
       <!-- ===== PREVIEW AREA: tile strip + optional property panel ===== -->
       <div ref="previewAreaEl" class="preview-area" :class="{ fitted: !timelineCollapsed && !groupedVisits && trioLarge < 0, single: !groupedVisits }" :style="{ flex: previewFlex }">
         <section class="preview" :class="{ measured: trioLarge >= 0 }">
-          <header class="preview-head">
+          <UiPageBar class="preview-head">
             <span class="count">{{ tileViewCount }} view{{ tileViewCount === 1 ? "" : "s" }}</span>
             <span v-if="!master.designated" class="hint" title="No wide/center stream designated by the recorder — master is the first frame channel">
               no wide designation
@@ -1885,7 +1886,7 @@ function onPanelResizeUp(): void {
                 title="Show fovea footprint projections for every stream at the playhead. Off: only the hovered/focused stream projects."
               ><UiToggle v-model="showAllProjections" label="Show all projections" /></UiRow>
             </div>
-          </header>
+          </UiPageBar>
         <div
           ref="tilesEl"
           class="tiles"
@@ -2062,7 +2063,7 @@ function onPanelResizeUp(): void {
           />
           <template v-if="focusedDetail">
             <div class="panel-head">
-              <span class="panel-name">{{ focusedDetail.name }}</span>
+              <span class="panel-name text-heading">{{ focusedDetail.name }}</span>
               <span class="panel-state" :class="{ off: !focusedDetail.enabled }">
                 {{ focusedDetail.enabled ? "enabled" : "disabled" }}
               </span>
@@ -2354,7 +2355,7 @@ function onPanelResizeUp(): void {
   display: flex;
   flex-direction: row;
   min-height: 0;
-  border-bottom: 1px solid var(--tint-2);
+  border-bottom: 1px solid var(--border);
   // No higher than its pictures; the tracks get the rest.
   &.fitted { max-block-size: max-content; }
   &.fitted .tile-body { flex: 0 1 auto; order: 2; aspect-ratio: var(--ratio); }
@@ -2375,18 +2376,9 @@ function onPanelResizeUp(): void {
   &.measured { container-type: size; }
 
   .preview-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-8);
-    block-size: var(--h-control);
-    padding: 0 var(--sp-8);
-    border-bottom: 1px solid var(--tint-1);
     background: var(--bg-panel-alt);
     font-size: var(--fs-label);
     color: var(--text-muted);
-    .count {
-      color: var(--text-dim);
-    }
     .hint {
       color: var(--warn);
       border: 1px solid #fa06;
@@ -2442,22 +2434,22 @@ function onPanelResizeUp(): void {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       grid-auto-rows: minmax(0, 1fr);
-      gap: var(--sp-6);
+      gap: var(--sp-8);
       &.enlarged { grid-template-columns: minmax(0, 1fr); }
       // Clear of the picture's own icon, which stands over the head.
       .tile-head { padding-right: 0; &::after { content: ""; flex: none; inline-size: var(--h-caption); } }
       :deep(.title) { font-size: var(--fs-label); }
     }
     &.trio {
-      --around: calc(var(--h-control) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
+      --around: calc(var(--h-page-bar) + 2 * var(--sp-8) + var(--h-caption) + var(--sp-2));
       --big: minmax(0, calc((100cqh - var(--around)) * var(--ratio)));
-      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-control) - 2 * var(--sp-8) - var(--sp-6)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
+      --side: minmax(var(--w-picture-min), calc(((100cqh - var(--h-page-bar) - 2 * var(--sp-8) - var(--sp-8)) / 2 - var(--h-caption) - var(--sp-2)) * var(--ratio)));
       display: grid;
-      grid-template: repeat(2, minmax(0, 1fr)) / var(--big) var(--sp-6) var(--side);
-      row-gap: var(--sp-6);
-      &.right { grid-template-columns: var(--side) var(--sp-6) var(--big); }
-      &.sized { grid-template-columns: calc((100% - var(--sp-6)) * var(--large)) var(--sp-6) minmax(0, 1fr); }
-      &.sized.right { grid-template-columns: minmax(0, 1fr) var(--sp-6) calc((100% - var(--sp-6)) * var(--large)); }
+      grid-template: repeat(2, minmax(0, 1fr)) / var(--big) var(--sp-8) var(--side);
+      row-gap: var(--sp-8);
+      &.right { grid-template-columns: var(--side) var(--sp-8) var(--big); }
+      &.sized { grid-template-columns: calc((100% - var(--sp-8)) * var(--large)) var(--sp-8) minmax(0, 1fr); }
+      &.sized.right { grid-template-columns: minmax(0, 1fr) var(--sp-8) calc((100% - var(--sp-8)) * var(--large)); }
       .tile { align-self: start; max-block-size: 100%; }
       .tile-divider { grid-area: 1 / 2 / span 2; }
       .tile-body { flex: 0 1 auto; aspect-ratio: var(--ratio); }
@@ -2478,7 +2470,7 @@ function onPanelResizeUp(): void {
   // Divider handle between two adjacent tiles: a few px, faint at
   // rest per the borderless idiom, accent + grab cursor on hover/drag.
   .tile-divider {
-    flex: 0 0 6px;
+    flex: 0 0 var(--sp-8);
     align-self: stretch;
     margin: var(--sp-2) 0;
     border-radius: var(--radius);
@@ -2544,9 +2536,9 @@ function onPanelResizeUp(): void {
       block-size: var(--h-caption);
       padding: 0 var(--sp-8);
       font-size: var(--fs-label);
-      color: var(--text-dim);
+      color: var(--text-strong);
       background: var(--bg-panel-alt);
-      border-bottom: 1px solid var(--tint-1);
+      border-bottom: 1px solid var(--border);
       white-space: nowrap;
       overflow: hidden;
       // Track-hue chip: a small color swatch keyed to the lane hue.
@@ -2568,7 +2560,7 @@ function onPanelResizeUp(): void {
       }
       .tile-name.master {
         color: var(--accent-bright);
-        font-weight: 600;
+        font-weight: var(--fw-strong);
       }
       // The real-tile header is the reorder drag handle.
       &.drag-handle {
@@ -2588,7 +2580,7 @@ function onPanelResizeUp(): void {
       background: transparent;
     }
     .tile-placeholder {
-      color: var(--text-disabled);
+      color: var(--text-faint);
       font-size: var(--fs-label);
       text-align: center;
       padding: 0 var(--sp-8);
@@ -2606,8 +2598,8 @@ function onPanelResizeUp(): void {
   overflow-y: auto;
   padding: var(--sp-8);
   background: var(--bg-panel-alt);
-  border-left: 1px solid var(--tint-2);
-  color: var(--text-dim);
+  border-left: 1px solid var(--border);
+  color: var(--text-strong);
   font-size: var(--fs-label);
 
   // Left-edge resize handle (wider than its 1px seam so it's easy to grab).
@@ -2628,7 +2620,7 @@ function onPanelResizeUp(): void {
     margin: auto;
     padding: var(--sp-12) var(--sp-12);
     text-align: center;
-    color: var(--text-disabled);
+    color: var(--text-faint);
   }
 
   .panel-head {
@@ -2637,10 +2629,8 @@ function onPanelResizeUp(): void {
     gap: var(--sp-6);
     padding-bottom: var(--sp-4);
     margin-bottom: var(--sp-6);
-    border-bottom: 1px solid var(--tint-1);
+    border-bottom: 1px solid var(--border);
     .panel-name {
-      color: var(--text-bright);
-      font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2650,7 +2640,7 @@ function onPanelResizeUp(): void {
       font-family: var(--font-mono);
       color: var(--ok);
       &.off {
-        color: var(--text-disabled);
+        color: var(--text-faint);
       }
     }
   }
@@ -2658,38 +2648,36 @@ function onPanelResizeUp(): void {
   .panel-rows {
     margin: 0;
     display: grid;
-    grid-template-columns: max-content 1fr;
-    column-gap: var(--sp-8);
-    row-gap: var(--sp-2);
+    grid-template-columns: minmax(var(--w-label), max-content) minmax(0, 1fr);
+    column-gap: var(--sp-4);
+    line-height: var(--h-row);
 
     .group {
       grid-column: 1 / -1;
       margin-top: var(--sp-8);
       padding-top: var(--sp-4);
-      border-top: 1px solid var(--tint-1);
-      color: var(--text-faint);
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
       font-size: var(--fs-label);
-      letter-spacing: 0.05em;
+      font-weight: var(--fw-strong);
     }
     .row {
       display: contents;
       dt {
-        color: var(--text-faint);
+        color: var(--text-muted);
       }
       dd {
         margin: 0;
-        text-align: right;
+        font-size: var(--fs-body);
         font-family: var(--font-mono);
-        color: var(--text-dim);
+        color: var(--text);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      &.live dd {
-        color: var(--text-bright);
-      }
       .sub {
-        color: var(--text-disabled);
+        color: var(--text-muted);
+        font-size: var(--fs-label);
       }
     }
   }
@@ -2703,8 +2691,8 @@ function onPanelResizeUp(): void {
   gap: var(--sp-6);
   padding: var(--sp-2) var(--sp-8);
   background: var(--bg-app);
-  border-top: 1px solid var(--tint-2);
-  border-bottom: 1px solid var(--tint-1);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   cursor: row-resize;
   // SNAP: no transition on the control path.
   &:hover,
@@ -2733,7 +2721,7 @@ function onPanelResizeUp(): void {
 
   .timecode {
     font-family: var(--font-mono);
-    color: var(--text-bright);
+    color: var(--text);
     // Fixed field so ticking digits never shift the layout (layout stability).
     min-width: 26ch;
     text-align: center;
@@ -2800,7 +2788,7 @@ function onPanelResizeUp(): void {
       height: var(--h-row);
       z-index: 4;
       cursor: ew-resize;
-      border-bottom: 1px solid var(--tint-1);
+      border-bottom: 1px solid var(--border);
       background: var(--bg-chrome);
       .tick {
         position: absolute;
@@ -2918,7 +2906,7 @@ function onPanelResizeUp(): void {
         right: var(--sp-6);
         align-content: center;
         font-size: var(--fs-label);
-        color: color-mix(in srgb, var(--track-color, var(--text-disabled)), white 55%);
+        color: color-mix(in srgb, var(--track-color, var(--text-faint)), white 55%);
         pointer-events: none;
       }
     }
@@ -2983,5 +2971,5 @@ function onPanelResizeUp(): void {
   }
 }
 
-p { margin: 0; color: var(--text-dim); }
+p { margin: 0; color: var(--text-strong); }
 </style>

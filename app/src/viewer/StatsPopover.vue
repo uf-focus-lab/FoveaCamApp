@@ -92,7 +92,7 @@ const props = defineProps<{
   border-radius: var(--radius);
   box-shadow: 0 6px 22px var(--shadow);
   padding: var(--sp-6) var(--sp-8) var(--sp-8);
-  color: var(--text-dim);
+  color: var(--text-strong);
   font-size: var(--fs-label);
   // SNAP: no transition on this feedback path (instant appearance).
   * {
@@ -113,7 +113,7 @@ const props = defineProps<{
   .live-state {
     color: var(--ok);
     &.off {
-      color: var(--text-disabled);
+      color: var(--text-faint);
     }
   }
   .threed-tag {
@@ -138,11 +138,11 @@ const props = defineProps<{
     margin-bottom: var(--sp-4);
     .side {
       color: var(--accent-bright);
-      font-weight: 600;
+      font-weight: var(--fw-strong);
       font-family: var(--font-mono);
     }
     .name {
-      color: var(--text-bright);
+      color: var(--text);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -166,16 +166,16 @@ const props = defineProps<{
       margin: 0;
       text-align: right;
       font-family: var(--font-mono);
-      color: var(--text-dim);
+      color: var(--text-strong);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     &.live dd {
-      color: var(--text-bright);
+      color: var(--text);
     }
     .ch {
-      color: var(--text-disabled);
+      color: var(--text-faint);
     }
   }
 }

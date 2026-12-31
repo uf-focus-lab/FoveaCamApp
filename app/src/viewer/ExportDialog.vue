@@ -168,6 +168,6 @@ async function confirm(): Promise<void> {
 .fields { display: flex; flex-direction: column; gap: var(--sp-2); inline-size: calc(var(--w-slider) + var(--w-slider-min)); }
 div.fields .wide { inline-size: 100%; }
 div.fields .fps { flex: none; inline-size: var(--w-number); }
-.missing { color: var(--text-dim); }
-code { color: var(--text-bright); user-select: text; }
+.missing { color: var(--text-strong); }
+code { color: var(--text); user-select: text; }
 </style>

@@ -321,7 +321,7 @@ function onDrop(e: DragEvent): void {
   }
 
   .grip {
-    color: var(--text-disabled);
+    color: var(--text-faint);
     letter-spacing: -0.2ch;
   }
   .pane-title {
@@ -376,7 +376,7 @@ function onDrop(e: DragEvent): void {
   position: absolute;
   top: var(--sp-8);
   right: var(--sp-8);
-  color: var(--text-dim);
+  color: var(--text-strong);
   background: #000a; /* translucent scrim over the canvas (alpha kept literal) */
   border: 1px solid var(--tint-3);
   border-radius: var(--radius);
