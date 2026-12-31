@@ -25,6 +25,11 @@ describe("the menu of a tile", () => {
     expect({ left, top }).toEqual({ left: 88, top: 331 });
   });
 
+  it("keeps clear of the actions under the middle picture", () => {
+    const kept = [...row, box(372, 331, 356, 22)];
+    expect(covers(placeByTile(row[1]!, kept, menu, viewport), menu, kept)).toBe(false);
+  });
+
   it("touches the edge of its picture where the window ends just below", () => {
     const wide = box(10, 62, 736, 552), strip = box(12, 640, 80, 60);
     const at = placeByTile(wide, [wide, strip], { width: 272, height: 104 }, viewport);

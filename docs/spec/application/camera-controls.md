@@ -84,7 +84,8 @@ an app window provides them (`CAMERA_ROWS`), so a projection or a recording has 
 
 A right click on the tile and the button in its caption open it in one place: under the picture, at its
 left edge, over the pad or the controls. Where that would cover a picture, or leaves the window, it stands
-where it covers the least of the pictures on the page, the tile's own counted twice (`placeByTile`); only
+where it covers the least of the pictures on the page, the tile's own counted twice, and of the actions that a page marks `data-keep-clear`
+(MirrorLink's Start and Stop) (`placeByTile`); only
 where no place is free of them does it cover one. Its header names the camera that its rows set, with the
 view where the tile shows a part or a mix, and the tile keeps its outline while its menu is open. It lists:
 
