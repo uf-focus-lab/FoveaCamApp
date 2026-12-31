@@ -32,8 +32,8 @@ takes effect — **live**, or read once when an app starts.
 | **Default save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red outline means the path isn't writable. | New sub-app sessions |
 | **Recording compression** | How recordings store their raw camera streams: **None (raw)** writes the full uncompressed sensor data (the default), or **zlib (lossless)** compresses each frame with lossless zlib. zlib recordings play back in the Viewer exactly like raw ones — no format change on your side. | Recordings started after the change (running recordings keep their method) |
 | **TeleCanvas** | How the app casts its projection overlay to an external display — see [TeleCanvas](#telecanvas) below. | Live |
-| **Calibration marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
-| **Calibration marker ratio** | Inner/outer marker ratio for calibration. | Live |
+| **Marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
+| **Center marker** | Size of the center marker, of the others. | Live |
 | **Anaglyph style** | The left-eye / right-eye colors used for anaglyph 3D — pick one of four cards, see below. | Live — Disparity Scope's Anaglyph view and the recording Viewer's 3D mode |
 | **Check for updates** | Looks for a newer release on GitHub shortly after start and then once a day. When there is one, a download arrow appears in the title bar; click it to open the release page. Nothing is downloaded or installed for you, and only the app version is sent. | Live — installed app only |
 

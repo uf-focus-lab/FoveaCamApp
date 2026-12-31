@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectorPeer } from "@lib/connector/types";
 import type { PlatformSequence, SequenceGrid } from "@modules/calibrate-extrinsic/contract";
-import { blocks, endFault, mapPoints, mapReach, plannedGrid, platformOf } from "@modules/calibrate-extrinsic/sequence-view";
+import { blocks, endFault, gridDone, inWords, mapPoints, mapReach, plannedGrid, platformOf } from "@modules/calibrate-extrinsic/sequence-view";
 import { NO_CONNECTOR } from "@src/connector/model";
 
 const idle: PlatformSequence = { phase: "idle", index: 0, grid: null, lastFault: null, box: null };
@@ -68,4 +68,17 @@ describe("the fault that ended a sequence", () => {
     expect(endFault({ ...idle, index: 3, lastFault: stopped })).toBe(stopped);
     expect(endFault({ ...idle, box, index: 3, grid: grid("sampled", "sampled"), lastFault: stopped })).toBe(stopped);
   });
+});
+
+it("hands over to the fit once no point is left", () => {
+  const all = grid("sampled", "sampled", "skipped", "sampled", "sampled", "sampled");
+  expect(gridDone({ ...idle, grid: all })).toBe(true);
+  expect(gridDone({ ...idle, phase: "zigzag", grid: all })).toBe(false);
+  expect(gridDone({ ...idle, grid: grid("sampled") })).toBe(false);
+  expect(gridDone(idle)).toBe(false);
+});
+
+it("says a fault in words and keeps its code for the tooltip", () => {
+  expect(inWords(lost)).toEqual({ text: "No marker on R", title: "No marker on R. · no_marker" });
+  expect(inWords({ code: "no_ack", message: "" })).toEqual({ text: "no ack", title: "no_ack" });
 });

@@ -139,7 +139,7 @@ const frameRate: Parameter = {
   detents: () =>
     FLICKER_HZ.filter((hz) => inRange(hz, view.value?.frame_rate_range)),
   readout: () => controlFmt.frame_rate(frameRate.slider.value),
-  editUnits: "FPS",
+  editUnits: "Hz",
   editValue: () => frameRate.slider.value,
   commit: (v) => {
     frameRate.slider.value = clampTo(v, view.value?.frame_rate_range);
@@ -179,6 +179,7 @@ const controls: Parameter[] = [frameRate, blackLevel];
 // from exposure (see the trigger budget).
 const available = computed(() => controls.filter((c) => c.available() && (variant !== "pair" || c.key !== "frame_rate")));
 
+const modeKey = (key: string) => { const of = CAMERA_CONTROLS.find((c) => c.key === key); return of?.autoKey ?? of?.enableKey; };
 /** Set in the menu of the tile. */
 const SHOWN = CAMERA_CONTROLS.filter(({ key }) => key === "exposure" || key === "gain");
 
@@ -222,6 +223,8 @@ function reset() {
 // --- Fovea Pair extras ------------------------------------------------------
 
 const divergent = computed(() => pair.value?.divergent ?? []);
+/** The two cameras of a pair do not agree on it. */
+const differs = (...keys: (string | undefined)[]) => variant === "linked" && !!session.telemetry.pair?.divergent.some((key) => keys.includes(key));
 
 const KEY_LABELS: Record<string, string> = { pixel_format: "Pixel Format" };
 for (const c of CAMERA_CONTROLS) {
@@ -401,19 +404,19 @@ const triggerReadout = computed<TriggerReadout>(() => {
             : 'Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel.'" />
       </UiRow>
 
-      <div class="rows" title="Read-only: set them in the menu of the picture">
+      <div class="readouts" title="Read-only: set them in the menu of the picture">
         <template v-for="{ key, label, autoKey, availableKey, format } in SHOWN" :key="key">
           <UiRow v-if="view[availableKey as keyof CameraView]" :label="label" aligned>
-            <template #value>{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " (auto)" }}</template>
+            <template #value><span :class="{ differs: differs(key, autoKey) }" :title="differs(key, autoKey) ? 'The two cameras differ' : undefined">{{ differs(key, autoKey) ? "≠ " : "" }}{{ format(view[key as "gain"]) }}{{ view[autoKey as "gain_auto"] === "Off" ? "" : " (auto)" }}</span></template>
           </UiRow>
         </template>
       </div>
 
       <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
-      <div v-if="variant === 'linked'" class="rows" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
-        <UiRow v-if="view.pixel_format" label="Pixel Format" aligned><template #value>{{ view.pixel_format }}</template></UiRow>
+      <div v-if="variant === 'linked'" class="readouts" title="Read-only — edit black level and pixel format in the Fovea Pair panel. Change Role to unlink.">
+        <UiRow v-if="view.pixel_format" label="Pixel Format" aligned><template #value><span :class="{ differs: differs('pixel_format') }">{{ differs("pixel_format") ? "≠ " : "" }}{{ view.pixel_format }}</span></template></UiRow>
         <UiRow v-for="c in available" :key="c.key" :label="c.label" aligned>
-          <template #value>{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</template>
+          <template #value><span :class="{ differs: differs(c.key, modeKey(c.key)) }">{{ differs(c.key, modeKey(c.key)) ? "≠ " : "" }}{{ c.readout() }}{{ c.manual() ? "" : " (auto)" }}</span></template>
         </UiRow>
       </div>
 
@@ -435,7 +438,10 @@ const triggerReadout = computed<TriggerReadout>(() => {
 .stream { aspect-ratio: 4 / 3; }
 .serial { color: var(--text-faint); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 
-.rows { display: grid; gap: var(--sp-2); }
+.rows { --row-max: none; display: grid; gap: var(--sp-2); }
+// Two beside each other where they fit, so that a value stands near its name.
+.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--w-slider-min), 1fr)); gap: 0 var(--sp-12); }
+.differs { color: var(--warn); }
 .settings { margin-block-start: var(--sp-4); }
 .parameters {
   display: grid;

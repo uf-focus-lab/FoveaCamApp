@@ -47,7 +47,8 @@ import PosPad, { type Pos } from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
 import MarkerDetection from "./MarkerDetection.vue";
 import PlatformStrip from "./PlatformStrip.vue";
-import { blocks, platformOf } from "./sequence-view";
+import MarkerSliders from "./MarkerSliders.vue";
+import { blocks, gridDone, inWords, platformOf } from "./sequence-view";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import Line2D from "@src/components/Line2D.vue";
 import NavBack from "@src/components/NavBack.vue";
@@ -56,12 +57,11 @@ import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
-import Drawer from "@src/components/Drawer.vue";
-import UiPanel from "@src/ui/UiPanel.vue";
+import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 
 const app_config = await useAppConfig();
-const drawer_height = ref(0);
 const session = useSession(calibrateExtrinsic, "calibrate-extrinsic");
 const ctrl = useController();
 const { state, telemetry } = session;
@@ -125,6 +125,9 @@ const blocked = computed(() => blocks({
   untracked: (["L", "C", "R"] as const).filter((role) => !telemetry.detection[role] || !telemetry.detectionFresh[role]),
 }));
 
+/** The step the procedure is at: the one blue button. */
+const fitNext = computed(() => gridDone(telemetry.sequence) && !blocked.value.samples && telemetry.records.length > 0);
+
 const captureFault = shallowRef<SequenceFault | null>(null);
 async function capture() {
   captureFault.value = null;
@@ -158,10 +161,7 @@ const overrideR = usePidOverride<typeof calibrateExtrinsic, Pos>(session, {
   stateKey: "pidOverrideR",
   command: "pidOverrideR",
 });
-const sampleNumber = (index: number) => index.toString().padStart(2, "0");
-function printAngle(a: Point2d): string {
-  return `X ${degrees(a.x).toFixed(2)}°, Y ${degrees(a.y).toFixed(2)}°`;
-}
+const angle = (radians: number) => `${degrees(radians).toFixed(2)}°`;
 
 // PRV: drag on the center view tests the fitted regressions.
 function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
@@ -186,10 +186,7 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 <template>
   <template v-if="state.step === 'CAL'">
-    <div
-      class="camera-row cameras"
-      :style="{ '--drawer': drawer_height + 'px' }"
-    >
+    <div class="camera-row cameras">
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
           <template #title><FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" /></template>
@@ -239,29 +236,35 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
         </StreamView>
         <MarkerTargetInputs class="marker" :session="session" role="C" :detected="!!telemetry.detection.C" />
         <div class="actions ui-controls native-controls">
-          <UiButton variant="primary" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
-          <UiButton variant="danger" :disabled="!!blocked.samples || !telemetry.records.length" :title="blocked.samples ?? 'Delete all samples'"
-            @click="session.call('clearRecords', undefined)">Clear</UiButton>
-          <UiButton :disabled="!!blocked.samples || !telemetry.records.length" :title="blocked.samples ?? 'Fit the samples'"
-            @click="session.call('finalize', undefined)">Finalize</UiButton>
+          <UiButton :variant="fitNext ? 'default' : 'primary'" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
+          <UiButton :variant="fitNext ? 'primary' : 'default'" :disabled="!!blocked.samples || !telemetry.records.length"
+            :title="blocked.samples ?? (telemetry.records.length ? 'Fit the samples' : 'No samples yet')" @click="session.call('finalize', undefined)">Finalize</UiButton>
         </div>
         <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
-        <div class="samples monospace">
+        <MarkerSliders>
+          <!-- The session restarts the servo debounced. -->
+          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
+        </MarkerSliders>
+        <div class="samples ui-controls native-controls">
           <span>Samples {{ telemetry.records.length }}</span>
-          <span v-if="captureFault" class="fault" role="alert" :title="captureFault.message">
-            <StateGlyph state="fault" :size="12" :title="captureFault.message" />{{ captureFault.code }}
+          <span v-if="captureFault" class="fault" role="alert" :title="inWords(captureFault).title">
+            <StateGlyph state="fault" :size="12" :title="inWords(captureFault).title" /><span>{{ inWords(captureFault).text }}</span>
           </span>
+          <span class="clear"><ConfirmPopover class="ui-small" icon="trash" action="Delete all samples" danger :disabled="!!blocked.samples || !telemetry.records.length"
+            :disabled-reason="blocked.samples ?? 'No samples yet'" @confirm="session.call('clearRecords', undefined)" /></span>
         </div>
-        <div class="records monospace ui-controls native-controls">
+        <div class="records">
           <div
             v-for="[index, record] in [...telemetry.records.entries()].reverse()"
             :key="index"
             @mouseenter="hover_record = index"
             @mouseleave="hover_record = null"
           >
-            <span>[{{ sampleNumber(index) }}] {{ printAngle(record.C.angle) }}</span>
-            <UiButton variant="quiet" icon="close" :disabled="!!blocked.samples" :title="blocked.samples ?? `Delete sample ${sampleNumber(index)}`"
-              :aria-label="`Delete sample ${sampleNumber(index)}`" @click="session.call('removeRecord', { index })" />
+            <span class="index">{{ index + 1 }}</span>
+            <span>X</span><span class="angle">{{ angle(record.C.angle.x) }}</span>
+            <span>Y</span><span class="angle">{{ angle(record.C.angle.y) }}</span>
+            <button type="button" class="delete" :disabled="!!blocked.samples" :title="blocked.samples ?? `Delete sample ${index + 1}`"
+              :aria-label="`Delete sample ${index + 1}`" @click="session.call('removeRecord', { index })"><UiIcon name="close" :size="10" /></button>
           </div>
         </div>
       </div>
@@ -295,28 +298,6 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
         </MirrorPad>
       </div>
     </div>
-    <Drawer v-model="drawer_height">
-      <UiPanel>
-        <RangeSlider v-model="app_config.cal_marker_size_mm" :min="10" :max="120" :neutral="60" :step="1">
-          <span>Marker Size</span>
-          <span>{{ app_config.cal_marker_size_mm.toFixed(1) }} mm</span>
-        </RangeSlider>
-      </UiPanel>
-      <UiPanel>
-        <RangeSlider v-model="app_config.cal_marker_ratio" :min="0.2" :max="1.2" :neutral="1.0" :step="0.02">
-          <span>Center Marker</span>
-          <span>{{ (app_config.cal_marker_ratio * 100).toFixed(0) }}%</span>
-        </RangeSlider>
-      </UiPanel>
-      <UiPanel>
-        <!-- The CAL visual-servo gain, live (the session restarts
-             the servo debounced; velocity-form — one real gain; see contract). -->
-        <RangeSlider v-model="state.servoGain" :min="1" :max="64" :neutral="16" :step="1">
-          <span>Servo Gain</span>
-          <span>{{ state.servoGain.toFixed(0) }}</span>
-        </RangeSlider>
-      </UiPanel>
-    </Drawer>
     <RemoteCanvasTeleport>
       <CrossHair :cx="baseline / 2 + marker_size" :cy="center_marker_size" weight="2" />
       <Marker :id="state.targetId.L" :size="marker_size" :cx="-baseline / 2" />
@@ -444,14 +425,13 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 <style scoped lang="scss">
 .cameras {
-  --foot: max(var(--h-caption), var(--drawer, 0px)); // the drawer, or its handle
   --top: var(--sp-8);
-  --pad-column: calc(var(--top) + var(--h-caption) + var(--h-control) + 2 * var(--sp-4) + var(--sp-8) + var(--foot) - var(--drawer, 0px));
+  --pad-column: calc(var(--top) + var(--h-caption) + var(--h-control) + 2 * var(--sp-4) + var(--sp-8));
   --picture-column: var(--pad-column);
   --beneath: .66;
   align-items: stretch;
   min-block-size: 100%;
-  padding-block: var(--top) calc(var(--sp-8) + var(--foot));
+  padding-block: var(--top) var(--sp-8);
 
   // The back bar stands over it.
   &.preview { --top: calc(var(--h-control) + 2 * var(--sp-4) + 1px + var(--sp-8)); }
@@ -467,35 +447,44 @@ const fitTooFew = computed(() => !!telemetry.fin && telemetry.fin.samples < tele
 
 .samples {
   display: flex;
+  align-items: center;
   gap: var(--sp-6);
   inline-size: 100%;
+  block-size: var(--h-control);
   margin-block-start: var(--sp-4);
   font-size: var(--fs-label);
-  line-height: var(--h-row);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  .fault { display: flex; align-items: center; gap: var(--sp-4); color: var(--danger-text); }
+  .fault { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; color: var(--danger-text); }
+  .fault > span:last-child { max-block-size: 100%; overflow: hidden; line-height: 1; white-space: normal; }
+  .clear { flex: none; margin-inline-start: auto; }
 }
 
-// The rest of the window's height, at least three rows.
+// The rest of the window's height, at least five rows.
 .records {
-  --row: calc(var(--h-control) + 1px);
   inline-size: 100%;
-  flex: 1 0 calc(3 * var(--row));
+  flex: 1 0 calc(5 * var(--h-table-row));
   block-size: 0;
   overflow-y: scroll;
   scrollbar-width: thin;
-  font-size: var(--fs-body);
+  font-size: var(--fs-label);
+  line-height: var(--h-table-row);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   & > * {
-    box-sizing: border-box;
-    block-size: var(--row);
-    padding-inline-start: var(--sp-6);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    border-block-start: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: 3ch 1ch 7ch 1ch 7ch auto;
+    column-gap: var(--sp-6);
+    block-size: var(--h-table-row);
     &:hover { background-color: var(--tint-1); }
   }
+  span { color: var(--text-muted); }
+  .index, .angle { text-align: end; }
+  .angle { color: var(--text); }
+  .delete { justify-self: end; display: grid; place-items: center; block-size: var(--h-table-row); padding: 0 var(--sp-2); border: 0; background: none; color: var(--text-muted); cursor: pointer; opacity: 0; }
+  .delete:hover { color: var(--text); }
+  .delete:disabled { visibility: hidden; }
+  :hover > .delete, .delete:focus-visible { opacity: 1; }
 }
 
 .spring { flex: 1; }

@@ -97,7 +97,7 @@ describe("camera control schema", () => {
 
   it("formatters render the readout units", () => {
     const by = Object.fromEntries(CAMERA_CONTROLS.map((c) => [c.key, c]));
-    expect(by.frame_rate.format(29.997)).toBe("30.00 FPS");
+    expect(by.frame_rate.format(29.997)).toBe("30.00 Hz");
     expect(by.exposure.format(8000)).toBe("8.00 ms");
     expect(by.gain.format(3.5)).toBe("3.50 dB");
     expect(by.black_level.format(1.25)).toBe("1.25 dB");

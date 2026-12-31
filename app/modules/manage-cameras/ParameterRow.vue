@@ -24,17 +24,15 @@ export type Parameter = {
 
 <script setup lang="ts">
 import RangeSlider from "@src/ui/RangeSlider.vue";
-import UiRow from "@src/ui/UiRow.vue";
 import UiSelect from "@src/ui/UiSelect.vue";
 
 const { parameter: p } = defineProps<{ parameter: Parameter }>();
 </script>
 
 <template>
-  <UiRow :label="p.label">
-    <template #mode>
-      <UiSelect v-model="p.mode.model.value" :label="`${p.label} mode`" :options="p.mode.options" :title="p.mode.title" />
-    </template>
+  <div class="parameter">
+    <span class="name">{{ p.label }}</span>
+    <span class="choice"><UiSelect v-model="p.mode.model.value" :label="`${p.label} mode`" :options="p.mode.options" :title="p.mode.title" /></span>
     <RangeSlider
       v-model="p.slider.value"
       :min="p.min()"
@@ -45,5 +43,13 @@ const { parameter: p } = defineProps<{ parameter: Parameter }>();
       :aria-label="p.label"
       :entry="{ readout: p.readout(), value: p.editValue(), units: p.editUnits, commit: p.commit }"
     />
-  </UiRow>
+  </div>
 </template>
+
+<style scoped>
+/* The slider goes below where it would be shorter than a slider may be; both end where the picture does. */
+.parameter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2) var(--sp-4); }
+.name { flex: 1 0 var(--w-label); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
+.choice { flex: none; display: grid; inline-size: var(--w-select); }
+.parameter > :not(.name, .choice) { flex: 1 1 var(--w-slider-min); min-inline-size: var(--w-slider-min); }
+</style>

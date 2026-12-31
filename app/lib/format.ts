@@ -17,6 +17,14 @@ function significant(value: number, digits: number): string {
 const finite = (value: number | null | undefined): value is number =>
   value != null && Number.isFinite(value);
 
+/** `2026-11-21 17:26`, local; text that is no date stays as it is. */
+export function formatDateTime(when: number | string | null | undefined): string {
+  if (when == null || when === "") return EMPTY;
+  const at = new Date(when), two = (n: number) => String(n).padStart(2, "0");
+  if (Number.isNaN(at.getTime())) return String(when);
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
 export function formatVolts(volts: number | null | undefined): string {
   return finite(volts) ? fixed(volts, 1) + " V" : EMPTY;
 }

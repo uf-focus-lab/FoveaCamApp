@@ -28,7 +28,8 @@ describe("the self-calibration strip", () => {
     expect(of("Rolls inconsistent, not applied")).toBe("warning");
     for (const name of ["Matches disagree", "Too large a change", "Mirrors switched off"]) expect(of(name), name).toBe("fault");
     expect(of("Stopped")).toBe("idle");
-    expect(stripStatus(STATES.Measured!, { code: "busy", message: "x" })).toEqual({ state: "fault", title: "x", code: "busy" });
+    expect(stripStatus(STATES.Measured!, { code: "busy", message: "x" })).toEqual({ state: "fault", title: "x · busy", text: "x" });
+    expect(stripStatus(STATES["Poses skipped"]!, null)).toMatchObject({ text: "3 skipped", title: expect.stringContaining("no_match") });
   });
 
   it("marks the parameter that keeps Apply from working, and none as sound when the matches disagree", () => {

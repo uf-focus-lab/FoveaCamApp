@@ -19,7 +19,6 @@ import StreamView from "@src/components/StreamView.vue";
 import NavBack from "@src/components/NavBack.vue";
 import CameraRole from "@src/components/CameraRole.vue";
 import NoCameras from "@src/components/NoCameras.vue";
-import Badge from "@src/components/Badge.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
 import StateGlyph from "@src/components/StateGlyph.vue";
@@ -29,6 +28,8 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiPanel from "@src/ui/UiPanel.vue";
 import UiRow from "@src/ui/UiRow.vue";
+import type { Status } from "@src/ui/status";
+import { formatDateTime } from "@lib/format";
 import "@src/ui/native-controls.css";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import { DictionaryTypeSelector } from "./dictionary-selector";
@@ -77,6 +78,15 @@ function degrees(rad: number): string {
   return ((rad * 180) / Math.PI).toFixed(2);
 }
 
+type Known = { fov: { x: number; y: number } | null; rms: number | null };
+const fovText = (view: Known | null) => view?.fov ? `X ${degrees(view.fov.x)}° Y ${degrees(view.fov.y)}°` : "—";
+/** A good solve stays well under a pixel. */
+const RMS_LIMIT_PX = 1;
+function rmsOf({ rms, fov }: Known): { state: Status; title: string } {
+  if (rms == null) return { state: "idle", title: fov ? "This record keeps no error" : "Not calibrated" };
+  return { state: rms < RMS_LIMIT_PX ? "ok" : "warning", title: `Reprojection error of the stored solve, rms: good below ${RMS_LIMIT_PX} px` };
+}
+
 function stroke(): number {
   return Math.max(telemetry.size.width, telemetry.size.height, 1) * 0.006;
 }
@@ -100,27 +110,27 @@ const pendingWrites = usePendingWrites();
 <template>
   <NoCameras v-if="!state.activeSerial && !views.length" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else-if="!state.activeSerial" class="items ui-controls native-controls">
-    <UiButton class="refresh" icon="refresh" title="Look for cameras again" @click="session.call('refresh', undefined)">Refresh</UiButton>
-    <UiPanel v-for="v in views" :key="v.info.serial" class="camera" line :title="`${v.info.vendor} ${v.info.model}`">
-      <template #head>
-        <Badge color="#aaa">Serial {{ v.info.serial }}</Badge>
+    <header class="head">
+      <span>Camera</span><span class="calibrate">Calibrate</span>
+      <UiButton class="refresh" variant="quiet" icon="refresh" title="Look for cameras again" aria-label="Look for cameras again" @click="session.call('refresh', undefined)" />
+    </header>
+    <section v-for="v in views" :key="v.info.serial" class="camera" :aria-label="`Camera ${v.info.serial}`">
+      <div class="who" :title="`${v.info.vendor} ${v.info.model} · serial ${v.info.serial}`">
+        <span>{{ v.info.serial }}</span>
         <CameraRole v-if="v.role" :role="(v.role as any)" />
-        <StateGlyph v-if="!v.fov" state="idle" title="Not calibrated" />
-        <span class="actions">
-          <UiButton @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Checker)</UiButton>
-          <UiButton @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))">Calibrate (Marker)</UiButton>
-          <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
-          <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
-            title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
-            @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
-        </span>
-      </template>
-      <div v-if="v.fov" class="facts">
-        <span title="Calibrated at">{{ v.calibrated_at ? new Date(v.calibrated_at).toLocaleString() : "N/A" }}</span>
-        <span>FOV X {{ degrees(v.fov.x) }}&deg; Y {{ degrees(v.fov.y) }}&deg;</span>
-        <span v-if="v.rms != null">RMS {{ v.rms.toFixed(3) }} px</span>
       </div>
-    </UiPanel>
+      <dl class="facts">
+        <div class="rms" :class="rmsOf(v).state" :title="rmsOf(v).title"><dt>RMS</dt><dd>{{ v.rms == null ? "—" : `${v.rms.toFixed(3)} px` }}<StateGlyph :state="rmsOf(v).state" :title="rmsOf(v).title" :size="12" /></dd></div>
+        <div class="fov"><dt>FOV</dt><dd>{{ fovText(v) }}</dd></div>
+        <div title="Calibrated at"><dd>{{ formatDateTime(v.calibrated_at) }}</dd></div>
+      </dl>
+      <UiButton class="method" title="Calibrate with a checkerboard" @click="((state.method = 'CHECKER'), session.call('select', { serial: v.info.serial }))">Checker</UiButton>
+      <UiButton class="method" title="Calibrate with a marker board" @click="((state.method = 'MARKER'), session.call('select', { serial: v.info.serial }))">Marker</UiButton>
+      <!-- Also for a record that no longer reads: `calibrated_at` without a field of view. -->
+      <ConfirmPopover icon="trash" action="Delete permanently" danger :disabled="!v.fov && !v.calibrated_at" disabled-reason="Nothing to reset"
+        title="Reset: permanently deletes this camera's calibration. Records shared with other cameras keep their other bindings"
+        @confirm="session.call('resetCalibration', { serial: v.info.serial })" />
+    </section>
   </div>
 
   <div v-else class="view ui-controls native-controls">
@@ -157,10 +167,7 @@ const pendingWrites = usePendingWrites();
             <span>&times;</span>
             <UiNumberField v-model="pattern_h" label="Pattern height, corners" :min="2" :max="999" :step="1" :digits="0" />
           </UiRow>
-          <RangeSlider v-model.number="pattern_size_mm" class="square" :min="1" :max="50" :step="1" title="Side of a projected square">
-            <span>Square</span>
-            <span>{{ pattern_size_mm.toFixed(2) }} mm</span>
-          </RangeSlider>
+          <RangeSlider v-model="pattern_size_mm" class="slider" label="Square" unit="mm" :digits="2" editable title="Side of a projected square" :min="1" :max="50" :step="1" />
           <UiRow label="Corners"><template #value>{{ telemetry.detection?.points.length ?? 0 }}</template></UiRow>
         </template>
         <template v-else>
@@ -171,22 +178,22 @@ const pendingWrites = usePendingWrites();
               @update:model-value="(v: PreDefinedDictionary) => (state.dictionary = v)"
             />
           </UiRow>
-          <RangeSlider v-model.number="state.scale" class="square" :min="1" :max="8" :step="1">
-            <span>Detector Downscale</span>
+          <RangeSlider v-model.number="state.scale" class="slider" :min="1" :max="8" :step="1" title="The detector works on a picture this many times smaller">
+            <span>Downscale</span>
             <span>1 / {{ state.scale }}</span>
           </RangeSlider>
         </template>
-        <UiRow label="Calibrated"><template #value>{{ activeView?.calibrated_at ? new Date(activeView.calibrated_at).toLocaleString() : "—" }}</template></UiRow>
-        <UiRow label="FOV"><template #value>{{ activeView?.fov ? `X ${degrees(activeView.fov.x)}°, Y ${degrees(activeView.fov.y)}°` : "—" }}</template></UiRow>
+        <UiRow label="Calibrated"><template #value>{{ formatDateTime(activeView?.calibrated_at) }}</template></UiRow>
+        <UiRow label="FOV"><template #value>{{ fovText(activeView) }}</template></UiRow>
         <UiRow label="Last RMS" title="Error of the last solve"><template #value>{{ telemetry.lastRms != null ? `${telemetry.lastRms.toFixed(3)} px` : "—" }}</template></UiRow>
       </UiPanel>
-      <UiPanel class="samples" :title="`Captured Records (${telemetry.recordCount})`">
+      <UiPanel class="samples" :title="`Samples ${telemetry.recordCount}`">
         <div class="records">
           <RecordChip v-for="rec in telemetry.records" :key="rec.id" :record="rec" :session="session" />
         </div>
         <div class="buttons">
           <span class="needed" :class="{ hidden: enough }" :title="shortfall">{{ telemetry.sampleCount }} / {{ MIN_SOLVE_SAMPLES }}</span>
-          <UiButton :disabled="!telemetry.detection" @click="session.call('capture', undefined)">Capture</UiButton>
+          <UiButton :disabled="!telemetry.detection" :title="telemetry.detection ? 'Keep this view as a sample' : 'No pattern in view'" @click="session.call('capture', undefined)">Capture</UiButton>
           <UiButton variant="primary" :disabled="!enough" :pending="telemetry.busy"
             :title="enough ? 'Solve and persist the intrinsic calibration' : shortfall"
             @click="session.call('calibrateNow', undefined)">Calibrate</UiButton>
@@ -206,10 +213,19 @@ const pendingWrites = usePendingWrites();
 <style scoped>
 .hidden { visibility: hidden; }
 
-.items { max-inline-size: 120ch; margin-inline: auto; padding: var(--sp-8); }
-.refresh { display: flex; margin-inline-start: auto; }
-.actions { display: flex; gap: var(--sp-4); margin-inline-start: auto; }
-.facts { display: flex; gap: var(--sp-12); color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.items { inline-size: fit-content; max-inline-size: 100%; box-sizing: border-box; margin-inline: auto; padding: var(--sp-8); font-variant-numeric: tabular-nums; }
+.head, .camera { display: grid; grid-template-columns: minmax(0, 1fr) var(--w-label) var(--w-label) var(--h-control); gap: 0 var(--sp-4); align-items: center; }
+.head { color: var(--text-muted); font-size: var(--fs-label); }
+.calibrate { grid-column: 2 / span 2; text-align: center; }
+.camera { padding-block: var(--sp-4); border-block-start: 1px solid var(--border); }
+.who { display: flex; align-items: center; gap: var(--sp-8); block-size: var(--h-row); }
+.facts { grid-row: 2; display: flex; gap: var(--sp-12); margin: 0; block-size: var(--h-row); padding-inline-end: var(--sp-12); white-space: nowrap; }
+.facts > div { display: flex; align-items: center; gap: var(--sp-6); inline-size: 16ch; }
+.facts > .fov { inline-size: 24ch; }
+.facts dt { color: var(--text-muted); font-size: var(--fs-label); }
+.facts dd { display: flex; align-items: center; gap: var(--sp-4); margin: 0; }
+.rms.warning dd { color: var(--warn); }
+.camera > :not(.who, .facts) { grid-row: 1 / span 2; }
 
 /* The picture, as large as fits, and beside it the settings and the samples. */
 .view {
@@ -225,20 +241,21 @@ const pendingWrites = usePendingWrites();
 .picture { display: grid; place-items: start center; padding-inline: var(--sp-8); padding-block-start: var(--sp-8); }
 .stream {
   inline-size: min(100%, var(--stream));
+  min-inline-size: var(--w-picture-min);
   aspect-ratio: 4 / 3;
 }
-.side { --row-max: var(--w-slider); display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
+.side { --row-max: none; display: flex; flex-direction: column; min-block-size: 0; border-inline-start: 1px solid var(--border); }
+.slider { margin-inline-start: auto; }
 .samples { flex: 1; min-block-size: 0; }
 .records {
   flex: 1;
   min-block-size: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--w-picture-min), 50% - var(--sp-4) / 2), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sp-4);
   align-content: start;
   overflow-y: auto;
 }
-.square, .buttons { max-inline-size: var(--w-slider); }
 .buttons { position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: var(--sp-2) var(--sp-4); }
 .buttons > .pending { position: absolute; inset: auto var(--sp-4) 0 auto; block-size: var(--h-control); }
 .needed { grid-area: 1 / 2; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; text-align: center; }

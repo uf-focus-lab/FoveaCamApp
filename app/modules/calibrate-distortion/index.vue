@@ -17,9 +17,6 @@ import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { formatNumber, type FormatNumberOptions } from "@lib/util";
-import { createMat } from "@lib/mat";
-import type { Point2d } from "core/Geometry";
 import { calibrateDistortion } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
@@ -32,7 +29,6 @@ import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiRow from "@src/ui/UiRow.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
-import Matrix from "@src/components/Matrix.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 
@@ -66,17 +62,8 @@ const marker_zoom = ref(1.0);
 // reactively from the triple's `baseline_mm` (legacy app value, else 200).
 const baseline = useTripleBaseline(() => state.configPath);
 
-function formatPos(pos?: Point2d): string {
-  if (!pos) return "X ---.--V, Y ---.--V";
-  const options: FormatNumberOptions = { unit: "V", plusSign: true, decimals: 2, digitsBeforePoint: 3 };
-  return `X ${formatNumber(pos.x, options)}, Y ${formatNumber(pos.y, options)}`;
-}
-
-function toMat(H: number[]) {
-  const m = createMat(Float64Array, [3, 3]);
-  m.set(H);
-  return m;
-}
+const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value).toFixed(2)}`;
+const volts = (value?: number) => (value === undefined ? "—" : `${signed(value)} V`);
 
 </script>
 
@@ -105,7 +92,7 @@ function toMat(H: number[]) {
       </StreamView>
       <div class="rows">
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-        <UiRow label="Mirror"><template #value><span class="volts">{{ formatPos(telemetry.mirror?.left) }}</span></template></UiRow>
+        <UiRow label="Mirror" aligned><template #value><span class="axis">X {{ volts(telemetry.mirror?.left.x) }}</span><span class="axis">Y {{ volts(telemetry.mirror?.left.y) }}</span></template></UiRow>
       </div>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjL" :theme="THEME.L">
         <circle
@@ -131,14 +118,14 @@ function toMat(H: number[]) {
       </StreamView>
       <div class="rows ui-controls native-controls">
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-        <UiRow label="Marker Size"><UiNumberField v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
-        <UiRow label="Marker Zoom"><UiNumberField v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
+        <UiRow label="Marker size"><UiNumberField class="wide" v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" /></UiRow>
+        <UiRow label="Marker zoom"><UiNumberField class="wide" v-model="marker_zoom" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" /></UiRow>
       </div>
       <div class="homographies">
         <template v-for="role in (['L', 'R'] as const)" :key="role">
           <figure v-if="telemetry.projection[role]" :title="`${ROLE[role]} homography`">
             <figcaption :style="{ color: THEME[role] }">{{ role }}</figcaption>
-            <Matrix :mat="toMat(telemetry.projection[role]!.H)" :round="2" />
+            <div class="matrix"><span v-for="(value, i) in telemetry.projection[role]!.H" :key="i">{{ signed(value) }}</span></div>
           </figure>
         </template>
       </div>
@@ -166,7 +153,7 @@ function toMat(H: number[]) {
       </StreamView>
       <div class="rows">
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-        <UiRow label="Mirror"><template #value><span class="volts">{{ formatPos(telemetry.mirror?.right) }}</span></template></UiRow>
+        <UiRow label="Mirror" aligned><template #value><span class="axis">X {{ volts(telemetry.mirror?.right.x) }}</span><span class="axis">Y {{ volts(telemetry.mirror?.right.y) }}</span></template></UiRow>
       </div>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjR" :theme="THEME.R">
         <circle
@@ -189,13 +176,14 @@ function toMat(H: number[]) {
 
 <style scoped>
 .cameras {
-  --w-number: var(--w-select); /* "1000.0 mm" */
   /* Two captions and the rows between the pictures. */
-  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + var(--sp-2) + var(--h-control) + var(--h-row));
+  --picture-column: calc(2 * var(--sp-8) + 2 * var(--h-caption) + 3 * var(--sp-4) + var(--sp-2) + 2 * var(--h-control));
 }
 .rows { display: grid; gap: var(--sp-2); inline-size: 100%; margin-block: var(--sp-4); }
 .homographies { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--sp-4); inline-size: 100%; margin-block-start: var(--sp-4); }
 figure { margin: 0; }
 figcaption { block-size: var(--h-row); font-size: var(--fs-label); line-height: var(--h-row); font-weight: 600; }
-.volts { white-space: pre; }
+.wide { --w-number: var(--w-select); } /* "1000.0 mm" */
+.matrix { display: grid; grid-template-columns: repeat(3, 8ch); font-size: var(--fs-label); line-height: var(--h-table-row); text-align: end; font-variant-numeric: tabular-nums; }
+.axis { display: inline-block; min-inline-size: 12ch; text-align: end; }
 </style>

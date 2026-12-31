@@ -604,7 +604,7 @@ onMounted(() => {
           <UiPanel class="files" title="Files" line>
             <UiRow label="Default save directory" title="Base folder for captures & recordings. Empty = auto (external drive, else ~/Downloads). Red outline = not writable. New destinations only.">
               <UiTextField :model-value="default_save_dir ?? ''" label="Default save directory" :invalid="!saveDirValid"
-                placeholder="auto (external drive or ~/Downloads)" @update:model-value="setSaveDir" />
+                placeholder="auto" @update:model-value="setSaveDir" />
             </UiRow>
             <UiRow label="Recording compression" title="zlib is lossless and plays back like raw, but may drop frames at full-rate 12-bit on all three cameras (drops shown in the record button's hover). New recordings only; running ones keep their method.">
               <UiSelect class="field" v-model="record_compression" label="Recording compression" :options="[{ value: 'none', label: 'None (raw)' }, { value: 'zlib', label: 'zlib (lossless)' }]" />
@@ -612,11 +612,11 @@ onMounted(() => {
           </UiPanel>
 
           <UiPanel class="marker" title="Calibration marker" line>
-            <UiRow label="Size" title="Applies live to open Extrinsic / Drift calibration windows.">
+            <UiRow label="Marker size" title="Applies live to open Extrinsic / Drift calibration windows.">
               <UiNumberField class="field" v-model="cal_marker_size_mm" label="Calibration marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
             </UiRow>
-            <UiRow label="Ratio" title="Inner/outer marker diameter ratio. Applies live.">
-              <UiNumberField class="field" v-model="cal_marker_ratio" label="Calibration marker ratio" unit="×" :min="0.1" :max="2" :step="0.01" :digits="2" />
+            <UiRow label="Center marker" title="Size of the center marker, of the others. Applies live.">
+              <UiNumberField class="field" v-model="cal_marker_ratio" label="Center marker" unit="×" :min="0.1" :max="2" :step="0.01" :digits="2" />
             </UiRow>
           </UiPanel>
 
@@ -625,7 +625,7 @@ onMounted(() => {
               <div class="anaglyph" role="group" aria-label="Anaglyph style">
                 <UiButton v-for="card in anaglyphCardList" :key="card.style" class="swatch" :class="{ selected: card.selected }" :pressed="card.selected"
                   :aria-label="card.label" :title="`${card.label} · left ${card.leftColor}, right ${card.rightColor}`" @click="selectAnaglyph(card.style)">
-                  <span :style="{ backgroundColor: card.leftCss }">L</span><span :style="{ backgroundColor: card.rightCss }">R</span>
+                  <span :class="{ bright: card.leftColor.toLowerCase() === 'cyan' }" :style="{ backgroundColor: card.leftCss }">L</span><span :class="{ bright: card.rightColor.toLowerCase() === 'cyan' }" :style="{ backgroundColor: card.rightCss }">R</span>
                 </UiButton>
               </div>
             </UiRow>
@@ -777,7 +777,8 @@ onMounted(() => {
 .anaglyph { display: flex; gap: var(--sp-4); }
 .anaglyph .swatch { overflow: hidden; padding: 0; }
 .swatch :deep(.button-label) { display: flex; }
-.swatch :deep(.button-label > span) { inline-size: var(--h-control); line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; text-shadow: 0 0 3px #000; }
+.swatch :deep(.button-label > span) { inline-size: var(--h-control); line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: 700; }
+.swatch :deep(.button-label > .bright) { color: var(--bg-chrome); }
 .swatch.selected { outline: 2px solid var(--accent-bright); }
 .triple { flex: 0 1 42ch; }
 .acts { flex: none; display: flex; gap: var(--sp-2); margin-inline-start: auto; }
@@ -789,8 +790,8 @@ h4 { margin: var(--sp-4) 0 0; color: var(--text-muted); font-size: var(--fs-labe
 .kind { flex: none; inline-size: 9ch; color: var(--text-muted); font-size: var(--fs-label); }
 .kind.intrinsic, .role { color: var(--accent-bright); }
 .role { flex: none; inline-size: 2ch; font-weight: 700; }
-.tag { flex: 0 1 12ch; overflow: hidden; text-overflow: ellipsis; }
-.time { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tag { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.time { flex: none; font-variant-numeric: tabular-nums; }
 .viz-body { display: flex; inline-size: 72ch; max-inline-size: 100%; block-size: 60vh; }
 .toast {
   position: fixed; z-index: 200; inset-block-end: var(--sp-12); inset-inline-start: 50%; transform: translateX(-50%);

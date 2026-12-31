@@ -11,6 +11,7 @@
 // that module is core-importing and must stay out of the renderer). Store injected.
 // spec: docs/spec/application/calibration.md#calibration-data
 
+import { formatDateTime } from "./format.js";
 import { getCameraKey, ROLE, type Role } from "./camera-config.js";
 import type { PointingDrift } from "./pointing-drift.js";
 import {
@@ -390,13 +391,12 @@ export interface RecordRow {
 }
 
 export function recordRow(rec: CalibrationRecord): RecordRow {
-  const d = new Date(rec.outer.created);
   return {
     id: rec.id,
     kind: rec.inner.kind,
     count: datapointCount(rec),
     created: rec.outer.created,
-    localeTime: isNaN(d.getTime()) ? rec.outer.created : d.toLocaleString(),
+    localeTime: formatDateTime(rec.outer.created),
     label: rec.outer.label,
     computed: !!rec.inner.computed,
     aggregated: !!rec.outer.sources?.length,
