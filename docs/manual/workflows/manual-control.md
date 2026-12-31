@@ -21,10 +21,10 @@ Three live columns sit across the top:
   showing the mirror's position. A faint trace on the bar previews
   where each saved set-point would drive this mirror.
 - **Center Wide** (orange) — two stacked views. The upper one is the selected
-  center view, titled after the current **View** mode. The lower one is the
+  center view; its title is the view selector. The lower one is the
   clickable wide view you steer on; it carries the target overlay (a dot at the
   current target, with a small angle readout). Below the two views are the
-  **Zoom** field and the **View** selector.
+  **Zoom** field and the **Capture** button.
 - **Right Fovea** (greenyellow) — the right fovea view and its voltage bar, the
   mirror image of the left column.
 
@@ -102,7 +102,7 @@ The rest of the drawer holds:
   **Trigger sync** (one hardware pulse exposes both foveas as a true stereo
   pair, paced by the pair's exposure budget). See *Capturing and recording*.
 - **Zoom** (field above the drawer) — magnification of the sliced center crop.
-- **View** — the center view content: **Sliced** (a magnified crop
+- **The upper view's title** — the center view content: **Sliced** (a magnified crop
   around the target), **Disparity** (the left-vs-right
   difference of the aligned foveas), **Anaglyph** (the two foveas overlaid in
   the configured red/cyan style), or **SGBM** (a stereo depth heatmap).
@@ -136,7 +136,7 @@ The rest of the drawer holds:
   rate set by the pair's exposure — the per-camera frame-rate setting no longer
   applies (shorten the exposure to go faster). The selector is always available;
   while it is waiting to engage the active option tints amber and the **Status**
-  line reads *free-run — waiting*, with the reason in the title-bar warning tray.
+  line names the reason, such as *L ≠ R exposure*.
   Once engaged the Status line shows the achieved rate and pulse width.
 - The title-bar record button (or `Cmd/Ctrl-R`) writes raw left/center/right
   streams to disk. See [Recording and Capture](./recording-and-capture.md)

@@ -26,6 +26,7 @@ import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge, vergeToVergence } from "@lib/stereo";
 import { refusalOf } from "@lib/mirror-refusal";
+import { triggerWaiting } from "@lib/trigger-sync";
 import { isHalt } from "@lib/motion-status";
 import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
@@ -273,8 +274,7 @@ const captureStatus = computed<{ text: string; tone: string; title?: string }>(
             title,
           };
     }
-    const reason = telemetry.trigger_blocked ?? "waiting to engage";
-    return { text: "free-run — waiting", tone: "warn", title: reason };
+    return triggerWaiting(telemetry.trigger_blocked);
   },
 );
 
@@ -365,20 +365,18 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
         </template>
       </StreamView>
       <div class="report">
-        <span class="name">Vergence</span>
-        <span class="value" title="Vergence">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span>
-        <span class="name">Depth</span>
-        <span class="value depth" title="Depth">{{ depthText }} m</span>
+        <span class="number" title="Vergence"><span class="name">Vergence</span><span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span></span>
+        <span class="number" title="Depth"><span class="name">Depth</span><span class="value depth">{{ depthText }} m</span></span>
         <div class="state">
-          <!-- A halt stands in the title row of both eyes. -->
-          <StateGlyph :class="{ hidden: !mark || halted }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
-          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault', hidden: halted }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
           <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
           <!-- Drags ride the tracker override (spec §drag); this badge mirrors
                the propagated flag, NOT the programmatic-only PID slot. -->
           <span class="override" :class="{ hidden: !telemetry.overridden }"
             title="Target pinned by pointer drag (tracker override; both eyes follow the cursor ray in parallel, vergence at infinity)"
             ><UiIcon name="pin" :size="14" /></span>
+          <!-- A halt stands in the title row of both eyes. -->
+          <StateGlyph :class="{ hidden: !mark || halted }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
+          <span class="status" :class="{ fault: telemetry.fault?.state === 'fault', hidden: halted }" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
         </div>
       </div>
       <!-- The Debugger sub-window toggle lives in the title bar (AppMeta.debugWindow). -->
@@ -608,7 +606,7 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
   display: flex;
   block-size: var(--h-caption);
   align-items: center;
-  column-gap: var(--sp-4);
+  column-gap: var(--sp-12);
   inline-size: 100%;
   margin-block-start: var(--sp-4);
   color: var(--text-muted);
@@ -616,18 +614,22 @@ const statusText = computed(() => telemetry.fault ? halted.value ? halted.value.
   white-space: nowrap;
   user-select: none;
 }
-.report .value { color: var(--text); font-size: var(--fs-title); font-variant-numeric: tabular-nums; text-align: right; min-inline-size: 7ch; }
-.report .depth { min-inline-size: 8ch; }
+.number { flex: none; display: flex; align-items: baseline; gap: var(--sp-4); }
+/* The place after the number, not before it, takes its change of length. */
+.value { color: var(--text); font-size: var(--fs-title); font-weight: 600; font-variant-numeric: tabular-nums; min-inline-size: 7ch; }
+.depth { min-inline-size: 8ch; }
 /* The units tell the two numbers apart. */
 @container report (inline-size < 320px) { .name { display: none; } }
-.state { flex: 1; min-inline-size: 0; margin-inline-start: var(--sp-4); display: flex; align-items: center; gap: var(--sp-4); }
-.status { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
+.state { flex: 1; min-inline-size: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
+.status { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: var(--fs-body); }
 .override { display: grid; color: var(--warn); }
 .actions { display: flex; gap: var(--sp-2); margin-inline-start: auto; }
 .auto-hint { color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; }
 .loop-status { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .loop-status :deep(.state-glyph) { margin-inline-end: var(--sp-4); vertical-align: middle; }
 .hidden { visibility: hidden; }
+/* Its marks stand before the text, which keeps the picture's edge. */
+.state > .hidden { display: none; }
 .muted { color: var(--text-muted); }
 /* No calibrated magnification: the zoom falls back to 1. */
 .warn, .uncal { color: var(--warn); }
