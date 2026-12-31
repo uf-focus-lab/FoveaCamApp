@@ -9,7 +9,7 @@ Despite its name, this app does **not** calibrate lens distortion — that is [I
 The screen is three columns, one per camera. While the app runs, a continuous loop reads the marker the **Center** camera is tracking and points *both* mirrors at that same wide-angle direction, so the fovea cameras look where the center is looking. If the center marker is lost, the mirrors park at their origin.
 
 - **Left** and **Right** columns each show two stacked previews: the raw fovea camera view (with green marker-detection dots and a **✓ / ✗ Marker** input), and below it a **Homography Projection** view — that same fovea image warped into the wide frame. **Mirror** between the two shows the mirror's voltage at the last center detection.
-- **Center** column shows the raw wide preview with its own marker input, plus **Marker size** and **Fovea marker** number fields that size the markers the app projects onto the rig display. Below them, **Homography** draws the frame of a fovea picture as the camera gives it (dashed) and where each eye's live homography puts it, with the two 3×3 matrices.
+- **Center** column shows the raw wide preview with its own marker input, plus **Marker size** and **Fovea marker** number fields that size the markers the app projects onto the rig display. Below them, **Homography** draws the frame of a fovea picture as the camera gives it (dashed) and where each eye's live homography puts it. Below it, for each eye, the offset of the picture's first corner in fovea pixels (across, down), its size and its clockwise turn, then the two 3×3 matrices they are read from.
 
 If the mirror output goes off, press **▶** beside the eye's name once it is back: both mirrors follow the center marker again.
 
