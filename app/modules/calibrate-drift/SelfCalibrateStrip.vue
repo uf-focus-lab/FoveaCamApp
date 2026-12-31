@@ -74,29 +74,30 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
           @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
         <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
           unit="m" :min="1" :max="1000" :step="0.5" :digits="2" :empty-value="0" placeholder="—" :disabled="running" />
-        <UiButton class="run" icon="check" variant="primary" :title="applyBlocked ?? applyTitle(rows)" :disabled="!!applyBlocked"
+        <UiButton class="run" icon="check" :variant="applyBlocked ? 'default' : 'primary'" :title="applyBlocked ?? applyTitle(rows)" :disabled="!!applyBlocked"
           :pending="applying" @click="apply">Apply</UiButton>
       </div>
-      <div class="line status">
+      <div class="line status" :class="status.state">
         <StateGlyph :state="status.state" :title="status.title" />
         <span class="progress" title="Pose">{{ progress }}</span>
         <span class="count" title="Matches">{{ measured.samples || "—" }}</span>
         <span class="count" title="Matches that agree with one drift">{{ inliers }}</span>
-        <span class="code" :class="{ failed: status.state === 'fault' }" :title="status.title">{{ status.code }}</span>
+        <span class="words" :title="status.title">{{ status.text }}</span>
       </div>
       <div class="parameters">
-        <div v-for="row in rows" :key="row.key" class="parameter" :class="{ zoom: row.old !== null }" :title="row.title">
+        <div v-for="row in rows" :key="row.key" class="parameter" :title="row.title">
           <span class="label">{{ row.label }}</span>
-          <svg class="bar" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true">
+          <span class="lane"><svg class="bar" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true">
             <path class="axis" d="M-1 0H1M0 -1V1" />
             <path class="saved" :d="`M${row.saved} -1V1`" />
             <template v-if="row.bar">
               <rect class="sigma" :class="row.status" :x="row.bar.low" y="-.6" :width="row.bar.high - row.bar.low" height="1.2" />
               <path class="value" :class="row.status" :d="`M${row.bar.value} -.8V.8`" />
             </template>
-          </svg>
-          <span class="number"><span v-if="row.old" class="dim">{{ row.old }}→</span><span :class="{ kept: row.kept }">{{ row.value }}</span></span>
-          <span class="number dim" :title="`One standard deviation, ${row.unit}`">{{ row.sigma }}<span class="unit">&nbsp;{{ row.unit }}</span></span>
+          </svg><span v-if="row.old" class="dim">{{ row.old }} →</span></span>
+          <span class="number"><span :class="{ kept: row.kept }">{{ row.value }}</span></span>
+          <span class="number dim" :title="`One standard deviation, ${row.unit}`">{{ row.sigma }}</span>
+          <span class="unit dim">{{ row.unit }}</span>
           <StateGlyph :state="row.status" :title="row.statusTitle" :size="12" />
         </div>
       </div>
@@ -116,15 +117,19 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .status, .parameter { font: var(--fs-label)/var(--h-table-row) var(--ui-mono); white-space: pre; font-variant-numeric: tabular-nums; }
 .progress { inline-size: 7ch; }
 .count { inline-size: 5ch; text-align: end; color: var(--text-dim); }
-.code { min-inline-size: 0; margin-inline-start: var(--sp-4); overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
-.code.failed { color: var(--danger-text); }
-.parameter { display: grid; grid-template-columns: 8ch minmax(12px, 1fr) 6ch 11ch 12px; align-items: center; gap: var(--sp-6); }
+.words { min-inline-size: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
+.status.ok .words { color: var(--ok); }
+.status.warning .words { color: var(--warn); }
+.status.fault .words { color: var(--danger-text); }
+/* Why it ended needs the room, and nothing was counted. */
+.status.fault .count { display: none; }
+.parameter { display: grid; grid-template-columns: 8ch minmax(0, 1fr) 6ch 5ch 4ch 12px; align-items: center; gap: var(--sp-6); }
 .label { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
 .number { text-align: end; font-variant-ligatures: none; }
 .dim { color: var(--text-dim); }
+.lane { display: flex; align-items: center; gap: var(--sp-4); min-inline-size: 0; overflow: hidden; }
 .kept { color: var(--text-dim); text-decoration: line-through; }
-.parameter.zoom { grid-template-columns: 8ch minmax(12px, 1fr) 11ch 8ch 12px; }
-.bar { display: block; inline-size: 100%; block-size: 10px; }
+.bar { display: block; flex: 1; min-inline-size: 0; block-size: 10px; }
 .bar > * { fill: none; vector-effect: non-scaling-stroke; }
 .axis { stroke: var(--tint-4); }
 .saved { stroke: var(--text-dim); stroke-dasharray: 2 2; }
@@ -138,14 +143,14 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
 .value.warning { stroke: var(--warn); }
 .value.fault { stroke: var(--danger-text); }
 .value.idle { stroke: var(--text-faint); }
+@container (max-width: 380px) { .strip { grid-template-columns: var(--w-label) minmax(0, 1fr); } }
 @container (max-width: 352px) {
   .strip { grid-template-columns: var(--w-number) minmax(0, 1fr); gap: var(--sp-2) var(--sp-6); }
   .map { grid-row: 3; }
   .controls, .status { grid-column: 1 / -1; }
   .run { gap: var(--sp-4); }
   .range { flex: 1 1 var(--w-number); }
-  .parameter { grid-template-columns: 8ch minmax(0, 1fr) 6ch 6ch 12px; gap: var(--sp-2); }
-  .parameter.zoom { grid-template-columns: 8ch minmax(0, 1fr) 11ch 5ch 12px; }
+  .parameter { grid-template-columns: 8ch minmax(0, 1fr) 6ch 5ch 12px; gap: var(--sp-2); }
   .unit { display: none; }
 }
 </style>

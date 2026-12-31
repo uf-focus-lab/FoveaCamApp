@@ -129,8 +129,9 @@ control are the same in all states.
 - **Buttons**: the one that started the running sequence becomes Stop, also when an
   accessory started it. A sequence ended that way raises no error. A disabled button names the reason in its tooltip.
 - **Status**: running, limits found or grid done, done with skipped points (amber), ended
-  early (red, with the fault code), stopped (grey). The faults that end an arm of `findLimits` are its normal
+  early (red, with the reason; the code is in its tooltip), stopped (grey). The faults that end an arm of `findLimits` are its normal
   result and are not shown.
+- **Finalize** is the highlighted button once no point of the grid is left; Capture before.
 - **Map**: the box and the grid as seen from the rig: hollow = to do, ring with a dot = in
   work, filled = sampled, cross = skipped. Before a run it previews the columns and rows
   entered. It is drawn from `telemetry.sequence` alone, so a reloaded window shows the whole run.

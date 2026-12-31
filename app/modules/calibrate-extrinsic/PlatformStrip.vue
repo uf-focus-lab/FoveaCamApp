@@ -13,7 +13,7 @@ import UiNumberField from "@src/ui/UiNumberField.vue";
 import type { Status } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import type { CalibrateExtrinsicContract, SequenceFault } from "./contract";
-import { endFault, mapPoints, plannedGrid, rangeText, STOPPED, type Blocks, type Platform } from "./sequence-view";
+import { endFault, inWords, mapPoints, plannedGrid, rangeText, STOPPED, type Blocks, type Platform } from "./sequence-view";
 import SequenceMap from "./SequenceMap.vue";
 
 const props = defineProps<{ session: Session<CalibrateExtrinsicContract>; platform: Platform; blocks: Blocks }>();
@@ -53,11 +53,12 @@ const fault = computed(() => sequence.value.phase === "idle" ? refused.value ?? 
 const status = computed<{ state: Status; title: string }>(() => {
   const { phase, box, grid } = sequence.value;
   if (phase !== "idle") return { state: "pending", title: phase === "limits" ? "Finding the limits" : "Sampling the grid" };
-  if (fault.value) return { state: STOPPED.includes(fault.value.code) ? "idle" : "fault", title: fault.value.message };
+  if (fault.value) return { state: STOPPED.includes(fault.value.code) ? "idle" : "fault", title: inWords(fault.value).title };
   if (skipped.value) return { state: "warning", title: `${skipped.value} points skipped` };
   if (box) return { state: "ok", title: grid ? "Grid sampled" : "Limits found" };
   return { state: "idle", title: "No limits yet" };
 });
+const words = computed(() => fault.value ? inWords(fault.value).text : skipped.value ? `${skipped.value} skipped` : "");
 const progress = computed(() => {
   const { index, grid } = sequence.value;
   return `${index || "—"}`.padStart(3) + "/" + `${grid?.points.length ?? "—"}`.padEnd(3);
@@ -95,8 +96,7 @@ const ranges = computed(() => {
         <div class="line status">
           <StateGlyph :state="status.state" :title="status.title" />
           <span class="progress" title="Point">{{ progress }}</span>
-          <span class="skips" :title="`${skipped} points skipped`">{{ skipped ? `×${skipped}` : "" }}</span>
-          <span class="code" :class="{ failed: status.state === 'fault' }" :title="fault?.message">{{ fault?.code }}</span>
+          <span class="words" :class="status.state" :title="status.title">{{ words }}</span>
         </div>
         <div v-for="range in ranges" :key="range.name" class="range" :title="range.name">
           <span>{{ range.arrow }}</span><span v-for="(end, i) in range.text" :key="i">{{ end }}</span>
@@ -122,9 +122,9 @@ const ranges = computed(() => {
 .platform.absent { color: var(--text-faint); }
 .run.active { border-color: var(--text); }
 .progress { inline-size: 7ch; }
-.skips { inline-size: 4ch; color: var(--danger-text); }
-.code { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
-.code.failed { color: var(--danger-text); }
+.words { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
+.words.fault { color: var(--danger-text); }
+.words.warning { color: var(--warn); }
 .range { display: grid; grid-template-columns: 2ch 6ch 6ch; gap: var(--sp-6); font-variant-numeric: tabular-nums; }
 .range span:first-child { color: var(--text-dim); }
 .range span + span { text-align: end; }

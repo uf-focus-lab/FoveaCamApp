@@ -87,5 +87,13 @@ export function endFault({ phase, grid, lastFault, box }: PlatformSequence): Seq
   return (grid ? grid.points.some(({ state }) => state === "pending") : !box) ? lastFault : null;
 }
 
+/** Every point of the grid was visited: the samples are ready for the fit. */
+export const gridDone = ({ phase, grid }: Pick<PlatformSequence, "phase" | "grid">): boolean =>
+  phase === "idle" && !!grid?.points.length && grid.points.every(({ state }) => state !== "pending");
+
+/** A fault as a line on screen, its code in the tooltip. */
+export const inWords = ({ code, message }: SequenceFault): { text: string; title: string } =>
+  message ? { text: message.replace(/\.$/, ""), title: `${message} · ${code}` } : { text: code.replaceAll("_", " "), title: code };
+
 /** How a sequence answers the operator's own Stop. */
 export const STOPPED: readonly string[] = ["stopped", "cancelled"];

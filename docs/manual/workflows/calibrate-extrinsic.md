@@ -18,11 +18,11 @@ If the mirror output goes off, the mirrors stay at rest when it comes back. Pres
 
 1. Confirm each camera has locked its marker — the input shows **✓** and dots sit on the marker.
 2. If you need to nudge a mirror off the servo's choice, drag on that eye's position pad to pin the mirror at the dragged pose; release to hand control back to the servo.
-3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red below the button.
-4. Each capture is added to the records list in the center column, labelled with an index and the center camera's measured angle, for example `[03] X 1.20°, Y -0.45°`.
+3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red beside the count of samples.
+4. Each capture is added to **Samples** in the center column, with its number and the center camera's measured angle.
 5. Move the target (and let the mirrors re-track, or drag them) to a new pose and capture again. Spread the poses across the mirrors' working range — the wider the spread, the better the fit.
-6. To drop a record, click the ✕ on its row (off while a platform sequence runs). **Clear** removes all records and is disabled when the list is empty.
-7. Adjust marker sizing if needed in the drawer at the bottom: **Marker Size** (mm), **Center Marker** (its size as a percentage of the others), and the live **Servo Gain** (the centering servo restarts seamlessly on change). You may set these freely — the side and center marker sizes are recorded with every capture, so shrinking the center while growing the sides is fine.
+6. To drop a record, click the ✕ that appears on its row (off while a platform sequence runs). The bin beside the count removes all of them, after a second click on **Delete all samples**.
+7. Adjust marker sizing if needed in the center column: **Marker size** (mm), **Center marker** (its size, of the others), and the live **Servo gain** (the centering servo restarts seamlessly on change). You may set these freely — the side and center marker sizes are recorded with every capture, so shrinking the center while growing the sides is fine.
 
 > **Tip — measured fovea↔wide zoom.** Each capture also measures the fovea↔wide magnification the [Disparity Scope](./disparity-scope.md)'s "Auto" zoom uses. It is taken from the **wide (Center) camera's view of the side markers** — the same physical markers the Left/Right foveae track — so captures where the Center camera can also see both side markers give the best measurement. When the Center camera can't see a side marker, the app falls back to its view of the center marker (which is why the recorded marker sizes matter). Calibrations captured before this feature simply carry no measured zoom, and the scope's Auto mode falls back to 1× until you set a zoom manually.
 
@@ -78,6 +78,6 @@ calibration against the live scene.
 
 - **Capture is greyed out:** the controller is not connected, or at least one of the three cameras is not currently seeing its marker. Look for a **✗** on any marker input and re-acquire the lock before capturing.
 - **Preview Results is greyed out:** the regressions have not fit yet — return to CAL, make sure you have enough well-spread records, and **Finalize** again.
-- **Finalize / Clear greyed out:** you have no records captured yet.
+- **Finalize or the bin greyed out:** you have no samples captured yet.
 
 Next: verify the result with the [Distortion check](./calibrate-distortion.md), then keep it fresh with [Drift](./calibrate-drift.md).

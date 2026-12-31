@@ -27,7 +27,7 @@ import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
-import UiPanel from "@src/ui/UiPanel.vue";
+import MarkerSliders from "@modules/calibrate-extrinsic/MarkerSliders.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
 import { NO_FIELD } from "./self-calibrate-view";
@@ -49,6 +49,8 @@ const updatable = computed(() => ({
   L: !measuring.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
   R: !measuring.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
 }));
+/** The markers give the drift: with a measurement at hand it is Apply's turn. */
+const savesNext = computed(() => updatable.value.L && updatable.value.R && !telemetry.selfCalibration.estimate);
 
 const pipe = (role: "L" | "C" | "R") =>
   usePipeView(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
@@ -103,7 +105,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-else>
         <div class="actions">
           <UiButton :disabled="!updatable.L" :title="noMarker('L', telemetry.detection) ?? 'Save the left drift'" @click="update('L')">Save L</UiButton>
-          <UiButton variant="primary" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
+          <UiButton :variant="savesNext ? 'primary' : 'default'" :disabled="!updatable.L || !updatable.R" :title="noMarker('ALL', telemetry.detection) ?? 'Save both drifts'"
             @click="update('ALL')">Save both</UiButton>
           <UiButton :disabled="!updatable.R" :title="noMarker('R', telemetry.detection) ?? 'Save the right drift'" @click="update('R')">Save R</UiButton>
           <PendingWrites class="pending" :count="pendingWrites" />
@@ -111,22 +113,12 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         <Drift label="Saved L" :drift="telemetry.saved.L" />
         <Drift label="Saved R" :drift="telemetry.saved.R" />
         <SelfCalibrateStrip :session="session" />
+        <MarkerSliders>
+          <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
+            :min="0.05" :max="1" :neutral="0.5" :step="0.05"
+            title="Fraction of the angular marker offset removed per detection" />
+        </MarkerSliders>
       </template>
-    </template>
-    <template #dock>
-      <UiPanel>
-        <RangeSlider v-model="app_config.cal_marker_size_mm" label="Marker size" unit="mm" :digits="1" editable
-          :min="10" :max="120" :neutral="60" :step="1" />
-      </UiPanel>
-      <UiPanel>
-        <RangeSlider v-model="app_config.cal_marker_ratio" label="Center marker" unit="×" :digits="2" editable
-          :min="0.2" :max="1.2" :neutral="1.0" :step="0.02" />
-      </UiPanel>
-      <UiPanel>
-        <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
-          :min="0.05" :max="1" :neutral="0.5" :step="0.05"
-          title="Fraction of the angular marker offset removed per detection" />
-      </UiPanel>
     </template>
   </TripleStage>
   <RemoteCanvasTeleport>
@@ -138,7 +130,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 </template>
 
 <style scoped>
-.stage { --under: calc(var(--h-control) + 2 * var(--h-row) + 3 * var(--sp-2)); }
+.stage { --under: calc(3 * var(--h-control) + 3 * var(--sp-2)); }
 .pad { align-self: center; inline-size: max(var(--w-picture-min), var(--pad)); }
 .actions { display: grid; position: relative; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: var(--sp-4); }
 .pending { position: absolute; inset: 0 var(--sp-4) 0 auto; }

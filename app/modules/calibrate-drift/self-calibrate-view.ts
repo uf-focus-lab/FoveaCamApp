@@ -7,7 +7,7 @@ import { DRIFT_PARAMETERS, MAGNIFICATION_SIGMA, MAX_CHANGE, MAX_MAGNIFICATION_CH
 import { EYES, type Eye } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import type { EyeDrifts } from "@lib/pointing-drift";
-import { STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
+import { inWords, STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { Status } from "@src/ui/status";
 import type { ResidualArrow, SelfCalibration } from "./contract";
 
@@ -115,9 +115,10 @@ export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibra
 
 export const NO_FIELD = "The wide camera has no intrinsic calibration";
 
-/** Why Measure does nothing now; null = it works. */
+/** Why Measure does nothing now; null = it works. The range may be left open. */
 export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null }): string | null {
-  if (!ready || !mirror) return "Not ready";
+  if (!ready) return "Waiting for the cameras";
+  if (!mirror) return "The controller is not connected";
   if (!field) return NO_FIELD;
   return motion_status?.kind === "halted" ? motion_status.title : null;
 }
@@ -125,18 +126,19 @@ export function measureBlock({ ready, mirror, field, motion_status }: { ready: b
 type Fault = { code: string; message: string };
 
 /** The strip's one state: what runs, what stopped it, or how good the result is. */
-export function stripStatus(state: SelfCalibration, refused: Fault | null): { state: Status; title: string; code: string } {
+export function stripStatus(state: SelfCalibration, refused: Fault | null): { state: Status; title: string; text: string } {
   const { phase, grid, estimate, lastFault, applyFault, applied } = state;
-  if (phase !== "idle") return { state: "pending", title: "Measuring", code: lastFault?.code ?? "" };
+  const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0, left = skipped ? `${skipped} skipped` : "";
+  if (phase !== "idle") return { state: "pending", title: "Measuring", text: left };
   const ended = refused ?? (lastFault && (!grid || grid.points.some(p => p.state === "pending")) ? lastFault : null);
-  if (ended) return { state: STOPPED.includes(ended.code) ? "idle" : "fault", title: ended.message, code: ended.code };
-  if (applyFault) return { state: "fault", title: applyFault.message, code: applyFault.code };
-  if (!estimate) return { state: "idle", title: "Not measured", code: "" };
-  const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0;
-  if (skipped) return { state: "warning", title: `${skipped} poses skipped`, code: lastFault?.code ?? "" };
+  if (ended) return { state: STOPPED.includes(ended.code) ? "idle" : "fault", ...inWords(ended) };
+  if (applyFault) return { state: "fault", ...inWords(applyFault) };
+  if (!estimate) return { state: "idle", title: "Not measured", text: "" };
+  if (applied) return { state: "ok", title: "Saved", text: "Saved" };
+  if (skipped) return { state: "warning", title: `${skipped} poses skipped${lastFault ? ` · ${inWords(lastFault).title}` : ""}`, text: left };
   const unsure = DRIFT_PARAMETERS.filter(name => estimate[name].verdict === "inconsistent").map(name => NAMES[name][0]);
-  if (unsure.length) return { state: "warning", title: `${unsure.join(", ")} differ between poses`, code: "inconsistent" };
-  return { state: "ok", title: applied ? "Saved" : "Measured", code: "" };
+  if (unsure.length) return { state: "warning", title: `${unsure.join(", ")} differ between poses`, text: "poses differ" };
+  return { state: "ok", title: "Measured", text: "" };
 }
 
 /** Frame px a typical "before" arrow is drawn at. */
