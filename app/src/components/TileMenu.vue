@@ -24,6 +24,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 
+/** No wider than its tile where that is enough, so that it stays off the picture beside the pad. */
+const width = `${props.tile.clientWidth}px`;
 const place = (panel: Size, viewport: Size) => placeByTile(props.tile.getBoundingClientRect(),
   Array.from(document.querySelectorAll(".frame-view"), (picture) => picture.getBoundingClientRect()), panel, viewport);
 
@@ -90,7 +92,7 @@ function run(action: { run(): void }) {
 </template>
 
 <style scoped>
-.tile-menu { --w-slider: 100%; inline-size: calc(var(--w-side) - 2 * var(--sp-8)); font-size: var(--fs-body); }
+.tile-menu { --w-slider: 100%; inline-size: calc(clamp(var(--w-slider), v-bind(width), var(--w-side)) - 2 * var(--sp-8)); font-size: var(--fs-body); }
 .tile-menu:focus { outline: none; }
 section { display: grid; gap: var(--sp-2); }
 section:empty { display: none; }
