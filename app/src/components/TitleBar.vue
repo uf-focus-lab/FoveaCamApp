@@ -132,7 +132,7 @@ onUnmounted(() => {
     v-if="demoChrome !== 'content'"
     class="title-bar"
     :native="!demoChrome"
-    :style="style()"
+    :style="[style(), { '--title-bar-bottom': `${height}px` }]"
     :title="demoChrome ? '' : title"
     :subtitle="demoChrome ? undefined : subtitle"
     :left-inset="demoChrome ? 0 : leftInset"
