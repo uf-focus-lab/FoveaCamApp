@@ -195,7 +195,7 @@ function encode(groups, center, size) {
     length += bytes.length + padding;
     return json.accessors.push({ bufferView: json.bufferViews.length - 1, ...accessor }) - 1;
   };
-  for (const node of [...Object.keys(NODES), "glass", "body"]) {
+  for (const node of [...Object.keys(NODES), "body"]) {
     const primitives = groups.filter((group) => group.node === node).map(({ points, normals, faces, look }) => {
       const table = new Map(), position = [], normal = [], indices = [];
       for (const face of faces) for (const i of face) {
@@ -234,7 +234,7 @@ let before = 0;
 for (const entry of entries.values()) for (const piece of pieces(entry)) {
   if (!piece.faces.length) continue;
   before += piece.faces.length;
-  const node = piece.look.opacity < 1 ? "glass" : nodeOf(nameOf(entry)), key = JSON.stringify(piece.look), mesh = simplified(piece);
+  const node = nodeOf(nameOf(entry)), key = JSON.stringify(piece.look), mesh = simplified(piece);
   let group = groups.find((other) => other.node === node && other.key === key);
   if (!group) groups.push(group = { node, key, look: piece.look, points: [], normals: [], faces: [] });
   const offset = group.points.length;

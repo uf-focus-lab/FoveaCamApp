@@ -159,6 +159,11 @@ of its four parts. No hardware is opened for it.
 - **The model is optional and private**: `duo.glb` is ignored by git, and the build takes it into a lazy
   chunk when it is there. Without the file, without WebGL, or when the context is lost, the picture
   stands in its place with the cards beside it.
+- A ghost is one flat outlined shape, and casts no shadow. What belongs to no part is a ghost only when
+  none is found.
+- The rig fills the band between the upper and the lower cards. It turns 45° either way, so that the
+  lines to the cards stay apart; double click goes back.
+- Pointing at a part or its card, or reaching the card with Tab, highlights both.
 - The model is drawn only when something changed.
 
 ## Manifest & dev restart {#manifest}

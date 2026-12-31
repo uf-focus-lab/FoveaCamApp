@@ -8,9 +8,13 @@ The app expects **metres**, +Y up, +Z where the cameras look, +X the rig's left,
 
 | Node | What |
 | --- | --- |
-| `backpack`, `centre`, `left`, `right` | What is lit when found: the controller with its USB hub, the wide camera, a fovea camera each with its lens |
-| `glass` | Windows, always clear |
-| `body` | Everything else |
+| `backpack` | The controller with its enclosure and USB hub |
+| `centre` | The wide camera and its lens |
+| `left`, `right` | A whole fovea module: housing, window, frame, mirror, camera and lens |
+| `body` | Only what belongs to none of them |
+
+A missing part is drawn as a ghost, so a part holds everything that is to vanish with it. Windows are
+transparent materials of their part.
 
 Any `duo.glb` with these nodes will do, whatever made it. With CadJS, on a copy of the model's folder:
 

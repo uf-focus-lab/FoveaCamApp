@@ -25,7 +25,8 @@ const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
 const cardElements = useTemplateRef<HTMLElement[]>("cardElements");
 const model = rigModel();
 const flat = ref(!model);
-const hot = ref<PartId | null>(null);
+const hovered = ref<PartId | null>(null), focused = ref<PartId | null>(null);
+const hot = computed(() => hovered.value ?? focused.value);
 const anchors = shallowRef<Record<PartId, Point> | null>(null);
 const scene = shallowRef<RigScene | null>(null);
 
@@ -50,7 +51,12 @@ function dropScene(): void {
 }
 
 let gone = false;
-const resize = new ResizeObserver(([entry]) => scene.value?.resize(entry!.contentRect.width, entry!.contentRect.height));
+/** The rig goes between the upper and the lower cards. */
+const resize = new ResizeObserver(([entry]) => {
+  const { width, height } = entry!.contentRect, card = (part: PartId) => cardElements.value!.find((element) => element.dataset.part === part)!;
+  const top = card("R").offsetTop + card("R").offsetHeight;
+  scene.value?.resize(width, height, { x: 0, y: top, width, height: card("C").offsetTop - top });
+});
 onMounted(async () => {
   if (!model) return;
   try {
@@ -74,23 +80,31 @@ watch(found, (next) => scene.value?.setFound(next));
 watch(hot, (next) => scene.value?.setHot(next));
 
 function hover(event: PointerEvent): void {
-  if (!event.buttons) hot.value = scene.value?.pick({ x: event.offsetX, y: event.offsetY }) ?? null;
+  if (!event.buttons) hovered.value = scene.value?.pick({ x: event.offsetX, y: event.offsetY }) ?? null;
+}
+/** The keyboard lights a part as the pointer does; a click does not keep it lit. */
+function focus(part: PartId, event: FocusEvent): void {
+  if ((event.target as HTMLElement).matches(":focus-visible")) focused.value = part;
 }
 </script>
 
 <template>
   <div ref="view" class="rig-view" :class="{ flat }">
-    <canvas v-show="!flat" ref="canvas" @pointermove="hover" @pointerleave="hot = null" @dblclick="scene?.reset()"></canvas>
+    <canvas v-show="!flat" ref="canvas" aria-hidden="true" @pointermove="hover" @pointerleave="hovered = null" @dblclick="scene?.reset()"></canvas>
     <div v-if="flat" class="picture"><slot name="fallback" /></div>
     <svg class="leaders" aria-hidden="true">
       <g v-for="{ part, from, to } in leaders" :key="part" :class="{ hot: part === hot }" :style="{ color: tone(part) }">
         <line :x1="from.x" :y1="from.y" :x2="to.x" :y2="to.y" />
-        <circle :cx="to.x" :cy="to.y" r="3" :class="{ hollow: !found[part] }" />
+        <circle v-if="part === 'controller'" :cx="to.x" :cy="to.y" r="3" :class="{ hollow: !found[part] }" />
       </g>
     </svg>
+    <template v-for="{ part, to } in leaders" :key="part">
+      <Badge v-if="part !== 'controller'" class="tag" aria-hidden="true" :solid="!!found[part]" :color="tone(part)" :style="{ left: `${to.x}px`, top: `${to.y}px` }">{{ part }}</Badge>
+    </template>
     <article v-for="card in cards" :key="card.part" ref="cardElements" :data-part="card.part" class="card"
       :class="[card.part, { hot: card.part === hot, found: card.found, missing: card.found === false }]" :style="{ '--tone': tone(card.part) }"
-      @pointerenter="hot = card.part" @pointerleave="hot = null">
+      tabindex="0" role="group" :aria-label="`${card.name}: ${card.title}`"
+      @pointerenter="hovered = card.part" @pointerleave="hovered = null" @focus="focus(card.part, $event)" @blur="focused = null">
       <UiPanel :title="card.name">
         <template #head>
           <Badge v-if="card.part !== 'controller'" :color="tone(card.part)">{{ card.part }}</Badge>
@@ -99,8 +113,8 @@ function hover(event: PointerEvent): void {
         </template>
         <UiRow v-for="row in card.rows" :key="row.label" :label="row.label" :title="row.title">
           <template v-if="row.state || row.seen" #mark>
-            <StateGlyph v-if="row.state" :state="row.state" :size="11" />
-            <span v-if="row.seen" class="seen" role="img" :aria-label="row.title"><UiIcon name="history" :size="11" /></span>
+            <StateGlyph v-if="row.state" :state="row.state" :size="12" />
+            <span v-if="row.seen" class="seen" role="img" :aria-label="row.title"><UiIcon name="history" :size="15" /></span>
           </template>
           <template #value>{{ row.value }}</template>
         </UiRow>
@@ -111,7 +125,10 @@ function hover(event: PointerEvent): void {
 
 <style scoped>
 .rig-view { position: relative; flex: 1; min-block-size: 0; overflow: hidden; }
-canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; cursor: grab; }
+canvas:active { cursor: grabbing; }
+.tag { position: absolute; translate: -50% -50%; pointer-events: none; }
+.tag:not(.solid) { background: var(--bg-app); }
 .leaders { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; pointer-events: none; }
 .leaders line { stroke: currentColor; stroke-width: 1; opacity: 0.6; }
 .leaders circle { fill: currentColor; stroke: currentColor; }
@@ -130,6 +147,7 @@ canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
 .card.C { left: var(--sp-8); bottom: var(--sp-8); }
 .card.L { right: var(--sp-8); bottom: var(--sp-8); }
 .card.hot { border-color: var(--tone); }
+.card:focus-visible { outline: 2px solid var(--accent-bright); }
 .card.missing { color: var(--text-faint); }
 /* The cards in a column beside the picture; what is found has its colour. */
 .rig-view.flat { display: grid; grid-template-columns: 1fr min(36%, var(--w-slider)); align-content: center; gap: var(--sp-4) var(--sp-8); padding-inline: var(--sp-8); overflow-y: auto; }
