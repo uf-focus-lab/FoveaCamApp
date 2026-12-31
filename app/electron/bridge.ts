@@ -15,6 +15,7 @@ import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
+import type { RigStatus } from "@lib/rig-status";
 import type { CanvasStatus, TeleCanvasMode, TeleCanvasStatus } from "@lib/telecanvas";
 import type { Size } from "@lib/telecanvas-peer";
 import type { AvailableUpdate } from "@lib/update-check";
@@ -78,6 +79,8 @@ export const bridgeInvokes = {
   showExportSaveDialog: "export:save-dialog",
   /** The probe's current list, null before its first. Subscribe to `onProbeCameras` before awaiting this seed. */
   getProbeCameras: "probe:cameras",
+  /** Null before the first. Subscribe to `onRigStatus` before awaiting this seed. */
+  getRigStatus: "rig:status",
   /** Subscribe to `onAppSessionActive` before awaiting this seed. */
   getAppSessionActive: "app-session:active",
   /** Read a document and subscribe this window to its changes (`Store.open`). */
@@ -140,6 +143,8 @@ export const bridgeListens = {
   onOrchestratorDown: "orchestrator:down",
   /** Welcome's live camera list from the enumerate-only probe. */
   onProbeCameras: "probe:cameras",
+  /** Welcome's summary of the controller and the calibration of the connected cameras. */
+  onRigStatus: "rig:status",
   onTeleCanvasStatus: "telecanvas:status",
   /** The display's connection or its calibration target changed; read `getCanvasStatus` again. */
   onCanvasChanged: "telecanvas:canvas-changed",
@@ -205,6 +210,7 @@ export interface InvokeChannels {
   "telecanvas:set-panel": { args: [panel: Size | null]; ret: void };
   "export:save-dialog": { args: [defaultName: string, ext: string]; ret: string | null };
   "probe:cameras": { args: []; ret: ProbeCamera[] | null };
+  "rig:status": { args: []; ret: RigStatus | null };
   "app-session:active": { args: []; ret: boolean };
   "store:read": { args: [path: string[], fallback: string]; ret: string };
   "store:read-once": { args: [path: string[], fallback: string]; ret: string };
@@ -249,6 +255,7 @@ export interface PushChannels {
   "save-run:changed": [state: SaveRunState];
   "viewer:engine-down": [message: string];
   "probe:cameras": [cameras: ProbeCamera[]];
+  "rig:status": [status: RigStatus];
   "telecanvas:status": [status: TeleCanvasStatus];
   "telecanvas:canvas-changed": [];
   "app-session:active": [active: boolean];

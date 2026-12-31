@@ -61,6 +61,7 @@ function memoryCopy(): HostCopy & { data: Record<string, Record<string, string>>
   return {
     loadLastBinding: async c => last.get(c) ?? null,
     saveLastBinding: async (c, id) => void last.set(c, id),
+    saveLastSeen: async () => {},
     loadPending: async c => pending.get(c) ?? null,
     savePending: async (c, writes) => void pending.set(c, writes),
     data,

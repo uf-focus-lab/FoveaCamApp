@@ -31,6 +31,12 @@ import {
 } from "./calibration-codec.js";
 import { makeMat } from "./mat.js";
 
+/** Config-store directories, by controller serial: the records read from it, and the ID of its last binding. */
+export const HOST_COPY_STORE = "controller-records";
+export const LAST_BINDING_STORE = "controller-last-binding";
+/** What it was when an app last read it ({@link LastSeen}). */
+export const LAST_SEEN_STORE = "controller-last-seen";
+
 export type BindResult = "match" | "mismatch" | "absent" | "unknown";
 
 /** The last BIND of this connection: what the host sent and the reply. */
@@ -50,6 +56,9 @@ export type CalibrationValidity = {
   role: Subject | null;
   reason: string | null;
 };
+
+/** `firmware` is the protocol's version too: a build connects to its own version only. */
+export type LastSeen = { at: string; firmware: string; revision: number; calibration: CalibrationValidity };
 
 export type ManifestEntry = Pick<RecordHeader, "kind" | "subject" | "id" | "schema"> & {
   status: RecordStatus | "unknown";

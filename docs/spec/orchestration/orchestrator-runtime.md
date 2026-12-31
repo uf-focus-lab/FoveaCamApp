@@ -236,6 +236,10 @@ exclusive) and RESUMES it back at the Welcome screen.
 A camera plugged in or out is noticed at the next listing; one another program holds stays listed,
 and the app that opens it names it.
 
+It also lists the serial ports, on a worker thread and with one listing at a time, and posts whether the
+controller is among them; no port is opened. A listing that fails or takes longer than 1 s posts "not
+known", and holds up neither the cameras nor main. Paused, it lists nothing.
+
 It posts the first enumeration after start or resume, even an empty one, so Welcome can tell
 "probed, none" from "not probed yet"; after that it posts only on a change. Main keeps the
 last list: a window that subscribes later starts from it (`useProbeCameras`).

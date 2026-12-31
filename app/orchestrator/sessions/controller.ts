@@ -179,6 +179,19 @@ const DEFAULT_DEPS: ControllerSessionDeps = {
   localIds: localRecordIds,
 };
 
+/** Keeps what a controller is for Welcome, which opens none; one write for each new state. */
+export function lastSeenKeeper(hostCopy: Pick<HostCopy, "saveLastSeen">, now: () => Date = () => new Date()) {
+  let kept = "";
+  return async (controller: string, firmware: string, { revision, validity }: Pick<StoreSnapshot, "revision" | "validity">): Promise<void> => {
+    const state = JSON.stringify([controller, firmware, revision, validity]);
+    if (validity.state === "unknown" || state === kept) return;
+    kept = state;
+    await hostCopy.saveLastSeen(controller, { at: now().toISOString(), firmware, revision, calibration: validity });
+  };
+}
+
+const firmwareText = (c: Controller | null): string => (c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "");
+
 /** The renderer-facing view of a store snapshot. */
 export function storeTelemetry(snap: StoreSnapshot | null, local: ReadonlySet<string> = new Set()) {
   if (!snap) return { calibration: { state: "unknown" as const, role: null, reason: null }, binding: null, store: null };
@@ -206,8 +219,13 @@ export function controllerSession(
     let store: ControllerStore | null = null;
     let local: Set<string> = new Set();
 
+    const keepLastSeen = lastSeenKeeper(deps.hostCopy);
+
     function publishStore(): void {
-      s.telemetry(storeTelemetry(store?.snapshot() ?? null, local));
+      const snap = store?.snapshot() ?? null;
+      s.telemetry(storeTelemetry(snap, local));
+      if (store && snap) void keepLastSeen(store.key, firmwareText(ctrl()), snap).catch(error =>
+        report("controller", `Last state not kept: ${String((error as Error)?.message ?? error)}`, "warning"));
     }
 
     async function openStore(c: Controller): Promise<void> {
@@ -248,7 +266,7 @@ export function controllerSession(
         enabling: node().enabling,
         disarm: state?.disarm ?? "none",
         safeMode: !!state?.safeMode,
-        firmware: c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "",
+        firmware: firmwareText(c),
         bias: c?.bias ?? 0,
         grant,
         missedProfile: missed === grant.profile ? null : missed,

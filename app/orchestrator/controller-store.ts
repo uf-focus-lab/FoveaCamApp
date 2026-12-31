@@ -27,6 +27,7 @@ import {
   type BindResult,
   type BindState,
   type CalibrationValidity,
+  type LastSeen,
 } from "@lib/controller-calibration";
 import { canonicalize, stableHash } from "@lib/calibration-records";
 import { ConnectorError } from "@lib/connector/types";
@@ -51,6 +52,7 @@ export interface HostCopy {
   /** The ID of the binding it was last seen with; null in a copy of before this was kept. */
   loadLastBinding(controller: string): Promise<string | null>;
   saveLastBinding(controller: string, id: string): Promise<void>;
+  saveLastSeen(controller: string, seen: LastSeen): Promise<void>;
   /** What the controller has not taken yet; null when nothing waits. */
   loadPending(controller: string): Promise<PendingWrites | null>;
   savePending(controller: string, writes: PendingWrites | null): Promise<void>;

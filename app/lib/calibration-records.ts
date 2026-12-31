@@ -433,6 +433,22 @@ export function orderRecordsLatestFirst(
 }
 
 /**
+ * The record in force for a camera: the latest of `kind` associated with `cameraKey`. An empty
+ * extrinsic dataset never shadows an older one with data.
+ */
+export function activeRecord(
+  records: readonly CalibrationRecord[],
+  cameraKey: string,
+  kind: RecordKind,
+): CalibrationRecord | null {
+  const bound = records.filter(({ inner, outer }) =>
+    inner.kind === kind &&
+    outer.associations.some((a) => a.cameraKey === cameraKey) &&
+    (inner.kind === "intrinsic" || (Array.isArray(inner.dataset) && inner.dataset.length > 0)));
+  return orderRecordsLatestFirst(bound)[0] ?? null;
+}
+
+/**
  * Resolve the ACTIVE extrinsic dataset a camera should calibrate with: the
  * LATEST *non-empty* extrinsic record (by `created`) associated with
  * `cameraKey`. An EMPTY dataset never shadows an older good one:
@@ -444,16 +460,8 @@ export function resolveActiveDataset(
   records: readonly CalibrationRecord[],
   cameraKey: string,
 ): ExtrinsicDataset | null {
-  const bound = records.filter(
-    (r) =>
-      r.inner.kind === "extrinsic" &&
-      r.outer.associations.some((a) => a.cameraKey === cameraKey),
-  );
-  for (const rec of orderRecordsLatestFirst(bound)) {
-    const ds = (rec.inner as ExtrinsicInner).dataset;
-    if (Array.isArray(ds) && ds.length > 0) return ds;
-  }
-  return null;
+  const active = activeRecord(records, cameraKey, "extrinsic");
+  return active && (active.inner as ExtrinsicInner).dataset;
 }
 
 /**
@@ -466,16 +474,10 @@ export function resolveActiveIntrinsic(
   records: readonly CalibrationRecord[],
   cameraKey: string,
 ): { calibration: Record<string, unknown>; created: string } | null {
-  const bound = records.filter(
-    (r) =>
-      r.inner.kind === "intrinsic" &&
-      r.outer.associations.some((a) => a.cameraKey === cameraKey),
-  );
-  if (bound.length === 0) return null;
-  const latest = orderRecordsLatestFirst(bound)[0]!;
-  return {
-    calibration: (latest.inner as IntrinsicInner).calibration,
-    created: latest.outer.created,
+  const active = activeRecord(records, cameraKey, "intrinsic");
+  return active && {
+    calibration: (active.inner as IntrinsicInner).calibration,
+    created: active.outer.created,
   };
 }
 

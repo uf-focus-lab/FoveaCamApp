@@ -5,16 +5,21 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
   Welcome window — the launcher shown whenever no app window is open: one button
-  per app (each opens via the main-process window manager) plus a STATUS-ONLY
-  panel (logo, connection status, live camera list). It holds NO hardware — its
-  data comes from the persistent enumerate-only PROBE process, forwarded by main
-  over the `probe:cameras` bridge event — so entering an app never drains it.
-  spec: docs/spec/application/windows.md#window-manager
+  per app (each opens via the main-process window manager) plus the rig as it
+  stands (RigView). It holds NO hardware — what is connected comes from the
+  persistent enumerate-only PROBE process, forwarded by main over the
+  `probe:cameras` bridge event, the rest in main's `rig:status` — so entering an
+  app never drains it.
+  spec: docs/spec/application/windows.md#welcome
 -->
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
-import { sortedCameras, welcomeStatus } from "@lib/orchestrator/probe";
+import { welcomeStatus } from "@lib/orchestrator/probe";
+import { rigCards } from "@lib/rig-cards";
+import { rigCameras } from "@lib/rig-status";
 import { useProbeCameras } from "../composables/useProbeCameras";
+import { useMainCopy } from "../composables/useMainCopy";
+import RigView from "../rig-view/RigView.vue";
 import Store from "@lib/store";
 import { connectedTripleHash } from "@lib/calibration-data";
 import { resolveNickname } from "@lib/calibration-records";
@@ -46,7 +51,10 @@ const probing = computed(() => probed.value !== null);
 
 const status = computed(() => welcomeStatus(cameras.value, probing.value));
 const connected = computed(() => probing.value && cameras.value.length > 0);
-const cameraList = computed(() => sortedCameras(cameras.value));
+const rig = useMainCopy(window.foveaBridge.onRigStatus, window.foveaBridge.getRigStatus);
+const cards = computed(() => rigCards(probed.value, rig.value));
+/** Connected, but no part of the rig until Manage Cameras gives them a role of their own. */
+const unassigned = computed(() => rigCameras(cameras.value).others);
 
 // Per-triple NICKNAME (calibration-records-v2): when the connected rig forms a
 // complete L/C/R triple that has a nickname, show it. The store is main-backed,
@@ -98,23 +106,16 @@ function openConfig() {
 <template>
   <div class="main" :style="{ top: titleBarHeight + 'px' }">
     <div class="preview-pane">
-      <div class="preview">
-        <div class="no-preview">
-          <img src="/FoveaCam Duo Mini.png" style="max-width: 70%" />
-        </div>
-      </div>
-      <div class="rig-name" v-if="rigNickname">{{ rigNickname }}</div>
-      <div class="camera-list" v-if="cameraList.length > 0">
-        <div class="camera" v-for="c in cameraList" :key="c.serial">
-          <Icon :icon="faCameraAlt" class="cam-icon" />
-          <span class="cam-role" v-if="c.role">{{ c.role }}</span>
-          <span class="cam-name">{{ c.vendor }} {{ c.model }}</span>
-          <span class="cam-serial">{{ c.serial }}</span>
-        </div>
-      </div>
+      <RigView :cards="cards">
+        <template #fallback><img src="/FoveaCam Duo Mini.png" /></template>
+      </RigView>
       <div class="status-row">
         <span class="dot" :class="{ ok: connected }"></span>
         <span>{{ status }}</span>
+        <span v-for="c in unassigned" :key="c.serial" class="unassigned" :title="`${c.vendor} ${c.model} · role ${c.role ?? 'not set'}`">
+          <Icon :icon="faCameraAlt" /> {{ c.serial }}
+        </span>
+        <span v-if="rigNickname" class="rig-name">{{ rigNickname }}</span>
       </div>
     </div>
     <div class="modules">
@@ -179,65 +180,8 @@ function openConfig() {
   flex-grow: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   background-color: var(--bg-app);
-
-  .preview {
-    position: relative;
-    flex-grow: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  }
-
-  .no-preview {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-12);
-  }
-
-  .rig-name {
-    padding: var(--sp-4) var(--sp-8) 0;
-    color: var(--accent-bright);
-    font-weight: 700;
-    font-size: var(--fs-title);
-    border-top: 1px solid var(--tint-2);
-
-    & + .camera-list {
-      border-top: none; // avoid a double divider under the rig name
-    }
-  }
-
-  .camera-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-4) var(--sp-8);
-    border-top: 1px solid var(--tint-2);
-
-    .camera {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-6);
-      color: var(--text-dim);
-      font-size: var(--fs-label);
-
-      .cam-icon {
-        color: var(--ok);
-      }
-      .cam-role {
-        font-weight: bold;
-        color: var(--accent-bright);
-        min-width: 1.5ch;
-      }
-      .cam-serial {
-        margin-left: auto;
-        color: var(--text-disabled);
-        font-variant-numeric: tabular-nums;
-      }
-    }
-  }
 
   .status-row {
     display: flex;
@@ -257,6 +201,8 @@ function openConfig() {
         background: var(--ok);
       }
     }
+    .unassigned { font-variant-numeric: tabular-nums; }
+    .rig-name { margin-left: auto; color: var(--accent-bright); font-weight: 700; }
   }
 }
 
@@ -265,6 +211,7 @@ function openConfig() {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
+  flex: none;
   min-width: 30ch;
   border-left: 1px solid var(--border);
   overflow-y: auto;

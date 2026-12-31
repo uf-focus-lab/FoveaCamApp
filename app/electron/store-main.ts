@@ -76,6 +76,12 @@ export class StoreMain {
     return this.authority.list(...path);
   }
 
+  /** Main's own reads. */
+  readonly reader = {
+    list: (...path: string[]): Promise<string[]> => this.authority.list(...path),
+    read: async <T>(path: string | string[], fallback: T): Promise<T> => (await this.authority.read([path].flat(), fallback)) as T,
+  };
+
   /** Main's own whole-document write. */
   async write(path: string[], value: unknown): Promise<void> {
     await this.authority.patch(path, [{ replace: value }]);

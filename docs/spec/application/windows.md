@@ -77,7 +77,7 @@ listed class that still shows its own entry. Pushes reach the same windows only.
 
 | Window | Beyond title bar and settings documents |
 | --- | --- |
-| Welcome | Open an app or Settings; the camera list |
+| Welcome | Open an app or Settings; the camera list and main's summary of the rig |
 | App, debugger | Sessions, save runs and paths, opening its own sub-windows; apps also draw on the TeleCanvas |
 | Projection, Profiler | Sessions; the profiler also its snapshot folder |
 | Viewer | The playback engine, for the file main opened the window with |
@@ -136,6 +136,37 @@ Window classes and their singleton/exclusive/welcome-counting behavior live in
 `openTeleCanvas` (singletons), `openProfiler` (per-instance keyed — see
 [profiler binding](#profiler-binding)), `openViewer` (one per file),
 `openProjection` (0..N, survives source close), `openApp` (exclusive).
+
+## Welcome {#welcome}
+
+Source: `app/src/windows/WelcomeWindow.vue`, `app/src/rig-view/`, `app/lib/rig-status.ts`, `app/lib/rig-cards.ts`
+
+The app list on the right; on the left the rig's model (`app/assets/rig-model`), with a card for each
+of its four parts. No hardware is opened for it.
+
+- **Cameras** come from the probe: lit when found, a ghost when not, plain before its first list. A
+  camera without a role of its own stands in the status row.
+- **The controller** comes from the probe too, which lists the serial ports, opens none, and knows it
+  by the USB ids an app opens it by. Plain when the listing failed or did not answer in time.
+- **Calibration** comes from main (`rig:status`), which reads the stores after each post of the probe:
+  Welcome reads no store for it. Per camera: the record in force, and what the controller holds
+  against it.
+- **Last seen.** All of the controller but its port is as the host last saw it, and each such row has
+  the clock with the date: its records (host copy) and `["controller-last-seen", <serial>]` (firmware,
+  which is the protocol's version too, store revision, calibration check), which the controller
+  session keeps. No app has read it: a dash. Not listed: the one seen last; when the host does not
+  know which of two that is, neither.
+- **The model is optional and private**: `duo.glb` is ignored by git, and the build takes it into a lazy
+  chunk when it is there. Without the file, without WebGL, or when the context is lost, the picture
+  stands in its place.
+- A found part keeps the look of its material and has a line and a glow of its role's colour around it,
+  the same for all four; highlighted, both are stronger.
+- A ghost is one flat outlined shape, and casts no shadow. What belongs to no part is a ghost only when
+  none is found.
+- The rig fills the band between the upper and the lower cards. It turns 45° either way, so that the
+  lines to the cards stay apart; double click goes back.
+- Pointing at a part or its card, or reaching the card with Tab, highlights both.
+- The model is drawn only when something changed.
 
 ## Manifest & dev restart {#manifest}
 

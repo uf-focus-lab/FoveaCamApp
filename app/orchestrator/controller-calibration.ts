@@ -30,6 +30,9 @@ import {
   cameraCalibrationFrom,
   cameraPayload,
   cameraSerialNumber,
+  HOST_COPY_STORE,
+  LAST_BINDING_STORE,
+  LAST_SEEN_STORE,
   mirrorPayload,
   mirrorRecordFrom,
   rigConfigFrom,
@@ -48,8 +51,6 @@ import { EXTRINSIC_STORE, INTRINSIC_STORE, isRecordId } from "@lib/calibration-r
 import { MIRROR_DYNAMICS_STORE } from "@lib/mirror-dynamics";
 import { finishCommit } from "@lib/store-commit";
 
-export const HOST_COPY_STORE = "controller-records";
-const LAST_BINDING_STORE = "controller-last-binding";
 export const PENDING_STORE = "controller-pending";
 
 /** The host copy in the config store: `["controller-records", <serial>]`. */
@@ -58,6 +59,7 @@ export const storeHubHostCopy: HostCopy = {
   save: (controller, records) => write([HOST_COPY_STORE, controller], records),
   loadLastBinding: controller => read<string | null>([LAST_BINDING_STORE, controller], null),
   saveLastBinding: (controller, id) => write([LAST_BINDING_STORE, controller], id),
+  saveLastSeen: (controller, seen) => write([LAST_SEEN_STORE, controller], seen),
   async loadPending(controller) {
     await finishCommit({ read, write });
     return read<PendingWrites | null>([PENDING_STORE, controller], null);
