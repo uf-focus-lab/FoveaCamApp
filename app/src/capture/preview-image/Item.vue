@@ -56,7 +56,7 @@ onMounted(highlight);
     align-items: center;
     justify-content: space-between;
     .key {
-      font-weight: bold;
+      font-weight: var(--fw-strong);
     }
     .preview {
       margin-left: var(--sp-6);

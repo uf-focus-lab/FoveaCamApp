@@ -20,7 +20,7 @@ const preview = computed(() => JSON.stringify(props.value));
 
 <style lang="scss" scoped>
 .name {
-  font-weight: 600;
+  font-weight: var(--fw-strong);
   white-space: nowrap;
   &.toggle {
     cursor: pointer;

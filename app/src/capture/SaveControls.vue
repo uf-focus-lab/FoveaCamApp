@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageBar from "@src/ui/UiPageBar.vue";
 import { computed, ref } from "vue";
 import { useSaveFields } from "@lib/save-path";
 import SavePathField from "@src/components/SavePathField.vue";
@@ -55,7 +56,7 @@ function save() {
 </script>
 
 <template>
-  <div class="save-controls ui-controls native-controls">
+  <UiPageBar as="div" class="save-controls ui-controls native-controls">
     <SavePathField v-model:dir="save_path" v-model:name="sequence" v-model:valid="path_valid" class="path" focus-name :disabled="busy" @submit="save" />
     <!-- Between the path and the buttons, so that the buttons stay where they are. -->
     <slot name="fault" />
@@ -64,13 +65,12 @@ function save() {
     <UiButton icon="save" variant="primary" title="Save" :pending="saving" :disabled="!saving && (!data_ready || !path_valid || busy)" @click="save">Save</UiButton>
     <slot />
     <ConfirmPopover icon="trash" action="Discard capture" danger :disabled="busy" @confirm="emit('exit')" />
-  </div>
+  </UiPageBar>
 </template>
 
 <style scoped>
-.save-controls { flex: none; display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-8); border-block-end: 1px solid var(--border); }
 .path { flex: 1 1 calc(var(--w-slider-min) + var(--w-choice)); }
-.ext { color: var(--text-faint); }
+.ext { color: var(--text-muted); font-size: var(--fs-label); }
 @media (max-width: 700px) {
   .save-controls { flex-wrap: wrap; }
   .path { flex-basis: 100%; }

@@ -51,7 +51,7 @@ const data = computed(() => {
 }
 
 .title {
-  font-weight: bold;
+  font-weight: var(--fw-strong);
 }
 
 .error {
