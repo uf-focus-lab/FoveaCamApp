@@ -4,6 +4,8 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPosView from "@src/ui/UiPosView.vue";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import { useOutputOff } from "@src/components/controller-session";
 import type { MultiFoveaContract } from "./contract";
 import { mirrors, useMirrorScope } from "./mirror-paths";
 import { scopeLimit, timeTraces, xyTraces, type Box } from "./mirror-scope";
@@ -14,6 +16,7 @@ const onScreen = ref(true);
 const pageShown = ref(typeof document === "undefined" || document.visibilityState === "visible");
 const scope = useMirrorScope(props.session, () => onScreen.value && pageShown.value);
 const showTime = ref(true);
+const off = useOutputOff();
 let observer: IntersectionObserver | undefined;
 const pageVisibility = () => { pageShown.value = document.visibilityState === "visible"; };
 onMounted(() => {
@@ -46,7 +49,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
     <div class="pads">
       <div v-for="{ eye, color, label, xy } in plots" :key="eye" class="pad" :data-eye="eye">
         <b :style="{ color }">{{ eye }}</b>
-        <UiPosView :pos="xy?.cursor ?? origin" :lim="limit" :label="label" :color="color" :interactive="false">
+        <UiPosView :pos="xy?.cursor ?? origin" :lim="limit" :label="label" :color="color" :interactive="false" :idle="!!off">
           <template v-if="xy">
             <path class="command" :d="xy.command" :stroke="color" />
             <path class="mirror" :d="xy.mirror" :stroke="color" />
@@ -55,6 +58,7 @@ const windowTitle = (w: { openUs: number; closeUs: number; status: string; volts
               <circle v-if="w.intended" :cx="w.intended.x" :cy="w.intended.y" :r="limit * .035" fill="currentColor" />
             </g>
           </template>
+          <template v-if="off" #note><MotionStatusTag :status="off" /></template>
         </UiPosView>
       </div>
     </div>

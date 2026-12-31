@@ -331,7 +331,7 @@ function keydown(event: KeyboardEvent) {
           <span v-if="rail.axis" class="pos-axis-name">{{ rail.axis }}</span>{{ rail.text }}
         </span>
       </div>
-      <div v-if="$slots.note" class="pos-note" :class="{ 'pos-note--start': padFractions(projection).x > .5 }"><slot name="note" /></div>
+      <div v-if="$slots.note" class="pos-note"><slot name="note" /></div>
       <div class="pos-aim-layer" aria-hidden="true">
         <span v-if="known" class="pos-marker" :style="place(padFractions(point))" />
         <svg v-if="reticleAt" class="pos-reticle" :style="place(reticleAt)" viewBox="0 0 34 34">
@@ -521,16 +521,12 @@ function keydown(event: KeyboardEvent) {
   pointer-events: auto;
 }
 .pos-axis-name { color: var(--pos-muted); margin-inline-end: 3px; }
-/* On the rail of X, at the end its reading is away from. */
+/* Inside the upper right corner on every pad: a reading may stand anywhere on its rail. */
 .pos-note {
   position: absolute;
-  inset: 0 var(--pos-gutter) auto;
-  display: flex;
-  justify-content: flex-end;
-  block-size: var(--pos-gutter);
-  font: var(--fs-label)/var(--pos-gutter) var(--ui-mono, ui-monospace, monospace);
+  inset: calc(var(--pos-gutter) + var(--sp-4)) calc(var(--pos-gutter) + var(--sp-6)) auto auto;
+  font: var(--fs-label)/var(--h-table-row) var(--ui-mono, ui-monospace, monospace);
 }
-.pos-note--start { justify-content: flex-start; }
 .is-disabled .pos-reading { color: var(--pos-muted); }
 .pos-sr {
   position: absolute;

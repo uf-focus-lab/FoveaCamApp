@@ -31,6 +31,8 @@ Start from the original window and preserve its layout, specialized content, and
 
 In every app, arrow keys move a mirror pad (`UiPosView`) only while it shows its focus ring. Tab brings the ring. A mouse press takes it away, and the keys then do nothing. A step is 5 V, 0.5 V with Ctrl or Command, 50 V with Shift; on Drift's pads, which show angles, 0.5°, 0.05° and 5°. Holding a key is a drag: the steps add up, and letting go of it, or losing the focus, is the release.
 
+While the mirror output is off, every pad is dimmed and says `halted` in its upper right corner.
+
 A pad whose pose is unknown (`pos` null) stands at its size, dimmed, without marker or readouts, and takes no input. A drag ends when the pose becomes unknown.
 
 ## Input reset
