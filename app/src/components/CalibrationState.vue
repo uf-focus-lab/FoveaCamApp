@@ -22,5 +22,8 @@ const pending = usePendingWrites();
 </template>
 
 <style scoped>
-.calibration-state { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-inline-size: var(--h-control); }
+.calibration-state { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); position: relative; inline-size: var(--h-control); }
+/* Its count hangs on the corner, as the tray's does, so the pitch of the bar stays. */
+.calibration-state > .pending-writes { position: absolute; inset: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-4)) auto auto; min-inline-size: 0; }
+.pending-writes > :deep(.mark) { display: none; }
 </style>
