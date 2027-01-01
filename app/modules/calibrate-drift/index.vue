@@ -101,8 +101,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
     <template #under="{ role }">
       <MarkerTargetInputs :session="session" :role="role" :detected="!!telemetry.detection[role]" />
       <template v-if="role !== 'C'">
-        <Drift label="Derived" :drift="telemetry.derived[role]" />
-        <Drift label="Change" :drift="delta(telemetry.derived[role], telemetry.saved[role])" />
+        <Drift label="Derived" title="Measured now, from the markers" :drift="telemetry.derived[role]" />
+        <Drift label="Change" title="Measured now against the saved drift" :drift="delta(telemetry.derived[role], telemetry.saved[role])" />
         <div class="pad">
           <MirrorPad :refused="refusalOf(telemetry.motion_status, role)" :short="null" :waiting="padBlock">
             <PosPad :pos="padBlock ? null : eyePos(role)" :lim="padLim" unit="°" :digits="2" :step="0.5"

@@ -125,7 +125,8 @@ function outline(eye: LiveEye, hull: Pt[], scale: number, width: number, height:
   return { eye, path, small, label };
 }
 const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
-const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.eyes].map((id: View) => {
+/** Left, Center, Right, as in every window; the wide view is there only for the search. */
+const views = computed(() => (["L", "C", "R"] as const).filter(id => id === "C" ? props.auto : props.eyes.includes(id)).map((id: View) => {
   const view = props.picture?.views[id] ?? null;
   const center = view && { x: view.width / 2, y: view.height / 2 };
   const offset = view?.spot && center ? { x: view.spot.x - center.x, y: view.spot.y - center.y } : null;

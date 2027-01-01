@@ -1,6 +1,6 @@
 # Mirror Dynamics
 
-Use **Calibration → Mirror Dynamics → Live calibration** to measure each
+Use **Calibration → Mirror Dynamics → Live** to measure each
 mirror's resonance, Q, gain and delay, check them, and save them to the
 controller as mirror records. The app drives the mirrors through the motion
 planner and captures the samples directly. No FCAP is required.

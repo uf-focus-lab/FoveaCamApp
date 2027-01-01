@@ -3,6 +3,7 @@
 import UiPageBar from "@src/ui/UiPageBar.vue";
 import UiCameraMark from "@src/ui/UiCameraMark.vue";
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
+import { ROLE } from "@lib/camera-config";
 import type { TrackingKernel } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";
 import type { FrameFeed, Session } from "@lib/orchestrator/client";
@@ -35,7 +36,7 @@ import { useGallery } from "./gallery";
 import { useTargetFrames } from "./target-frames";
 import { StripOrientation, stripAxis } from "./strip-axis";
 import { useRollingSteering, useRollingSync } from "./rolling-sync";
-import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
+import { NO_FIELD, targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
 import type { MultiFoveaContract } from "./contract";
 import { defaultTarget, PROGRAM_LABEL, ROLLING_LIMITS } from "./planner/defaults";
 import { loopRate } from "./tour-rates";
@@ -67,7 +68,7 @@ watchEffect(() => {
   }
 });
 const reseeding = ref(false);
-const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
+const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: ROLE.L, R: ROLE.R };
 const tour = computed(() => tourState({ rolling: status, ready: telemetry.ready, refused: error.value || (telemetry.ready ? "" : props.session.status.error ?? ""), held: held.value,
   cameraFaults: cameraFaults.value, stalls: stalls.value }));
 /** The bar says that no mirror moves, as the pads do; the stalls that follow from it say nothing more. */
@@ -399,6 +400,9 @@ async function reseed() {
           <UiButton class="labelled" icon="reset" aria-label="Reset targets" title="Reset to the default target" @click="reset">Reset</UiButton>
         </div>
         <div ref="list" class="targets">
+          <div v-if="!rows.length" class="tile none" :title="region ? 'Click Center Wide to add a target' : NO_FIELD">
+            <svg viewBox="0 0 40 30" role="img" aria-label="No targets: click Center Wide to add one"><rect x="7" y="5" width="20" height="15" /><path d="M21 13l4.500 12 2-5 5-2z" /></svg>
+          </div>
           <div v-for="(row, i) in rows" :key="row.id" class="tile"
             @mouseenter="hover = { id: row.id, tile: $event.currentTarget as HTMLElement }" @mouseleave="hover = undefined"
             :class="{ selected: row.id === selectedId, off: !row.enabled }" :style="{ '--tint': row.color }">
@@ -512,6 +516,10 @@ async function reseed() {
 .tile:is(.selected, :hover)::after { content: ""; position: absolute; inset: 0; pointer-events: none;
   border: 1px solid var(--tint); border-radius: inherit; }
 .tile.selected::after { border-width: 2px; }
+.tile.none { outline-style: dashed; outline-color: var(--border-strong); }
+.none svg { display: block; inline-size: 100%; fill: none; stroke: var(--text-muted); stroke-width: 1.2; }
+.none rect { stroke-dasharray: 3 2; }
+.none path { fill: var(--text); stroke: none; }
 .tile.off :deep(.thumb) { opacity: .55; }
 .choose { display: block; width: 100%; height: 100%; cursor: pointer; text-align: left;
   background: none; color: inherit; border: 0; padding: 0; font: inherit; }

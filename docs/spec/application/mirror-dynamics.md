@@ -21,7 +21,8 @@ filter, a 5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
 While no run holds the rig the session looks for it every 2 s, leasing nothing, and
 publishes what is missing (`blocked`: `no_controller`, `no_cameras`). **Start** is off
 until nothing is, and its title and the message line name what to connect; a simulated
-run does not ask.
+run does not ask. The message stands in the free end of the top bar, in two lines where
+one is too short, its whole text as its tooltip: the bar is as high without it.
 
 The motion lease starts from an identity calibration in volts
 (`identityCalibration`), so every target and record is in differential

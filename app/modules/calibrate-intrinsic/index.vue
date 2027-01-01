@@ -35,6 +35,7 @@ import "@src/ui/native-controls.css";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import { DictionaryTypeSelector } from "./dictionary-selector";
 import RecordChip from "./RecordChip.vue";
+import { replaceQuestion } from "./replace-question";
 import type { PreDefinedDictionary } from "core/Vision";
 
 const session = useSession(calibrateIntrinsic, "calibrate-intrinsic");
@@ -120,6 +121,10 @@ const pattern_h = computed<number>({
 /** Fewer views solve to plausible garbage. */
 const enough = computed(() => telemetry.sampleCount >= MIN_SOLVE_SAMPLES);
 const shortfall = computed(() => `Need ${MIN_SOLVE_SAMPLES} samples (${telemetry.sampleCount} captured)`);
+/** A calibration in force is not written over in one press. */
+const replaces = computed(() => replaceQuestion(activeView.value));
+const calibrateTitle = computed(() => !enough.value ? shortfall.value : `Solve and save the intrinsic calibration${replaces.value ? " · asks first, one is in force" : ""}`);
+const calibrate = () => session.call("calibrateNow", undefined);
 const pendingWrites = usePendingWrites();
 </script>
 
@@ -198,9 +203,10 @@ const pendingWrites = usePendingWrites();
         <div class="buttons">
           <span class="needed" :class="{ hidden: enough }" :title="shortfall">{{ telemetry.sampleCount }} / {{ MIN_SOLVE_SAMPLES }}</span>
           <UiButton :disabled="!telemetry.detection" :title="telemetry.detection ? 'Keep this view as a sample' : 'No pattern in view'" @click="session.call('capture', undefined)">Capture</UiButton>
-          <UiButton variant="primary" :disabled="!enough" :pending="telemetry.busy"
-            :title="enough ? 'Solve and persist the intrinsic calibration' : shortfall"
-            @click="session.call('calibrateNow', undefined)">Calibrate</UiButton>
+          <ConfirmPopover v-if="replaces" icon="check" :action="replaces" danger :disabled="!enough || telemetry.busy" :title="calibrateTitle" @confirm="calibrate">
+            <UiButton class="calibrate" inert variant="primary" :disabled="!enough" :pending="telemetry.busy">Calibrate</UiButton>
+          </ConfirmPopover>
+          <UiButton v-else class="calibrate" variant="primary" :disabled="!enough" :pending="telemetry.busy" :title="calibrateTitle" @click="calibrate">Calibrate</UiButton>
           <PendingWrites class="pending" :count="pendingWrites" />
         </div>
       </UiPanel>
@@ -261,6 +267,7 @@ const pendingWrites = usePendingWrites();
 }
 .buttons { position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: var(--sp-2) var(--sp-4); }
 .buttons > .pending { position: absolute; inset: auto var(--sp-4) 0 auto; block-size: var(--h-control); }
+.calibrate { inline-size: 100%; }
 .needed { grid-area: 1 / 2; color: var(--text-muted); font-size: var(--fs-label); font-variant-numeric: tabular-nums; text-align: center; }
 .buttons > :not(.needed) { grid-row: 2; }
 </style>

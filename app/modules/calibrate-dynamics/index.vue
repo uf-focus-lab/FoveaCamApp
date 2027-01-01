@@ -15,7 +15,6 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
-import { titleWhileCut } from "@src/ui/cut-title";
 import OfflineAnalysis from "./OfflineAnalysis.vue";
 import StepRail from "./StepRail.vue";
 import AimPicture from "./AimPicture.vue";
@@ -309,12 +308,12 @@ function exportDraft() {
 <template>
   <section class="mirror-workbench native-controls ui-controls">
     <UiPageBar as="nav" wrap aria-label="Measurement source">
-      <UiSegmented v-model="mode" label="Measurement source" :options="[{ value: 'live', label: 'Live calibration' }, { value: 'offline', label: 'Recording and demo', disabled: running || !!pending }]" />
+      <UiSegmented v-model="mode" label="Measurement source" :options="[{ value: 'live', label: 'Live', title: 'Live calibration' }, { value: 'offline', label: 'Recording and demo', disabled: running || !!pending }]" />
       <UiSegmented v-if="mode === 'live'" :model-value="study" label="Calibration study" @update:model-value="settings.study = $event ?? study" :options="[
         { value: 'response', label: 'Frequency response', disabled: locked, title: '10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz' },
         { value: 'quick', label: 'Quick', disabled: locked, title: '10, 40 and 80 Hz' }]" />
-      <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" @pointerenter="titleWhileCut">
-        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
+      <p v-if="mode === 'live'" class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message || undefined">
+        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" /><span>{{ message }}</span></p>
       <span v-if="mode === 'live' && halted" class="halted" :title="OUTPUT_OFF"><StateGlyph state="fault" :size="12" :title="OUTPUT_OFF" />halted</span>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <span class="text-label">Profile</span><ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
@@ -427,11 +426,10 @@ function exportDraft() {
 .command.over { color: var(--danger-text); }
 .command.over .fill { background: var(--danger); }
 .hidden { visibility: hidden; }
-.message { flex: 1 1 0; min-inline-size: 0; margin: 0; display: flex; align-items: center; gap: var(--sp-6); block-size: var(--h-row); color: var(--text-muted); font-size: var(--fs-label); white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; }
+/* In the bar's free end, two lines where one is too short: the bar is as high with it as without, so that nothing moves when it speaks. */
+.message { flex: 1 1 0; min-inline-size: 0; margin: calc(-1 * var(--sp-4)) 0; display: flex; align-items: center; gap: var(--sp-6); block-size: calc(2 * var(--h-table-row)); color: var(--text-muted); font-size: var(--fs-label); }
 .message.error { color: var(--danger-text); }
-/* No room beside the bar's controls: the message has a line of its own, there in every state, so that nothing moves when it speaks. */
-@media (max-width: 1280px) { .message { order: 1; flex: 0 0 100%; } }
+.message > span { min-inline-size: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: var(--h-table-row); }
 .primary { min-width: var(--w-select); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .again { min-inline-size: var(--w-label); }

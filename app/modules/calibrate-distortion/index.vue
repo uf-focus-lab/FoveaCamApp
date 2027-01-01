@@ -26,6 +26,7 @@ import "@src/layouts/camera-row.css";
 import "@src/ui/controls.css";
 import { statusOver } from "@lib/motion-status";
 import { refusalTitle } from "@src/components/controller-status";
+import { useOutputOff } from "@src/components/controller-session";
 import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiRow from "@src/ui/UiRow.vue";
@@ -58,6 +59,10 @@ const frameR = usePipeView(() =>
   state.serials?.R ? nodeId.convert(state.serials.R) : null,
 );
 
+const outputOff = useOutputOff();
+/** What an eye's picture shows: the output being off first, as the other windows do. */
+const statusOf = (eye: "L" | "R") => outputOff.value ?? statusOver(telemetry.motion_status, eye);
+
 /** A fovea picture; both cameras are of one model. */
 const frame = computed(() => {
   const [height, width] = frameL.value?.shape ?? frameR.value?.shape ?? [3, 4];
@@ -84,8 +89,8 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
         :theme="THEME.L"
       >
         <template #title>
-          <FollowTag :status="statusOver(telemetry.motion_status, 'L')" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.L && !statusOver(telemetry.motion_status, 'L')" state="fault" :title="refusalTitle(telemetry.refused.L)" />
+          <FollowTag :status="statusOf('L')" @follow="session.call('follow', undefined)" />
+          <StateGlyph v-if="telemetry.refused.L && !statusOf('L')" state="fault" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.L?.points ?? []"
@@ -100,7 +105,7 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
         <UiRow label="Mirror" aligned><template #value><span class="axis">X {{ volts(telemetry.mirror?.left.x) }}</span><span class="axis">Y {{ volts(telemetry.mirror?.left.y) }}</span></template></UiRow>
       </div>
-      <StreamView class="stream" title="Homography Projection" :feed="frameProjL" :theme="THEME.L">
+      <StreamView class="stream" :title="`${ROLE.L} projected`" :feed="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
           :key="i"
@@ -138,8 +143,8 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
         :theme="THEME.R"
       >
         <template #title>
-          <FollowTag :status="statusOver(telemetry.motion_status, 'R')" @follow="session.call('follow', undefined)" />
-          <StateGlyph v-if="telemetry.refused.R && !statusOver(telemetry.motion_status, 'R')" state="fault" :title="refusalTitle(telemetry.refused.R)" />
+          <FollowTag :status="statusOf('R')" @follow="session.call('follow', undefined)" />
+          <StateGlyph v-if="telemetry.refused.R && !statusOf('R')" state="fault" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
           v-for="(p, i) in telemetry.detection.R?.points ?? []"
@@ -154,7 +159,7 @@ const volts = (value?: number) => (value === undefined ? "—" : `${signed(value
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
         <UiRow label="Mirror" aligned><template #value><span class="axis">X {{ volts(telemetry.mirror?.right.x) }}</span><span class="axis">Y {{ volts(telemetry.mirror?.right.y) }}</span></template></UiRow>
       </div>
-      <StreamView class="stream" title="Homography Projection" :feed="frameProjR" :theme="THEME.R">
+      <StreamView class="stream" :title="`${ROLE.R} projected`" :feed="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"
           :key="i"

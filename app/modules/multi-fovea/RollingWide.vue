@@ -46,6 +46,13 @@ const anchor = computed(() => selectedBox.value && area.width
   ? calloutPosition(selectedBox.value, props.frame, area, tip,
       props.marks.flatMap((m, i) => m.box && i !== props.selected ? [m.box] : [])) : { left: 0, top: 0 });
 const position = computed(() => held.value ?? anchor.value);
+/** What a press on the picture does now. */
+const gesture = computed(() => {
+  const target = current.value;
+  if (!props.region || (target ? target.autoSelected : !props.canAdd)) return undefined;
+  if (!target) return "Click to add a target";
+  return target.tracked ? "Drag to move the tracked region · Shift-drag to draw a new one" : "Click or drag to aim the target · click another to choose it";
+});
 let start: Point2d | undefined;
 let offset: Point2d | undefined;
 let pressed = false;
@@ -122,7 +129,7 @@ function place(point: Point2d | null) {
 </script>
 
 <template>
-  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :feed="feed" :theme="THEME.C"
+  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :feed="feed" :theme="THEME.C" :drags="gesture"
     class="wide" :class="{ placing: region && (current ? !current.autoSelected : canAdd), moving: draft }" aria-label="Center Wide"
     @mousedown.capture="begin" @update:model-value="place">
     <template #title><slot name="header" /></template>

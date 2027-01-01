@@ -21,7 +21,7 @@ The bin clears that camera's stored calibration and is disabled when there is no
 5. When the board is fully detected, green dots overlay every corner on the preview. Move the board to a new angle or distance and watch the dots track it.
 6. Click **Capture** to freeze the current detection into a sample. **Capture** is disabled until a detection exists. Each capture appears as a thumbnail tile in the **Samples** panel on the right, with a running count in its heading.
 7. Repeat across a spread of positions — tilt the board, move it to the corners of the frame, vary distance. More varied samples give a better solve.
-8. When you have enough samples, click **Calibrate**. It is disabled until you have at least **3 samples** (fewer views solve to a plausible-looking but unusable model) — **n / 3** stands over the button until then — and spins while it works.
+8. When you have enough samples, click **Calibrate**. It is disabled until you have at least **3 samples** (fewer views solve to a plausible-looking but unusable model) — **n / 3** stands over the button until then — and spins while it works. Where the camera already has a calibration, a red question names its RMS and date first: the new solve replaces it.
 9. After the solve, the panel beside the picture shows the new **FOV** and **Last RMS**. Check the RMS is low (see below). The result is saved automatically to the camera's configuration and as an **intrinsic calibration record** (visible under the camera's rig in [Settings → Device config → Calibration records](./settings.md#calibration-records), where it can be exported or discarded).
 
 ### To calibrate a camera with markers
