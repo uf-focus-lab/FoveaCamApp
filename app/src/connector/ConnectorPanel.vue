@@ -216,7 +216,7 @@ function run(command: string, moves: boolean) {
 </template>
 
 <style scoped>
-.connector-panel { max-inline-size: var(--w-table-max); display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
+.connector-panel { inline-size: 100%; max-inline-size: var(--w-table-max); margin-inline: auto; display: flex; flex-direction: column; block-size: 100%; font-size: var(--fs-body); line-height: var(--h-table-row); }
 .url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: var(--fs-label); white-space: nowrap; }
 .url.off > span, .url.off .host-choice { color: var(--text-faint); }
 /* As wide as the longest IPv4 address, so the port and Copy stay in place. */

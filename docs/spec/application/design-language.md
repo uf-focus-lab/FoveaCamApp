@@ -206,8 +206,8 @@ Every pixel shows data or separates two things that must be separated. Spare roo
 | `--h-caption` 20 px | a tile's caption, a panel's title, the smallest mouse target |
 | `--fs-label` 11, `--fs-body` 12, `--fs-title` 13 px | labels, units and status; values, controls and captions; titles. `--fs-xs` is for plot ticks only |
 
-The library caps its own widths, so no page sets them: a button, a select, a segmented control and
-a number at `--w-slider`, a text or path field at twice that. What is left over goes to pictures,
+The library caps its own widths, so no page sets them: a button, a segmented control and
+a number at `--w-slider`, a text or path field at twice that, a select at its longest option between the two. What is left over goes to pictures,
 pads and plots, or stays margin beside a left-aligned block.
 
 What a word is decides its size, weight and colour. The classes are in `app/src/ui/text.css`; the library applies them, and a page uses the class where it writes the words itself.

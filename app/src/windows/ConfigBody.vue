@@ -774,7 +774,8 @@ onMounted(() => {
 }
 /* Below this a column is too narrow for the TeleCanvas read-outs. */
 @media (min-width: 900px) {
-  .columns { display: grid; grid-template-columns: repeat(2, minmax(0, var(--w-table-max))); min-block-size: 100%; }
+  .columns { display: grid; grid-template-columns: repeat(2, minmax(0, calc(var(--w-slider) + var(--w-slider) + var(--sp-8)))); justify-content: center; min-block-size: 100%; }
+  .columns:not(:has(.choices)) { grid-template-columns: repeat(2, minmax(0, var(--w-table-max))); }
   .column + .column { border-inline-start: 1px solid var(--border); }
 }
 .anaglyph { flex: 1; display: flex; gap: var(--sp-4); }
@@ -783,7 +784,6 @@ onMounted(() => {
 .swatch :deep(.button-label > span) { flex: 1; line-height: var(--h-caption); color: white; font-size: var(--fs-label); font-weight: var(--fw-strong); }
 .swatch :deep(.button-label > .bright) { color: var(--bg-chrome); }
 .swatch.selected { outline: 2px solid var(--accent-bright); }
-.triple { flex: 0 1 42ch; }
 /* Red once the row, or the buttons of a title, are pointed at. */
 .entry:not(:hover, :focus-within), :not(.entry) > .acts:not(:hover, :focus-within) { --ui-danger: var(--text-muted); }
 .acts { flex: none; display: flex; gap: var(--sp-2); margin-inline-start: auto; }
