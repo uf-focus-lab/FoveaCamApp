@@ -332,6 +332,10 @@ export function describeCamera(camera: Camera | Empty) {
   return `${camera.vendor} ${camera.model} (${camera.serial})`;
 }
 
+/** The part number of a description: what tells two models apart in a narrow place. */
+export const partNumber = (description: string) =>
+  description.replace(/ \(\S+\)$/, "").match(/\S*\d\S*$/)?.[0] ?? description;
+
 export type CameraDescription = ReturnType<typeof describeCamera>;
 
 function normalizePathSegment(segment: string) {

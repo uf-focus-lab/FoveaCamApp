@@ -42,7 +42,7 @@ import "@src/ui/native-controls.css";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { FLICKER_HZ } from "@src/components/exposure-scale";
 import ParameterRow, { type ModeOption, type Parameter } from "./ParameterRow.vue";
-import { blocksPair, CAMERA_CONTROLS, ROLE, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
+import { blocksPair, CAMERA_CONTROLS, partNumber, ROLE, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type {
@@ -185,7 +185,7 @@ const modeKey = (key: string) => { const of = CAMERA_CONTROLS.find((c) => c.key 
 const SHOWN = CAMERA_CONTROLS.filter(({ key }) => key === "exposure" || key === "gain");
 
 /** The part number alone: the caption is narrow, and the serial beside it has it in full. */
-const model = computed(() => view.value?.description.replace(/ \(\S+\)$/, "").match(/\S*\d\S*$/)?.[0] ?? view.value?.description ?? "Camera");
+const model = computed(() => partNumber(view.value?.description ?? "Camera"));
 
 const role = field("role");
 const ROLE_OPTIONS = [

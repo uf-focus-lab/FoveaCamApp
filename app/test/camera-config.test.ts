@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CAMERA_CONTROLS,
+  partNumber,
   readControlFields,
 } from "@lib/camera-config";
 
@@ -101,5 +102,13 @@ describe("camera control schema", () => {
     expect(by.exposure.format(8000)).toBe("8.00 ms");
     expect(by.gain.format(3.5)).toBe("3.50 dB");
     expect(by.black_level.format(1.25)).toBe("1.25 dB");
+  });
+});
+
+describe("partNumber", () => {
+  it("is the last word that has a number, with or without the vendor and the serial", () => {
+    expect(partNumber("FLIR Blackfly S BFS-U3-16S2C (24061501)")).toBe("BFS-U3-16S2C");
+    expect(partNumber("Blackfly S BFS-U3-16S2C")).toBe("BFS-U3-16S2C");
+    expect(partNumber("Fake")).toBe("Fake");
   });
 });

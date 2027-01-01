@@ -62,7 +62,7 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
 }
 /* With height to spare the wide camera is as high as the window, and the pair, whose rows are read-outs, over each other
    beside it. */
-@media (height >= 800px) and (max-aspect-ratio: 19/10) {
+@media (height >= 1100px) and (max-aspect-ratio: 19/10) {
   .paired .cameras:has(> :nth-child(3):last-child) {
     --high: calc(var(--page-height) - var(--strip) - 2 * var(--sp-8));
     --rows: calc(var(--h-caption) + var(--sp-4) + 4 * (var(--h-control) + var(--sp-2)));

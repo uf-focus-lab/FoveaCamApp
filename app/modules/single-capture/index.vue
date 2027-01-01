@@ -10,6 +10,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { computed, inject, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
+import { partNumber } from "@lib/camera-config";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { liveview } from "./contract";
 import NoCameras from "@src/components/NoCameras.vue";
@@ -21,8 +22,8 @@ import "@src/ui/native-controls.css";
 const session = useSession(liveview, "liveview");
 const { state, telemetry } = session;
 const cameraRows = inject(CAMERA_ROWS, null);
-const cameras = computed(() => [{ value: "", label: "Select a Camera" },
-  ...telemetry.cameras.map((c) => ({ value: c.serial, label: `${c.serial} · ${c.vendor} ${c.model}` }))]);
+const cameras = computed(() => [{ value: "", label: "Select a Camera", title: undefined },
+  ...telemetry.cameras.map((c) => ({ value: c.serial, label: `${c.serial} · ${partNumber(c.model)}`, title: `${c.vendor} ${c.model}` }))]);
 // Live view off the selected camera's native pipe.
 const frame = usePipeView(() => (state.serial ? nodeId.convert(state.serial) : null));
 
@@ -35,7 +36,7 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
     <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" :values="false" />
     <section class="camera ui-controls native-controls" aria-label="Camera">
       <span class="caption">Camera</span>
-      <UiSelect v-model="state.serial" class="chosen" label="Camera" :title="cameras.find(({ value }) => value === state.serial)?.label" :options="cameras" />
+      <UiSelect v-model="state.serial" class="chosen" label="Camera" :title="cameras.find(({ value }) => value === state.serial)?.title" :options="cameras" />
       <div class="values"><component :is="cameraRows" v-if="state.serial && cameraRows" :key="state.serial" :serial="state.serial" /></div>
     </section>
   </div>
