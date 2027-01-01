@@ -28,6 +28,9 @@ export function exitGroups(exits: InstanceExits): { acked: ExitRow; unacked: num
   return { acked: acked!, unacked: causes.reduce((sum, { count }) => sum + count, 0), causes };
 }
 
+/** Un-acked exits since the Log was last read; a history that was set aside counts from zero. */
+export const newExits = (unacked: number, seen: number): number => (unacked < seen ? unacked : unacked - seen);
+
 /** Acked first, then the most frequent. */
 export function exitRows(exits: InstanceExits): ExitRow[] {
   return (Object.keys(EXIT_OUTCOMES) as ExitOutcome[])

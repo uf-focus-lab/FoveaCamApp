@@ -145,9 +145,9 @@ reports as `parked` says so and is never stalled: no consumer asks for its frame
 had no frame on any stream since the last sample is `stalled`; a `mirror-out` without an aim is `starved`. The state's title is what
 the node says is wrong (`match stale`, `mirrors not following`); a gap over twice the period only turns amber.
 
-The window has four tabs: Graph, Pipeline (workloads, loop lag, topics, store hub), Rig (controller, serial, motion, clocks) and Log. From 1100 px of width Pipeline and Rig share one. A graph that takes less than a third of its page has the tables of Pipeline under it.
+The window has four tabs: Graph, Pipeline (workloads, loop lag, topics, store hub), Rig (controller, serial, motion, clocks) and Log. From 1100 px of width Pipeline and Rig share one, and from 1800 px the graph stands beside them. A window whose first sample has no graph opens on the tables. A graph that takes less than a third of its page has the tables of Pipeline under it.
 
-The Log tab counts instance exits in one line: the acked, then the un-acked, also on the tab itself, and the causes they add up from with the step that failed
+The Log tab counts instance exits in one line: the acked, then the un-acked, on the tab itself those since the Log was last open, and the causes they add up from with the step that failed
 ([exit history](../application/windows.md#exit-history)).
 
 ## Rendering + interactions {#layout}

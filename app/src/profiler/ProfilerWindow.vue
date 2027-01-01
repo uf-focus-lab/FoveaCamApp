@@ -32,7 +32,7 @@ import { nodeName, stateOf, workloadRows, type WorkloadRow } from "./workload-vi
 import WorkloadTable from "./WorkloadTable.vue";
 import StateGlyph from "../components/StateGlyph.vue";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
-import { exitGroups } from "./exit-view";
+import { exitGroups, newExits } from "./exit-view";
 import { pipes } from "@lib/orchestrator/pipe-contract";
 import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import { deriveTopology, selectTopology } from "./graph-view";
@@ -313,9 +313,17 @@ function fmt(v: number, digits = 1): string {
 }
 
 const exits = ref<InstanceExits | null>(null);
+const SEEN_KEY = "profiler:exits-seen";
+const seenExits = ref(Number(localStorage.getItem(SEEN_KEY) ?? 0));
+function seeExits(count: number): void {
+  seenExits.value = count;
+  localStorage.setItem(SEEN_KEY, String(count));
+}
+const freshExits = computed(() => exits.value ? newExits(exits.value.unacked, seenExits.value) : 0);
 async function readExits(): Promise<void> {
   try {
     exits.value = await window.foveaBridge.getInstanceExits();
+    if (activeTab.value === "log") seeExits(exits.value.unacked);
   } catch (e) {
     console.error(e);
   }
@@ -368,8 +376,14 @@ const wide = ref(wideQuery.matches);
 const readWide = () => { wide.value = wideQuery.matches; };
 wideQuery.addEventListener("change", readWide);
 onUnmounted(() => wideQuery.removeEventListener("change", readWide));
-const tabs = computed(() => wide.value ? TABS.filter(({ value }) => value !== "rig").map((tab) => tab.value === "pipeline" ? { ...tab, label: "Pipeline + Rig" } : tab) : TABS);
-const shownTab = computed({ get: () => wide.value && activeTab.value === "rig" ? "pipeline" : activeTab.value, set: (tab) => { activeTab.value = tab; } });
+/** And the graph beside them, where that leaves it a third of the page. */
+const allQuery = window.matchMedia("(width >= 1800px)");
+const all = ref(allQuery.matches);
+const readAll = () => { all.value = allQuery.matches; };
+allQuery.addEventListener("change", readAll);
+onUnmounted(() => allQuery.removeEventListener("change", readAll));
+const tabs = computed(() => all.value ? [{ value: "graph" as const, label: "Graph + Pipeline + Rig" }, TABS[3]!] : wide.value ? TABS.filter(({ value }) => value !== "rig").map((tab) => tab.value === "pipeline" ? { ...tab, label: "Pipeline + Rig" } : tab) : TABS);
+const shownTab = computed({ get: () => all.value && activeTab.value !== "log" ? "graph" : wide.value && activeTab.value === "rig" ? "pipeline" : activeTab.value, set: (tab) => { activeTab.value = tab; } });
 /** The laid-out graph and the room of a tab, px. */
 const graphSize = ref({ w: 0, h: 0 }), page = ref({ w: 0, h: 0 });
 watch(tabContent, (element, _, onCleanup) => {
@@ -386,9 +400,17 @@ const smallGraph = computed(() => {
   return w && down && w <= across && w * h < across * down / 3 && h < down / 2 ? h + 2 * 24 : null;
 });
 const besideGraph = computed(() => shownTab.value === "graph" && smallGraph.value !== null);
-const shows = (part: "pipeline" | "rig") => part === "pipeline" && besideGraph.value || activeTab.value === part || wide.value && shownTab.value === "pipeline";
+const shows = (part: "pipeline" | "rig") => all.value && shownTab.value === "graph" || part === "pipeline" && besideGraph.value || activeTab.value === part || wide.value && shownTab.value === "pipeline";
+/** Until a tab is chosen, a window whose first sample has no graph opens on the tables. */
+let chosen = false;
+const opened = watch(graphTopology, (topology) => {
+  if (!topology) return;
+  opened.stop();
+  if (!chosen && activeTab.value === "graph" && !topology.nodes.length) activeTab.value = workloads.value.length ? "pipeline" : "log";
+});
 watch(activeTab, (t) => {
   if (t === "log") void readExits();
+  chosen = true;
   localStorage.setItem(TAB_KEY, t);
   // Reset scroll on switch so a tab never opens mid-scroll (Settings precedent).
   tabContent.value?.scrollTo({ top: 0 });
@@ -430,16 +452,16 @@ watch(activeTab, (t) => {
     </div>
 
     <UiTabs v-slot="{ value }" v-model="shownTab" label="Profiler sections" :options="tabs">
-      <span v-if="value === 'log' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
+      <span v-if="value === 'log' && freshExits" class="badge" :title="`${unackedTitle}\nSince the Log was last opened`">{{ freshExits }}</span>
     </UiTabs>
 
     <div
       class="tab-content"
-      :class="{ immersive: shownTab === 'graph' && !besideGraph, both: wide && shownTab !== 'graph' }"
+      :class="{ immersive: shownTab === 'graph' && !besideGraph && !all, both: wide && (all || shownTab !== 'graph'), all: all && shownTab === 'graph' }"
       ref="tabContent"
     >
       <!-- ============ GRAPH (primary — gets the freed vertical space) ====== -->
-      <section v-show="activeTab === 'graph'" class="graph-section">
+      <section v-show="shownTab === 'graph'" class="graph-section">
         <div class="graph-host" :style="besideGraph && { flex: 'none', blockSize: `${smallGraph}px` }">
           <GraphPanel :topology="graphTopology" @size="graphSize = $event" />
         </div>
@@ -681,7 +703,14 @@ watch(activeTab, (t) => {
     padding: var(--sp-8);
     // The pipeline's table needs the most.
     &.both { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 6fr); column-gap: var(--sp-12); align-items: start; }
-    @media (width >= 1280px) { &.both { grid-template-columns: minmax(0, var(--w-table-max)) minmax(0, var(--w-table-max)); } }
+    @media (width >= 1280px) { &.both { grid-template-columns: 122ch minmax(0, var(--w-table-max)); } }
+    // Three columns, each as high as the page.
+    &.both.all {
+      grid-template: 100% / minmax(0, 1fr) 122ch minmax(0, calc(var(--w-slider) + var(--w-slider)));
+      align-items: stretch;
+      > .stack { min-block-size: 0; overflow-y: auto; }
+      .graph-section { margin: 0; }
+    }
     &.both > .stack:not(.rig):last-child { grid-column: 1 / -1; }
 
     // Graph tab: the graph fills the tab container and never scrolls;
@@ -801,7 +830,7 @@ watch(activeTab, (t) => {
     table-layout: fixed;
     font-variant-numeric: tabular-nums;
     th:nth-child(1) { inline-size: 11ch; }
-    th:nth-child(2) { inline-size: 30ch; }
+    th:nth-child(2) { inline-size: 30ch; @media (width >= 1100px) { inline-size: 60ch; } }
     th:nth-child(3) { inline-size: 10ch; }
     .num { text-align: end; }
     td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
