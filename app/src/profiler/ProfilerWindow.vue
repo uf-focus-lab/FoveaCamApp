@@ -403,13 +403,19 @@ const besideGraph = computed(() => shownTab.value === "graph" && smallGraph.valu
 const shows = (part: "pipeline" | "rig") => all.value && shownTab.value === "graph" || part === "pipeline" && besideGraph.value || activeTab.value === part || wide.value && shownTab.value === "pipeline";
 /** Until a tab is chosen, a window whose first sample has no graph opens on the tables. */
 let chosen = false;
+/** That opening is no choice, so it is not kept for the next window. */
+let opening = false;
 const opened = watch(graphTopology, (topology) => {
   if (!topology) return;
   opened.stop();
-  if (!chosen && activeTab.value === "graph" && !topology.nodes.length) activeTab.value = workloads.value.length ? "pipeline" : "log";
+  if (!chosen && activeTab.value === "graph" && !topology.nodes.length) {
+    opening = true;
+    activeTab.value = workloads.value.length ? "pipeline" : "log";
+  }
 });
 watch(activeTab, (t) => {
   if (t === "log") void readExits();
+  if (opening) { opening = false; return; }
   chosen = true;
   localStorage.setItem(TAB_KEY, t);
   // Reset scroll on switch so a tab never opens mid-scroll (Settings precedent).
