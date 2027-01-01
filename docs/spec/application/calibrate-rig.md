@@ -190,6 +190,7 @@ One screen that never changes its layout between states; `node scripts/preview-c
 - **Display.** The [TeleCanvas readout](../orchestration/orchestrator-runtime.md#telecanvas-readout) without the choice of server, locked during a run.
 - **Saved numbers.** Old and new; `=` when the value stays, struck through while the set is held. `aim` is what the saved and the new calibration miss the unseen pictures by, mrad rms; it follows from the others and is not saved, and warns whenever the new one is worse, allowed or not. Nothing is checked off once something was changed since the save. `mirrors` turns `stale` with the new steering.
 - **Low window** (up to 700 px). The display and the saved numbers fold into one line, the display's state and the changes of `aim` and the baseline, beside Apply and Revert; its arrow opens them over the tables, which scroll.
+- **Narrow window** (down to 800 px). The facts take two lines: what the run found, whole; then the faults and the end of the evidence path. Under the pictures the bloom goes without its name, so that `halted` leaves the count whole.
 - **Apply** lists in its tooltip what it writes and what it resets. It reads **Resend** while the controller has not taken its copy. **Revert** asks first; disabled, its tooltip says why. At most one of them is highlighted, the one the next action names.
 
 `start` is also blocked in `telemetry.blocked` by a platform that is not ready; `telemetry.platform` has its own reason.

@@ -168,7 +168,7 @@ function fit(role: string) {
           <MotionStatusTag v-if="c.role !== 'C' && telemetry.motion_status?.kind === 'halted'" :status="telemetry.motion_status" />
           <span :title="`${ROLE[c.role]}: dots in the last picture${c.of ? ', of the whole target' : ''}`"><StateGlyph v-if="c.few" state="warning" title="Too few dots" :size="12" />{{ c.dots ?? "—" }}<small v-if="c.role === 'C'">/{{ c.of ?? "—" }}</small><span class="word">&nbsp;dots</span></span>
           <span title="Exposure">{{ c.exposure }}</span>
-          <span title="Bloom: how far the dots move at half the exposure">bloom {{ c.bloom }}</span>
+          <span title="Bloom: how far the dots move at half the exposure"><span class="name">bloom&nbsp;</span>{{ c.bloom }}</span>
           <span class="tally" title="Quantities pinned">{{ c.pinned }}<StateGlyph :state="c.pinned.split('/')[0] === c.pinned.split('/')[1] ? 'ok' : 'idle'" title="Quantities pinned" :size="12" /></span>
         </div>
         <div class="table">
@@ -319,15 +319,26 @@ footer { position: relative; flex: none; display: flex; border-block-start: 1px 
   .places svg { inline-size: 12px; }
   .outcome { gap: var(--sp-2); font-size: var(--fs-label); }
   .facts { flex-basis: calc(2 * var(--h-row)); flex-wrap: wrap; gap: 0 var(--sp-8); align-content: center; font-size: var(--fs-label); line-height: var(--h-row); }
-  .chips { order: 1; flex: 1 0 100%; }
+  /* What the run found in the first line; what it left out and where it wrote, in the second. */
+  .facts::after { content: ""; order: 1; flex: 0 0 100%; }
+  .chips, .evidence, .facts > :last-child { order: 2; }
+  .chips { flex: 1 1 0; }
+  .facts > :last-child { margin-block: calc(-1 * var(--sp-2)); }
+  .platform { inline-size: 26ch; }
   .details { flex: 1; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
-  .evidence { flex: 1 1 var(--w-number); }
+  .evidence { flex: 0 1 28ch; }
   .row { grid-template-columns: 10px 8ch minmax(12px, 1fr) 7ch 7ch 6ch 11px; }
   .strip { gap: var(--sp-6); }
   .word { display: none; }
   .changes { column-gap: var(--sp-8); }
   .changes > .change { grid-template-columns: 7ch minmax(0, 1fr) 1ch 7ch 11px; gap: var(--sp-4); }
   .changes .unit { display: none; }
+}
+@container (max-width: 860px) {
+  /* The units tell the exposure from the bloom, so that `halted` leaves the count whole. */
+  .strip { gap: var(--sp-4); }
+  .name { display: none; }
+  .brief { gap: var(--sp-8); }
 }
 /* A low window keeps its height for the pictures: the details fold into one line and open over the tables. */
 @media (max-height: 700px) {
