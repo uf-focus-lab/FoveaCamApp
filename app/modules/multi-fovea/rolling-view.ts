@@ -6,6 +6,9 @@ import { clipToField, inField, reach, type RollingField } from "./planner/field"
 import type { TargetDefinition } from "./planner/targets";
 type Eyes = TargetDefinition["eyes"];
 const clip = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+/** Targets lie in the angles of the wide camera: without its picture and its intrinsic there are none. */
+export const NO_FIELD = "Needs the Center Wide picture and its Intrinsic";
+
 export const centerOf = (r: Rect) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
 
 export function targetConnector(tile: Rect, box: Rect, view: Rect): Point2d[] {

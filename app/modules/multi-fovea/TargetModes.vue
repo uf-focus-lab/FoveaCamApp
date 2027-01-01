@@ -4,6 +4,7 @@ import { computed } from "vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import TargetSymbol from "./TargetSymbol.vue";
+import { NO_FIELD } from "./rolling-view";
 import { changeProgram } from "./planner/defaults";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
@@ -13,7 +14,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ motion: [mode: "track" | "fixed"]; programChanged: [] }>();
 // A scan's default size comes from the calibrated field.
-const scan = (name: string) => props.field ? {} : { disabled: true, title: `${name} · No wide region` };
+const scan = (name: string) => props.field ? {} : { disabled: true, title: `${name} · ${NO_FIELD}` };
 const programs = computed(() => [
   { label: "Object", value: "object" },
   { label: "1D ring", value: "ring", ...scan("1D ring") },
@@ -32,7 +33,7 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
 <template>
   <div v-if="!target.autoSelected" class="modes" :class="{ compact }">
     <UiButton class="motion" :pressed="target.location.kind === 'track'" :disabled="!canTrack"
-      :title="canTrack ? 'Track motion' : 'No wide region'" aria-label="Track motion" @click="emit('motion', target.location.kind === 'track' ? 'fixed' : 'track')">
+      :title="canTrack ? 'Track motion' : NO_FIELD" aria-label="Track motion" @click="emit('motion', target.location.kind === 'track' ? 'fixed' : 'track')">
       <TargetSymbol mode="track" /><span v-if="!compact">Track</span>
     </UiButton>
     <UiSegmented wide :options="programs" class="programs" label="Content" :model-value="target.program.kind"
