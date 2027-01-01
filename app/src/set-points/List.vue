@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import { Scale } from "@lib/util/math";
-import Vector from "@lib/vector";
+import { setPointText } from "./text";
 import SetPoints from "@src/set-points";
 import { titleWhileCut } from "@src/ui/cut-title";
 import { computed, watch } from "vue";
 const props = defineProps<{
   select?: number | null;
   points: SetPoints;
-  unit?: string | Scale | (string | Scale)[];
 }>();
 const emit = defineEmits<{
   (e: "update:select", v: number | null): void;
@@ -24,11 +22,6 @@ watch(
     emit("update:select", null);
   },
 );
-function getUnit(i: number) {
-  const { unit } = props;
-  if (Array.isArray(unit)) return unit[i];
-  return unit;
-}
 </script>
 
 <template>
@@ -48,9 +41,7 @@ function getUnit(i: number) {
       @mouseleave="emit('update:hover', null)"
     >
       <pre class="sequence">{{ (i + 1).toString().padStart(2, "0") }}</pre>
-      <pre class="coordinates" @pointerenter="titleWhileCut">{{
-        p.map((v, j) => Scale.pm(v, 2, getUnit(j)).replace(/ +/g, "")).join(", ")
-      }}</pre>
+      <pre class="coordinates" @pointerenter="titleWhileCut">{{ setPointText(p) }}</pre>
     </button>
   </div>
   <div v-else-if="error" class="none">

@@ -17,7 +17,6 @@ import RangeSlider from "@src/ui/RangeSlider.vue";
 import SetPoints from "@src/set-points";
 import SetPointsEditor from "@src/set-points/Editor.vue";
 import SetPointsList from "@src/set-points/List.vue";
-import { Scale } from "@lib/util/math";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 
 const marker_id = ref(0);
@@ -107,7 +106,7 @@ const points = new SetPoints();
       <SetPointsEditor :points="points" />
     </div>
     <div class="controls">
-      <SetPointsList :points="points" :unit="['°', '°', Scale.millimeters]" />
+      <SetPointsList :points="points" />
     </div>
   </div>
   <RemoteCanvasTeleport>

@@ -52,7 +52,6 @@ import SetPoints from "@src/set-points";
 import SetPointsEditor from "@src/set-points/Editor.vue";
 import SetPointsList from "@src/set-points/List.vue";
 import Line2D from "@src/components/Line2D.vue";
-import { Scale } from "@lib/util/math";
 import local from "@lib/local";
 import Checker from "@src/graphics/Checker.vue";
 import StereoFrameGuide from "@src/graphics/StereoFrameGuide.vue";
@@ -477,7 +476,7 @@ window.addEventListener("keydown", (e) => {
           </RangeSlider>
         </div>
         <div>
-          <SetPointsEditor class="points" :points="points" title="Set points · x, y in degrees, then distance and shift, one point a line" />
+          <SetPointsEditor class="points" :points="points" title="Set points · x, y in degrees, then distance in metres and shift in degrees, one point a line" />
         </div>
       </div>
     </UiPanel>
@@ -500,7 +499,6 @@ window.addEventListener("keydown", (e) => {
     <UiPanel :class="{ unlisted: !listed }">
       <SetPointsList
         :points="points"
-        :unit="['°', '°', Scale.millimeters]"
         v-model:select="setpoint_select"
         v-model:hover="setpoint_hover"
       />
