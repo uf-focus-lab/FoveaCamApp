@@ -47,6 +47,7 @@ import PosPad, { type Pos } from "@src/components/PosPad.vue";
 import { waitingForCameras } from "@src/components/not-ready";
 import MarkerDetection from "./MarkerDetection.vue";
 import PlatformStrip from "./PlatformStrip.vue";
+import { MIN_FIT_SAMPLES } from "./dataset";
 import MarkerSliders from "./MarkerSliders.vue";
 import FitReview from "./FitReview.vue";
 import { blocks, gridDone, inWords, platformOf } from "./sequence-view";
@@ -245,7 +246,7 @@ function onPrvCursor(c: (Point2d & { buttons: number }) | null) {
           <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable :min="1" :max="64" :neutral="16" :step="1" />
         </MarkerSliders>
         <div class="samples ui-controls native-controls">
-          <span>Samples {{ telemetry.records.length }}</span>
+          <span :title="`A fit needs ${MIN_FIT_SAMPLES}`">Samples {{ telemetry.records.length }}<template v-if="telemetry.records.length < MIN_FIT_SAMPLES"> / {{ MIN_FIT_SAMPLES }}</template></span>
           <span class="clear"><ConfirmPopover class="ui-small" icon="trash" action="Delete all samples" danger :disabled="!!blocked.samples || !telemetry.records.length"
             :disabled-reason="blocked.samples ?? 'No samples yet'" @confirm="session.call('clearRecords', undefined)" /></span>
         </div>
