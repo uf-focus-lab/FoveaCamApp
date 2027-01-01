@@ -154,7 +154,7 @@ export const APP_REGISTRY = {
   },
   "calibrate-distortion": {
     title: "Distortion",
-    about: "Check how both foveas line up with the wide picture; saves nothing · needs a marker and a saved calibration",
+    about: "Check how both foveas line up with the wide picture; saves nothing · needs markers and a saved calibration",
     session: "calibrate-distortion",
     group: "calibration",
   },

@@ -2623,6 +2623,7 @@ function onPanelResizeUp(): void {
 // ---- property panel (focused-stream inspector) ----
 .property-panel {
   position: relative;
+  max-inline-size: 36%;
   flex: 0 0 auto;
   min-width: 0;
   display: flex;

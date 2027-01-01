@@ -139,8 +139,8 @@ canvas:active { cursor: grabbing; }
 /* Four corners: no two cards meet and none leaves the view, whichever way the rig is turned. */
 .card {
   position: absolute;
-  inline-size: 36%;
-  max-inline-size: 32ch;
+  inline-size: 32ch;
+  max-inline-size: 45%;
   --w-label: var(--w-label-wide);
   border: 1px solid var(--border);
   background: var(--bg-panel-alt);
