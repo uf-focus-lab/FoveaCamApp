@@ -35,11 +35,11 @@ export const shortWindow = (scan: ScanTelemetry): string | null =>
   windowShort(scan.valid_fraction) ? `Exposure ${shortWindowText(scan)}` : null;
 
 export interface ScanMark { role: "L" | "C" | "R"; state: "ok" | "warning" | "pending" | "fault"; title: string | null }
-/** A mark a flying eye: as expected, below it, still following an edit, or without its camera; and the wide
+/** A mark a flying eye: its last edit refused, as expected, below it, still following an edit, or without its camera; and the wide
  *  camera when it has no pictures. `concern` holds for the whole scan. A null title leaves the scan's own; beside an eye
  *  whose window is too short it is this eye's window. */
-export function scanMarks({ scans, failed, settling, concern, wideStalled }: {
-  scans: Eyes; failed: { role: ScanMark["role"]; title: string }[]; settling: boolean; concern: string | null; wideStalled: boolean;
+export function scanMarks({ scans, failed, refused, settling, concern, wideStalled }: {
+  scans: Eyes; failed: { role: ScanMark["role"]; title: string }[]; /** Why an edit of an eye was not taken: it flies on as before. */ refused?: Record<"L" | "R", string | null>; settling: boolean; concern: string | null; wideStalled: boolean;
 }): ScanMark[] {
   return (["L", "C", "R"] as const).flatMap((role): ScanMark[] => {
     const lost = failed.find((camera) => camera.role === role);
@@ -47,6 +47,7 @@ export function scanMarks({ scans, failed, settling, concern, wideStalled }: {
     if (role === "C") return wideStalled ? [{ role, state: "warning", title: "No wide frames" }] : [];
     const scan = scans[role];
     if (!scan) return [];
+    if (refused?.[role]) return [{ role, state: "fault", title: `Edit ${refused[role]}\nThe scan flies on as before it` }];
     if (concern) return [{ role, state: "warning", title: concern }];
     if (settling) return [{ role, state: "pending", title: "Settling" }];
     const short = shortWindow(scan);

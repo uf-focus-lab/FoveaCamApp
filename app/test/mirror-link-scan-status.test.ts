@@ -22,6 +22,11 @@ describe("scan status", () => {
     expect(marks({ settling: true, concern: "No exposure for ten periods" })).toEqual(["L warning", "R warning"]);
   });
 
+  it("marks the eye whose edit was refused, whatever its scan does", () => {
+    expect(marks({ refused: { L: "refused", R: null } })).toEqual(["L fault", "R ok"]);
+    expect(marks({ refused: { L: "refused", R: null }, settling: true })).toEqual(["L fault", "R pending"]);
+  });
+
   it("marks a camera without pictures in its own place", () => {
     expect(marks({ failed: failedCameras({ L: "x", C: "z" }) })).toEqual(["L fault", "C fault", "R ok"]);
     expect(marks({ scans: { L: null, R: null }, wideStalled: true })).toEqual(["C warning"]);

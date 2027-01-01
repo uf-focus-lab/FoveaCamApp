@@ -88,11 +88,11 @@ describe("scan outcome", () => {
   const outcome = (props: object) => renderToString(createSSRApp({ render: () =>
     h(ScanOutcome, { state, scope: scanScope(nominalScan(eyeScanPlan(state)), false), ...props }) }));
 
-  it("reads the running scan while an edit or a refusal leaves the scope unplanned", async () => {
+  it("reads the running scan while an edit leaves the scope unplanned, and marks no window that is long enough", async () => {
     const flying = { valid_fraction: .5, residual: residual(.4, .92) } as ScanTelemetry;
-    const html = await outcome({ flying, refused: { fault: "Range", keys: ["scan_amp"] } });
+    const html = await outcome({ flying });
     for (const text of ["50%", "0.4 px", "92%"]) expect(html).toContain(text);
-    expect(html).toMatch(/50%[^/]*state-glyph fault short-mark"/);
+    expect(html).not.toContain("short-mark");
   });
 
   it("reads nothing while idle", async () => {

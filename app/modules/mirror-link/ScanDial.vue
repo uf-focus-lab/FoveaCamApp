@@ -50,7 +50,7 @@ function keyboardAngle(angle: number, direction: -1 | 1, fine: boolean) {
 </script>
 
 <template>
-  <div class="scan-dial-frame" :class="{ 'ui-refused': refusal }" :title="refusal ?? undefined"
+  <div class="scan-dial-frame" :class="{ 'ui-refused': refusal }" :title="refusal ?? (phase ? 'When in its period this eye\'s scan starts, against the other eye' : 'Direction of the sweep in the picture')"
     :aria-invalid="refusal ? 'true' : undefined">
   <UiDial v-model:unit="unit" class="scan-dial"
     :model-value="displayedValue" :kind="phase ? 'phase' : 'direction'" :label="label"
