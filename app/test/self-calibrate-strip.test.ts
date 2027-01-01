@@ -1,17 +1,21 @@
 // The self-calibration strip in every state of the preview page: what may be
 // pressed, what it says, and that no state changes its layout.
 
-import { statusView } from "@lib/motion-status";
-import { describe, expect, it } from "vitest";
+import { OUTPUT_OFF, statusView } from "@lib/motion-status";
+import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { DRIFT_PARAMETERS } from "@lib/drift-solve";
 import { NO_SELF_CALIBRATION, type ResidualArrow } from "@modules/calibrate-drift/contract";
 import { SAVED, STATES } from "@modules/calibrate-drift/preview/states";
 import SelfCalibrateStrip from "@modules/calibrate-drift/SelfCalibrateStrip.vue";
-import { applyBlock, applyTitle, arrowPath, arrowScale, magnificationRows, measureBlock, parameterRows, stripStatus } from "@modules/calibrate-drift/self-calibrate-view";
+import { applyBlock, applyTitle, arrowPath, arrowScale, magnificationRows, measureBlock, NO_FIELD, parameterRows, stripStatus } from "@modules/calibrate-drift/self-calibrate-view";
 
 const APPLICABLE = ["Measured", "One zoom weak, one too far", "Measured with a known range", "Rolls inconsistent, not applied", "Poses skipped", "A roll not pinned", "Stopped"];
+
+vi.mock("@src/components/controller-session", () => ({
+  controllerSession: () => ({ telemetry: { connected: true } }), useOutputOff: () => ({ value: null }),
+}));
 
 describe("the self-calibration strip", () => {
   it("offers Apply only for a finished estimate nothing speaks against", () => {
@@ -38,10 +42,16 @@ describe("the self-calibration strip", () => {
     expect(parameterRows(STATES["Matches disagree"]!, SAVED, true).some(r => r.status === "ok")).toBe(false);
   });
 
-  it("names what keeps Measure from running", () => {
-    const ready = { ready: true, mirror: {}, field: 0.2, motion_status: null };
-    for (const motion_status of [null, statusView({ kind: "waiting" })]) expect(measureBlock({ ...ready, motion_status })).toBeNull();
-    for (const over of [{ ready: false }, { mirror: null }, { field: null }, { motion_status: statusView({ kind: "halted" }) }]) expect(measureBlock({ ...ready, ...over })).toBeTruthy();
+  it("names the first thing that keeps Measure from running", () => {
+    const ready = { ready: true, mirror: {}, field: 0.2, motion_status: null }, on = { connected: true, outputOff: false };
+    for (const motion_status of [null, statusView({ kind: "waiting" })]) expect(measureBlock({ ...ready, motion_status }, on)).toBeNull();
+    const halted = statusView({ kind: "halted" });
+    expect(measureBlock({ ready: false, mirror: null, field: null, motion_status: halted }, { connected: false, outputOff: true })).toMatch(/cameras/);
+    expect(measureBlock({ ...ready, mirror: null, field: null }, { connected: false, outputOff: false })).toMatch(/controller is not connected/);
+    expect(measureBlock({ ...ready, mirror: null, field: null }, on)).toBe(NO_FIELD);
+    expect(measureBlock(ready, { ...on, outputOff: true })).toBe(OUTPUT_OFF);
+    expect(measureBlock({ ...ready, motion_status: halted }, on)).toBe(halted.title);
+    expect(measureBlock({ ...ready, mirror: null }, on)).toMatch(/steering calibration/);
   });
 
   it("reads each parameter in mrad beside its saved value", () => {

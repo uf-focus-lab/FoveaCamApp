@@ -24,7 +24,7 @@ const placements = computed(() => EYES.map((role) => {
 
 <template>
   <figure>
-    <figcaption class="text-caption" title="Where each fovea picture goes in the wide frame">Homography</figcaption>
+    <figcaption class="text-caption" title="Where each fovea picture goes in the wide frame · shown only: Drift or Extrinsic corrects it">Homography</figcaption>
     <div class="tile">
       <svg :viewBox="box" preserveAspectRatio="xMidYMid meet" role="img" aria-label="The frame of each fovea picture before and after its homography">
         <rect class="frame" :width="size.width" :height="size.height" />

@@ -7,6 +7,7 @@ import "@src/layouts/camera-row.css";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import { connectorError } from "@lib/connector/types";
+import { controllerSession, useOutputOff } from "@src/components/controller-session";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiButton from "@src/ui/UiButton.vue";
@@ -50,7 +51,8 @@ async function apply() {
   applying.value = false;
 }
 
-const blocked = computed(() => measureBlock(telemetry.value));
+const outputOff = useOutputOff();
+const blocked = computed(() => measureBlock(telemetry.value, { connected: controllerSession().telemetry.connected, outputOff: !!outputOff.value }));
 const applyBlocked = computed(() => applyBlock(measured.value));
 /** Until a measurement can be applied, or is. */
 const measuresNext = computed(() => !blocked.value && !!applyBlocked.value && !measured.value.applied);

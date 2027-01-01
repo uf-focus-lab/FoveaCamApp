@@ -5,7 +5,7 @@
 
 import { DRIFT_PARAMETERS, MAGNIFICATION_SIGMA, MAX_CHANGE, MAX_MAGNIFICATION_CHANGE, parametersOf, type DriftParameter } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
-import type { StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { inWords, STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { Status } from "@src/ui/status";
@@ -115,12 +115,16 @@ export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibra
 
 export const NO_FIELD = "The wide camera has no intrinsic calibration";
 
-/** Why Measure does nothing now; null = it works. The range may be left open. */
-export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null }): string | null {
+/** Why Measure does nothing now, the first cause that is true; null = it works. The range may be left open.
+ *  `controller`: what the title bar and the pads show of it. Without the wide intrinsic there is no mirror angle either. */
+export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null },
+  controller: { connected: boolean; outputOff: boolean }): string | null {
   if (!ready) return "Waiting for the cameras";
-  if (!mirror) return "The controller is not connected";
+  if (!controller.connected) return "The controller is not connected";
   if (!field) return NO_FIELD;
-  return motion_status?.kind === "halted" ? motion_status.title : null;
+  if (controller.outputOff) return OUTPUT_OFF;
+  if (motion_status?.kind === "halted") return motion_status.title;
+  return mirror ? null : "The mirror angles are not known: no steering calibration";
 }
 
 type Fault = { code: string; message: string };
