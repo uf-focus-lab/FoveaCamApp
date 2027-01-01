@@ -102,7 +102,7 @@ function quantityRow([name, label, title, u]: Row, q: RigQuantity | undefined): 
     held: false, carried: false,
     value: known ? fixed((q.value - (u.nominal ?? 0)) * u.scale, u.digits) : "—",
     sigma: known ? `±${sigma < top ? sigma.toFixed(u.sigmaDigits) : `>${top}`}` : "—",
-    title: `${title}\n${meaning} · pinned at ±${tolerance}${u.unit && ` ${u.unit}`}`,
+    title: `${title}\n${meaning} · limit ±${tolerance}${u.unit && ` ${u.unit}`}`,
   };
 }
 
@@ -401,22 +401,20 @@ export function savedOf(saved: RigSaved | null): { text: string; state: Status; 
 
 /** A button beside the saved numbers. */
 export interface Save { action: "apply" | "resend" | "revert"; label: string; /** Why it does nothing now; null = it works. */ block: string | null; title: string; /** It is what `doing` asks for. */ primary: boolean }
-const because = ({ code, message }: RigFault) => `${message}\n${code}`;
-
 /** Saves a result, or sends the controller again what it refused. */
 export function saveOf(known: Known): Save {
   const { run, apply, saved } = known, running = run.phase === "idle" ? null : "A run is in progress";
   if (saved?.controller === "local" && (settled(known) || apply?.fault)) {
-    const block = running ?? (saved.refusal?.code === "no_controller" ? because(saved.refusal) : null);
+    const block = running ?? (saved.refusal?.code === "no_controller" ? saved.refusal.message : null);
     return { action: "resend", label: "Resend", block, title: `Send the controller its copy again\n${saved.refusal?.message ?? ""}`, primary: !block && settled(known) && saved.refusal?.code !== "newer_on_controller" };
   }
-  const block = running ?? (!run.result || !apply ? "Nothing measured yet" : apply.saved ? "Already saved" : apply.fault && because(apply.fault));
+  const block = running ?? (!run.result || !apply ? "Nothing measured yet" : apply.saved ? "Already saved" : apply.fault && apply.fault.message);
   return { action: "apply", label: "Apply", block, title: apply ? consequences(apply) : "Save the result", primary: !block && !settled(known) };
 }
 
 /** Goes back to the calibration before the newest run. */
 export function undoOf({ run, saved }: Known): Save {
-  const block = run.phase !== "idle" ? "A run is in progress" : !saved ? "No run was saved" : saved.held && because(saved.held);
+  const block = run.phase !== "idle" ? "A run is in progress" : !saved ? "No run was saved" : saved.held && saved.held.message;
   return { action: "revert", label: "Revert", block, primary: false,
     title: saved ? `Go back to the calibration before ${new Date(saved.at).toLocaleString()}: lens, both eyes, baseline and drift` : "Go back to the calibration before the run" };
 }
@@ -436,7 +434,7 @@ function consequences({ changes, mirrorDynamics }: RigApply): string {
 /** Under the buttons: what holds the result, or where the last write stands. */
 export function saveMark(known: Known): Doing | null {
   const { apply, saved } = known;
-  if (apply?.fault?.code === "solve_diverged") return { state: "fault", label: "Diverged", code: "", title: because(apply.fault) };
+  if (apply?.fault?.code === "solve_diverged") return { state: "fault", label: "Diverged", code: "", title: apply.fault.message };
   if (apply?.held.length) return { state: "warning", label: `Held ${apply.held.length}`, code: "", title: `Not pinned: ${apply.held.join(", ")}` };
   if (!saved || !settled(known)) return null;
   const { state, title } = writtenAs(saved), { action, controller, held } = saved;

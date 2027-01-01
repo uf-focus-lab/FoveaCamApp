@@ -44,11 +44,11 @@ A code beside the platform:
 **Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad; an amber sign means that the new one misses more, by up to 0.2 mrad allowed.
 
 - **Held** names how many quantities are not known well enough; a lock marks them in the tables. Start again with more placements, or tilt the display more.
-- `worse_than_saved` means that the saved calibration points better than the new one. Check that nothing moved, then start again.
-- `solves_disagree` means that the result changes with the pictures it is given. Start again with more placements.
-- `not_judged` means that no display stood near 3 m, so the two could not be compared. Start again with one place there.
-- `solve_diverged` means that no solution was found. Start again.
-- `baseline_changed` means that the baseline was edited during the run. Start again.
+- **Not better** means that the saved calibration points better than the new one. Check that nothing moved, then start again.
+- **Not sure** means that the result changes with the pictures it is given. Start again with more placements.
+- **Unjudged** means that no display stood near 3 m, so the two could not be compared. Start again with one place there.
+- **Diverged** means that no solution was found. Start again.
+- **New baseline** means that the baseline was edited during the run. Start again.
 - Without a calibrated display the saved baseline stays as it is.
 - Drift returns to zero, because the new steering contains it.
 - `mirrors` turns `stale`. The mirrors go on as before; measure [Mirror Dynamics](./calibrate-dynamics.md) again when convenient.

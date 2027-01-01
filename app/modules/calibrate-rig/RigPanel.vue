@@ -85,7 +85,7 @@ const { armed, press } = useArmed();
 const blocked = computed(() => startBlock(props.telemetry.blocked, props.display.canvas));
 const unsaved = computed(() => { const { apply } = props.telemetry; return !!apply && !apply.fault && !apply.saved; });
 const startTitle = computed(() => running.value ? run.value.phase === "solving" ? "End the solve" : "End the capture and solve what it has"
-  : blocked.value ? `${blocked.value.message}\n${blocked.value.code}` : armed.value === "start" ? "The result is not saved: press again to discard it" : "Capture, then solve the whole rig");
+  : blocked.value ? blocked.value.message : armed.value === "start" ? "The result is not saved: press again to discard it" : "Capture, then solve the whole rig");
 function startOrStop() {
   if (running.value) emit("stop");
   else if (press("start", unsaved.value)) emit("start");
@@ -127,7 +127,7 @@ function fit(role: string) {
       <span class="places" title="Places the display is put at"><UiIcon name="monitor" />×</span>
       <UiNumberField v-model="placements" class="placements" label="Placements" title="Places the display is put at" :min="1" :max="MAX_PLACEMENTS" :step="1" :digits="0"
         :empty-value="0" :placeholder="defaultPlacements" :disabled="running" />
-      <span class="now" :class="now.state" :title="now.code ? `${now.title}\n${now.code}` : now.title" role="status">
+      <span class="now" :class="now.state" :title="now.title" role="status">
         <StateGlyph v-if="now.label" :state="now.state" :title="now.title" :size="16" />
         <span class="doing">{{ now.label }}</span>
         <span class="reason">{{ reason }}</span>
@@ -142,9 +142,9 @@ function fit(role: string) {
       <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><span v-if="platform.code" class="note" :class="platform.state">{{ inWords(platform.code) }}</span></span>
       <span class="fact scale" :title="scale.title"><StateGlyph :state="scale.state" :title="scale.title" :size="12" />mm: {{ scale.label }}</span>
       <span v-for="f in facts" :key="f.name" class="fact" :class="[f.name, f.state]" :title="f.title"><StateGlyph :state="f.state" :title="f.title" :size="12" />{{ f.name }} {{ f.text }}</span>
-      <span class="chips" :title="faults.map(f => `${f.code}: ${f.title}`).join('\n') || undefined">
-        <span ref="chipRow" class="shown"><span v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="`${chip.title}\n${chip.code}`"><StateGlyph :state="chip.state" :title="chip.title" :size="12" />{{ inWords(chip.code) }}<b v-if="chip.count !== null">×{{ chip.count }}</b></span></span>
-        <span class="more" :title="faults.slice(-hidden || faults.length).map(f => `${f.code}: ${f.title}`).join('\n')">{{ hidden ? `+${hidden}` : "" }}</span>
+      <span class="chips" :title="faults.map(f => `${inWords(f.code)}: ${f.title}`).join('\n') || undefined">
+        <span ref="chipRow" class="shown"><span v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="chip.title"><StateGlyph :state="chip.state" :title="chip.title" :size="12" />{{ inWords(chip.code) }}<b v-if="chip.count !== null">×{{ chip.count }}</b></span></span>
+        <span class="more" :title="faults.slice(-hidden || faults.length).map(f => `${inWords(f.code)}: ${f.title}`).join('\n')">{{ hidden ? `+${hidden}` : "" }}</span>
       </span>
       <span class="evidence" :class="{ none: !run.evidence }" :title="run.evidence ? `${run.evidence.path}\n${(run.evidence.bytes / 1e6).toFixed(1)} MB` : 'Where the detections are written'">
         <bdi>{{ run.evidence?.path ?? "—" }}</bdi></span>
